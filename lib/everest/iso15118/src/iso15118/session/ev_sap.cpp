@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
-#include <iso15118/d20/ev/state/supported_app_protocol.hpp>
+#include <iso15118/session/protocol.hpp>
 
 #include <algorithm>
 #include <vector>
 
-#include <iso15118/d20/ev/state/session_setup.hpp>
-#include <iso15118/d20/ev/timeouts.hpp>
-
 #include <iso15118/detail/d20/ev/state/supported_app_protocol.hpp>
-#include <iso15118/detail/helper.hpp>
+
+namespace iso15118 {
+
+std::optional<ProtocolId> protocol_id_from_namespace(const std::string& protocol_namespace) {
+    if (protocol_namespace == ISO20_DC_PROTOCOL_NAMESPACE or protocol_namespace == ISO20_AC_PROTOCOL_NAMESPACE) {
+        return ProtocolId::ISO15118_20;
+    }
+    if (protocol_namespace == ISO2_NAMESPACE) {
+        return ProtocolId::ISO15118_2;
+    }
+    if (protocol_namespace == DIN70121_NAMESPACE) {
+        return ProtocolId::DIN70121;
+    }
+    return std::nullopt;
+}
+
+} // namespace iso15118
 
 namespace iso15118::d20::ev::state {
 
@@ -66,59 +79,5 @@ Result handle_response(const message_20::SupportedAppProtocolResponse& res) {
 }
 
 } // namespace supported_app_protocol
-
-using namespace supported_app_protocol;
-
-void SupportedAppProtocol::enter() {
-    m_ctx.log.enter_state("SupportedAppProtocol");
-}
-
-d20::ev::Result SupportedAppProtocol::feed(Event ev) {
-    if (ev == Event::SEND_REQUEST) {
-        const auto req = create_request(m_ctx.session_config.supported_energy_services,
-                                        m_ctx.session_config.custom_protocol);
-        m_ctx.send_request(req);
-        m_ctx.start_timeout(d20::TimeoutType::SEQUENCE, MESSAGE_TIMEOUT_MS);
-        return {};
-    }
-
-    if (ev == Event::TIMEOUT) {
-        m_ctx.log("SupportedAppProtocol message timeout reached, terminating session");
-        m_ctx.session_stopped = true;
-        return {};
-    }
-
-    if (ev != Event::V2GTP_MESSAGE) {
-        return {};
-    }
-
-    m_ctx.stop_timeout(d20::TimeoutType::SEQUENCE);
-
-    const auto variant = m_ctx.pull_response();
-
-    if (const auto res = variant->get_if<message_20::SupportedAppProtocolResponse>()) {
-        const auto result = handle_response(*res);
-
-        if (not result.negotiated) {
-            m_ctx.log("SupportedAppProtocol negotiation failed, terminating session");
-            m_ctx.session_stopped = true;
-            return {};
-        }
-
-        // The selected protocol is derived from the EV's highest-priority offered service.
-        const auto& services = m_ctx.session_config.supported_energy_services;
-        const bool is_dc = std::any_of(services.begin(), services.end(), [](dt::ServiceCategory s) {
-            return s == dt::ServiceCategory::DC or s == dt::ServiceCategory::DC_BPT or
-                   s == dt::ServiceCategory::MCS or s == dt::ServiceCategory::MCS_BPT;
-        });
-        m_ctx.feedback.selected_protocol(is_dc ? "ISO15118-20:DC" : "ISO15118-20:AC");
-
-        return m_ctx.create_state<SessionSetup>();
-    }
-
-    m_ctx.log("expected SupportedAppProtocolRes! But code type id: %d", variant->get_type());
-    m_ctx.session_stopped = true;
-    return {};
-}
 
 } // namespace iso15118::d20::ev::state

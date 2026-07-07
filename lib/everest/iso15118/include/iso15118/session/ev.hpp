@@ -2,28 +2,33 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
-#include <everest/util/fsm/fsm.hpp>
-
-#include <iso15118/d20/context.hpp> // for d20::MessageExchange
 #include <iso15118/d20/ev/config.hpp>
-#include <iso15118/d20/ev/context.hpp>
 #include <iso15118/d20/ev/control_event.hpp>
-#include <iso15118/d20/ev/states.hpp>
 #include <iso15118/d20/timeout.hpp>
 
 #include <iso15118/io/connection_abstract.hpp>
 #include <iso15118/io/sdp_packet.hpp>
 #include <iso15118/io/time.hpp>
 
+#include <iso15118/message/type.hpp>
+
 #include <iso15118/session/ev_feedback.hpp>
 #include <iso15118/session/logger.hpp>
+#include <iso15118/session/protocol.hpp>
 
 namespace iso15118 {
 
-// EVCC-side session driver, the client-role mirror of iso15118::Session.
+class EvEngine;
+
+// EVCC-side session driver, the client-role mirror of iso15118::Session. It runs the (protocol-
+// independent) SupportedAppProtocol handshake and then delegates the negotiated protocol generation
+// to a swappable EvEngine.
 class EvSession {
 public:
     EvSession(std::unique_ptr<io::IConnection>, d20::ev::EvSessionConfig, const session::ev::feedback::Callbacks&);
@@ -33,9 +38,7 @@ public:
 
     void push_control_event(const d20::ev::ControlEvent&);
 
-    bool is_finished() const {
-        return (ctx.session_stopped or ctx.session_paused) and not message_exchange.has_response();
-    }
+    bool is_finished() const;
 
     void close();
 
@@ -47,8 +50,25 @@ private:
         bool teardown_signaled{false};
     };
 
+    // A request staged in request_buffer and ready to be written to the wire.
+    struct PendingOutgoing {
+        size_t payload_size;
+        io::v2gtp::PayloadType payload_type;
+        message_20::Type message_type;
+    };
+
+    // Namespace an offered SupportedAppProtocol maps to, keyed by its schema id.
+    struct OfferedProtocol {
+        uint8_t schema_id;
+        ProtocolId protocol;
+    };
+
     std::unique_ptr<io::IConnection> connection;
     session::SessionLogger log;
+
+    d20::ev::EvSessionConfig config;
+    session::ev::feedback::Callbacks callbacks;
+    session::ev::Feedback feedback;
 
     State state;
 
@@ -58,21 +78,24 @@ private:
     // output buffer
     uint8_t request_buffer[1028];
 
-    d20::MessageExchange message_exchange{{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
-                                           sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE}};
-
     d20::ev::ControlEventQueue control_event_queue;
-    std::optional<d20::ev::ControlEvent> active_control_event{std::nullopt};
 
+    // Shared with the engine (the timeouts are protocol-agnostic).
     d20::Timeouts timeouts;
 
-    d20::ev::Context ctx;
+    // SupportedAppProtocol phase (before an engine exists).
+    std::vector<OfferedProtocol> offered_protocols;
+    std::optional<PendingOutgoing> pending_sap_outgoing{std::nullopt};
+    bool driver_stopped{false};
 
-    fsm::v2::FSM<d20::ev::StateBase> fsm;
+    std::unique_ptr<EvEngine> engine{nullptr};
 
     TimePoint next_session_event;
 
     void handle_connection_event(io::ConnectionEvent event);
+    void start_supported_app_protocol();
+    void handle_supported_app_protocol_response(io::v2gtp::PayloadType, const io::StreamInputView&);
+    std::unique_ptr<EvEngine> create_engine(ProtocolId);
     void send_request();
 
     std::optional<TimePoint> last_request_tx_time; // timestamp of the last request message sent

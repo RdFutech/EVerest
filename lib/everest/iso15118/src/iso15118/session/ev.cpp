@@ -2,16 +2,22 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #include <iso15118/session/ev.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstring>
 
 #include <arpa/inet.h>
 
-#include <iso15118/d20/ev/state/supported_app_protocol.hpp>
 #include <iso15118/d20/ev/timeouts.hpp>
+#include <iso15118/session/d20_ev_engine.hpp>
+#include <iso15118/session/ev_engine.hpp>
 
+#include <iso15118/detail/d20/ev/state/supported_app_protocol.hpp>
 #include <iso15118/detail/helper.hpp>
+
+#include <iso15118/message/type.hpp>
+#include <iso15118/message/variant.hpp>
 
 namespace iso15118 {
 
@@ -19,14 +25,11 @@ static constexpr auto SESSION_IDLE_TIMEOUT_MS = 5000;
 
 namespace {
 
+namespace dt = message_20::datatypes;
+
 void log_packet_from_secc(const io::SdpPacket& packet, session::SessionLogger& logger) {
     logger.exi(static_cast<uint16_t>(packet.get_payload_type()), packet.get_payload_buffer(),
                packet.get_payload_length(), session::logging::ExiMessageDirection::TO_EV);
-}
-
-std::unique_ptr<message_20::Variant> make_variant_from_packet(const io::SdpPacket& packet) {
-    return std::make_unique<message_20::Variant>(
-        packet.get_payload_type(), io::StreamInputView{packet.get_payload_buffer(), packet.get_payload_length()});
 }
 
 void raise_invalid_packet_state(const io::SdpPacket& sdp_packet) {
@@ -101,17 +104,25 @@ size_t setup_request_header(uint8_t* buffer, io::v2gtp::PayloadType payload_type
 } // namespace
 
 EvSession::EvSession(std::unique_ptr<io::IConnection> connection_, d20::ev::EvSessionConfig session_config,
-                     const session::ev::feedback::Callbacks& callbacks) :
+                     const session::ev::feedback::Callbacks& callbacks_) :
     connection(std::move(connection_)),
     log(this),
-    ctx(callbacks, log, std::move(session_config), active_control_event, message_exchange, timeouts),
-    fsm(ctx.create_state<d20::ev::state::SupportedAppProtocol>()) {
+    config(std::move(session_config)),
+    callbacks(callbacks_),
+    feedback(callbacks_) {
 
     next_session_event = offset_time_point_by_ms(get_current_time_point(), SESSION_IDLE_TIMEOUT_MS);
     connection->set_event_callback([this](io::ConnectionEvent event) { this->handle_connection_event(event); });
 }
 
 EvSession::~EvSession() = default;
+
+bool EvSession::is_finished() const {
+    if (engine) {
+        return driver_stopped or engine->is_finished();
+    }
+    return driver_stopped;
+}
 
 void EvSession::push_control_event(const d20::ev::ControlEvent& event) {
     control_event_queue.push(event);
@@ -132,18 +143,23 @@ TimePoint const& EvSession::poll() {
         }
     }
 
-    // deliver queued control events to the current state
-    while ((active_control_event = control_event_queue.pop()) != std::nullopt) {
-        [[maybe_unused]] const auto res = fsm.feed(d20::ev::Event::CONTROL_MESSAGE);
+    // deliver queued control events to the engine (dropped during the handshake, which ignores them)
+    while (const auto event = control_event_queue.pop()) {
+        if (engine) {
+            engine->on_control_event(event.value());
+        }
     }
-    active_control_event.reset();
 
     // check timeouts
     const auto timeouts_reached = timeouts.check();
     if (timeouts_reached.has_value()) {
         for (const auto& timeout : timeouts_reached.value()) {
-            ctx.set_active_timeout(timeout);
-            [[maybe_unused]] const auto res = fsm.feed(d20::ev::Event::TIMEOUT);
+            if (engine) {
+                engine->on_timeout(timeout);
+            } else {
+                log("SupportedAppProtocol message timeout reached, terminating session");
+                driver_stopped = true;
+            }
             timeouts.reset_timeout(timeout);
         }
     }
@@ -152,22 +168,21 @@ TimePoint const& EvSession::poll() {
     if (packet.is_complete()) {
         log_packet_from_secc(packet, log);
 
-        message_exchange.set_request(make_variant_from_packet(packet));
-        packet = {};
+        const auto payload_type = packet.get_payload_type();
+        const io::StreamInputView view{packet.get_payload_buffer(), packet.get_payload_length()};
 
-        const auto response_msg_type = ctx.peek_response_type();
-        ctx.feedback.v2g_message(response_msg_type);
-
-        const auto res = fsm.feed(d20::ev::Event::V2GTP_MESSAGE);
-
-        // The new state emits its request when fed SEND_REQUEST (enter() stays side-effect free).
-        if (res.transitioned() and not is_finished()) {
-            [[maybe_unused]] const auto send_res = fsm.feed(d20::ev::Event::SEND_REQUEST);
+        if (engine) {
+            engine->on_packet(payload_type, view);
+        } else {
+            handle_supported_app_protocol_response(payload_type, view);
         }
+
+        packet = {};
     }
 
     // send a pending request, paced to at least MIN_REQUEST_INTERVAL_MS apart
-    if (message_exchange.has_response()) {
+    const bool has_outgoing = pending_sap_outgoing.has_value() or (engine and engine->has_outgoing());
+    if (has_outgoing) {
         if (not request_send_after.has_value()) {
             request_send_after = now;
             if (last_request_tx_time.has_value()) {
@@ -196,30 +211,128 @@ TimePoint const& EvSession::poll() {
         // our side after receiving the response is correct.
         connection->close();
         // Publish v2g_session_finished exactly once per session, on any termination path [flow spec §4.5].
-        ctx.feedback.v2g_session_finished();
+        feedback.v2g_session_finished();
+        const bool paused = engine and engine->is_paused();
         const auto signal =
-            ctx.session_paused ? session::ev::feedback::Signal::DLINK_PAUSE : session::ev::feedback::Signal::DLINK_TERMINATE;
-        ctx.feedback.signal(signal);
+            paused ? session::ev::feedback::Signal::DLINK_PAUSE : session::ev::feedback::Signal::DLINK_TERMINATE;
+        feedback.signal(signal);
     }
 
     return next_session_event;
 }
 
-void EvSession::send_request() {
-    const auto [got_request, payload_size, stored_payload_type, stored_request_type] =
-        message_exchange.check_and_clear_response();
-    if (not got_request) {
+void EvSession::start_supported_app_protocol() {
+    const auto req = d20::ev::state::supported_app_protocol::create_request(config.supported_energy_services,
+                                                                           config.custom_protocol);
+
+    offered_protocols.clear();
+    for (const auto& proto : req.app_protocol) {
+        if (const auto protocol_id = protocol_id_from_namespace(proto.protocol_namespace)) {
+            offered_protocols.push_back({proto.schema_id, protocol_id.value()});
+        }
+    }
+
+    const io::StreamOutputView view{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
+                                    sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
+    const auto payload_size = message_20::serialize(req, view);
+
+    pending_sap_outgoing =
+        PendingOutgoing{payload_size, io::v2gtp::PayloadType::SAP, message_20::Type::SupportedAppProtocolReq};
+    timeouts.start_timeout(d20::TimeoutType::SEQUENCE, d20::ev::MESSAGE_TIMEOUT_MS);
+}
+
+void EvSession::handle_supported_app_protocol_response(io::v2gtp::PayloadType payload_type,
+                                                       const io::StreamInputView& view) {
+    timeouts.stop_timeout(d20::TimeoutType::SEQUENCE);
+
+    const message_20::Variant variant{payload_type, view};
+    feedback.v2g_message(variant.get_type());
+
+    const auto res = variant.get_if<message_20::SupportedAppProtocolResponse>();
+    if (res == nullptr) {
+        log("expected SupportedAppProtocolRes! But code type id: %d", variant.get_type());
+        driver_stopped = true;
         return;
     }
 
-    const auto request_size = setup_request_header(request_buffer, stored_payload_type, payload_size);
+    const auto result = d20::ev::state::supported_app_protocol::handle_response(*res);
+    if (not result.negotiated or not result.schema_id.has_value()) {
+        log("SupportedAppProtocol negotiation failed, terminating session");
+        driver_stopped = true;
+        return;
+    }
+
+    const auto offered = std::find_if(offered_protocols.begin(), offered_protocols.end(),
+                                      [&](const OfferedProtocol& o) { return o.schema_id == result.schema_id.value(); });
+    if (offered == offered_protocols.end()) {
+        log("SupportedAppProtocol negotiated an unknown schema, terminating session");
+        driver_stopped = true;
+        return;
+    }
+
+    engine = create_engine(offered->protocol);
+    if (not engine) {
+        driver_stopped = true;
+        return;
+    }
+
+    engine->kick_first_request();
+}
+
+std::unique_ptr<EvEngine> EvSession::create_engine(ProtocolId protocol_id) {
+    switch (protocol_id) {
+    case ProtocolId::ISO15118_20: {
+        // The selected protocol is derived from the EV's highest-priority offered service.
+        const auto& services = config.supported_energy_services;
+        const bool is_dc = std::any_of(services.begin(), services.end(), [](dt::ServiceCategory s) {
+            return s == dt::ServiceCategory::DC or s == dt::ServiceCategory::DC_BPT or
+                   s == dt::ServiceCategory::MCS or s == dt::ServiceCategory::MCS_BPT;
+        });
+        feedback.selected_protocol(is_dc ? "ISO15118-20:DC" : "ISO15118-20:AC");
+
+        const io::StreamOutputView view{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
+                                        sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
+        return std::make_unique<D20EvEngine>(view, config, callbacks, log, timeouts);
+    }
+    case ProtocolId::ISO15118_2:
+    case ProtocolId::DIN70121:
+        // TODO: wire the message_2 / message_din EV engines once available.
+        logf_error("EV-side engine for the negotiated protocol is not implemented yet");
+        return nullptr;
+    }
+    return nullptr;
+}
+
+void EvSession::send_request() {
+    size_t payload_size;
+    io::v2gtp::PayloadType payload_type;
+    message_20::Type message_type;
+
+    if (pending_sap_outgoing.has_value()) {
+        payload_size = pending_sap_outgoing->payload_size;
+        payload_type = pending_sap_outgoing->payload_type;
+        message_type = pending_sap_outgoing->message_type;
+        pending_sap_outgoing.reset();
+    } else if (engine) {
+        const auto outgoing = engine->take_outgoing();
+        if (not outgoing.has_value()) {
+            return;
+        }
+        payload_size = outgoing->payload_size;
+        payload_type = outgoing->payload_type;
+        message_type = outgoing->message_type;
+    } else {
+        return;
+    }
+
+    const auto request_size = setup_request_header(request_buffer, payload_type, payload_size);
     connection->write(request_buffer, request_size);
     last_request_tx_time = get_current_time_point();
 
-    log.exi(static_cast<uint16_t>(stored_payload_type), request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE, payload_size,
+    log.exi(static_cast<uint16_t>(payload_type), request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE, payload_size,
             session::logging::ExiMessageDirection::FROM_EV);
 
-    ctx.feedback.v2g_message(stored_request_type);
+    feedback.v2g_message(message_type);
 }
 
 void EvSession::handle_connection_event(io::ConnectionEvent event) {
@@ -234,8 +347,8 @@ void EvSession::handle_connection_event(io::ConnectionEvent event) {
         state.connected = true;
         if (not state.initial_request_sent) {
             state.initial_request_sent = true;
-            // Kick off the handshake: the SupportedAppProtocol state emits its request.
-            [[maybe_unused]] const auto res = fsm.feed(d20::ev::Event::SEND_REQUEST);
+            // Kick off the handshake with the SupportedAppProtocol request.
+            start_supported_app_protocol();
         }
         return;
 
@@ -252,8 +365,8 @@ void EvSession::handle_connection_event(io::ConnectionEvent event) {
 
 void EvSession::close() {
     connection->close();
-    ctx.feedback.signal(session::ev::feedback::Signal::DLINK_TERMINATE);
-    ctx.session_stopped = true;
+    feedback.signal(session::ev::feedback::Signal::DLINK_TERMINATE);
+    driver_stopped = true;
 }
 
 } // namespace iso15118

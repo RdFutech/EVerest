@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 //
-// Scripted FSM-level test driving the EVCC handshake state machine from SupportedAppProtocol through
-// ServiceSelection. The canned SECC responses are produced by constructing the SECC response structs and
-// serializing them via message_20::serialize, then decoding them back through message_20::Variant, i.e.
-// they go through the exact same EXI codec that is used on the wire.
+// Scripted FSM-level test driving the EVCC handshake state machine from SessionSetup through
+// ServiceSelection. The SupportedAppProtocol phase (now run by the session driver, not the FSM) is
+// covered here at function level. The canned SECC responses are produced by constructing the SECC
+// response structs and serializing them via message_20::serialize, then decoding them back through
+// message_20::Variant, i.e. they go through the exact same EXI codec that is used on the wire.
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
@@ -14,9 +15,12 @@
 #include <everest/util/fsm/fsm.hpp>
 
 #include <iso15118/d20/ev/context.hpp>
-#include <iso15118/d20/ev/state/supported_app_protocol.hpp>
+#include <iso15118/d20/ev/state/session_setup.hpp>
 #include <iso15118/d20/ev/states.hpp>
 #include <iso15118/d20/timeout.hpp>
+
+#include <iso15118/detail/d20/ev/state/supported_app_protocol.hpp>
+#include <iso15118/session/protocol.hpp>
 
 #include <iso15118/io/logging.hpp>
 #include <iso15118/io/stream_view.hpp>
@@ -100,37 +104,33 @@ message_20::Header make_header() {
 
 } // namespace
 
-SCENARIO("EVCC handshake FSM drives SAP through ServiceSelection against canned SECC responses") {
+SCENARIO("EVCC handshake FSM drives SessionSetup through ServiceSelection against canned SECC responses") {
 
     session::ev::feedback::Callbacks callbacks{};
-    std::string protocol_seen;
     std::string evse_id_seen;
-    callbacks.selected_protocol = [&](const std::string& p) { protocol_seen = p; };
     callbacks.evse_id = [&](const std::string& id) { evse_id_seen = id; };
 
     EvFsmHelper helper(make_dc_config(), callbacks);
     auto& ctx = helper.get_context();
 
-    fsm::v2::FSM<d20::ev::StateBase> fsm{ctx.create_state<d20::ev::state::SupportedAppProtocol>()};
+    // --- SupportedAppProtocol (run by the session driver; verified here at function level) ---
+    {
+        const auto req =
+            d20::ev::state::supported_app_protocol::create_request({dt::ServiceCategory::DC}, std::nullopt);
+        REQUIRE(req.app_protocol.size() == 1);
+        REQUIRE(req.app_protocol[0].protocol_namespace == "urn:iso:std:iso:15118:-20:DC");
+        REQUIRE(protocol_id_from_namespace(req.app_protocol[0].protocol_namespace) == ProtocolId::ISO15118_20);
 
-    // --- SupportedAppProtocol ---
-    fsm.feed(Event::SEND_REQUEST);
-    {
-        const auto req = helper.take_request<message_20::SupportedAppProtocolRequest>();
-        REQUIRE(req.has_value());
-        REQUIRE(req->app_protocol.size() == 1);
-        REQUIRE(req->app_protocol[0].protocol_namespace == "urn:iso:std:iso:15118:-20:DC");
-    }
-    {
         message_20::SupportedAppProtocolResponse res;
         res.response_code = message_20::SupportedAppProtocolResponse::ResponseCode::OK_SuccessfulNegotiation;
         res.schema_id = 1;
-        helper.inject_response(res);
-        const auto result = fsm.feed(Event::V2GTP_MESSAGE);
-        REQUIRE(result.transitioned());
-        REQUIRE(fsm.get_current_state_id() == StateID::SessionSetup);
+        const auto result = d20::ev::state::supported_app_protocol::handle_response(res);
+        REQUIRE(result.negotiated);
+        REQUIRE(result.schema_id.has_value());
+        REQUIRE(result.schema_id.value() == 1);
     }
-    REQUIRE(protocol_seen == "ISO15118-20:DC");
+
+    fsm::v2::FSM<d20::ev::StateBase> fsm{ctx.create_state<d20::ev::state::SessionSetup>()};
 
     // --- SessionSetup ---
     fsm.feed(Event::SEND_REQUEST);
