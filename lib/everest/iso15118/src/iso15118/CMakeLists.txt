@@ -13,14 +13,18 @@ target_sources(iso15118
         misc/cb_exi.cpp
 
         io/connection_plain.cpp
+        io/connection_client_plain.cpp
         io/logging.cpp
         io/poll_manager.cpp
         io/sdp_packet.cpp
+        io/sdp_client.cpp
         io/sdp_server.cpp
         io/socket_helper.cpp
 
         session/feedback.cpp
+        session/ev_feedback.cpp
         session/iso.cpp
+        session/ev.cpp
         session/logger.cpp
 
         d20/context.cpp
@@ -29,6 +33,28 @@ target_sources(iso15118
         d20/session.cpp
         d20/timeout.cpp
         d20/config.cpp
+
+        d20/ev/config.cpp
+        d20/ev/context.cpp
+        d20/ev/control_event_queue.cpp
+
+        d20/ev/state/supported_app_protocol.cpp
+        d20/ev/state/session_setup.cpp
+        d20/ev/state/authorization_setup.cpp
+        d20/ev/state/authorization.cpp
+        d20/ev/state/service_discovery.cpp
+        d20/ev/state/service_detail.cpp
+        d20/ev/state/service_selection.cpp
+        d20/ev/state/session_stop.cpp
+        d20/ev/state/dc_charge_parameter_discovery.cpp
+        d20/ev/state/ac_charge_parameter_discovery.cpp
+        d20/ev/state/schedule_exchange.cpp
+        d20/ev/state/dc_cable_check.cpp
+        d20/ev/state/dc_pre_charge.cpp
+        d20/ev/state/power_delivery.cpp
+        d20/ev/state/dc_charge_loop.cpp
+        d20/ev/state/ac_charge_loop.cpp
+        d20/ev/state/dc_welding_detection.cpp
 
         d20/state/supported_app_protocol.cpp
         d20/state/session_setup.cpp
@@ -75,7 +101,8 @@ target_sources(iso15118
         message/ac_der_sae_charge_loop.cpp
         message/ac_der_sae_types.cpp
 
-        tbd_controller.cpp    
+        tbd_controller.cpp
+        ev_controller.cpp
 )
 
 target_link_libraries(iso15118
@@ -96,6 +123,7 @@ target_link_libraries(iso15118
 target_sources(iso15118
     PRIVATE
     io/connection_ssl.cpp
+    io/connection_client_ssl.cpp
     misc/helper_ssl.cpp
 )
 
