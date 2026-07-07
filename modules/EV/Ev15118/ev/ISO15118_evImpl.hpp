@@ -87,6 +87,9 @@ private:
     // Prioritized list of protocol generations offered in the SAP handshake, built from config.
     std::vector<iso15118::ProtocolId> supported_protocols;
 
+    // Set by init() when the configuration is fatally invalid; ready() then refuses to start the EVCC.
+    bool startup_error{false};
+
     // EVCCID / MAC of the (resolved) HLC interface, read from the OS in ready().
     std::array<uint8_t, 6> evcc_mac{0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 

@@ -30,7 +30,11 @@ config:
     type: boolean
     default: false
   enforce_tls:
-    description: The EVCC will enforce a TLS connection
+    description: >-
+      The EVCC will enforce a TLS connection. Takes precedence over tls_active: when true a TLS
+      connection is always used (tls_active is implied), and an SDP response that does not offer TLS
+      security is rejected (no plaintext downgrade) until a TLS-capable SECC is found or the
+      communication setup times out.
     type: boolean
     default: false
   enable_tls_1_3:

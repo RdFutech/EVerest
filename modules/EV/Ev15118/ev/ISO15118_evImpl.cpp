@@ -237,7 +237,7 @@ types::iso15118::AcTargetPower convert_ac_target_power(const iso15118::d20::AcTa
 } // namespace
 
 void ISO15118_evImpl::init() {
-    EVLOG_info << "Ev15118: initializing EVCC (ISO 15118-20) implementation";
+    EVLOG_info << "Ev15118: initializing EVCC (DIN SPEC 70121 / ISO 15118-2 / ISO 15118-20) implementation";
 
     // Route the library logging into the EVerest logger (mirrors Evse15118D20).
     iso15118::io::set_logging_callback([](const iso15118::LogLevel& level, const std::string& msg) {
@@ -284,6 +284,21 @@ void ISO15118_evImpl::init() {
     if (supported_protocols.empty()) {
         EVLOG_error << "Ev15118: no protocol enabled (supported_d20_energy_services empty and "
                        "supported_ISO15118_2 / supported_DIN70121 both false); the EVCC cannot start a session";
+        startup_error = true;
+    }
+
+    // TLS 1.3 is pinned (min == max) in the client SSL context, while ISO 15118-2 mandates TLS 1.2.
+    // With both enabled every ISO 15118-2 TLS connection would fail the handshake, so refuse to start.
+    if (mod->config.enable_tls_1_3 and mod->config.supported_ISO15118_2) {
+        EVLOG_error << "Ev15118: enable_tls_1_3 and supported_ISO15118_2 are both set, but ISO 15118-2 requires "
+                       "TLS 1.2; disable one of them. The EVCC will not start";
+        startup_error = true;
+    }
+
+    // enforce_tls implies a TLS connection; surface a misconfiguration where tls_active is left false.
+    if (mod->config.enforce_tls and not mod->config.tls_active) {
+        EVLOG_warning << "Ev15118: enforce_tls is set but tls_active is false; forcing a TLS connection "
+                         "(enforce_tls takes precedence)";
     }
 }
 
@@ -401,6 +416,11 @@ iso15118::session::ev::feedback::Callbacks ISO15118_evImpl::create_callbacks() {
 void ISO15118_evImpl::ready() {
     EVLOG_info << "Ev15118: ready";
 
+    if (startup_error) {
+        EVLOG_error << "Ev15118: not starting the EVCC because of an invalid configuration (see init() errors)";
+        return;
+    }
+
     // Installs the global iso15118 session log callback for this process and writes
     // per-session yaml logs to logging_path (same mechanism as Evse15118D20).
     const auto session_logger = std::make_unique<SessionLogger>(mod->config.logging_path);
@@ -414,29 +434,44 @@ void ISO15118_evImpl::ready() {
         // used for the connection and for reading the EVCC MAC.
         std::string device = mod->config.device;
         if (not iso15118::io::check_and_update_interface(device)) {
+            if (mod->config.device == "auto") {
+                // "auto" has no meaningful as-is value; feeding it back into the controller would only
+                // fail interface resolution a second time. Bail cleanly instead.
+                EVLOG_error << "Ev15118: could not resolve HLC interface 'auto' to a usable ipv6 interface; "
+                               "not starting the EVCC";
+                return;
+            }
             EVLOG_warning << "Ev15118: could not resolve HLC interface '" << mod->config.device
                           << "'; using it as-is";
             device = mod->config.device;
         }
 
+        // Only override the library EVCCID default when a real MAC was read; on failure keep the
+        // library's deliberate non-zero default for ISO 15118-2 / DIN.
+        bool mac_resolved = false;
         if (const auto mac = read_interface_mac(device)) {
             evcc_mac = mac.value();
+            mac_resolved = true;
             EVLOG_info << "Ev15118: using EVCC MAC of interface " << device;
         } else {
             EVLOG_warning << "Ev15118: could not read MAC of interface '" << device
-                          << "', using default EVCCID for ISO 15118-2 / DIN";
+                          << "', keeping the library default EVCCID for ISO 15118-2 / DIN";
         }
 
         ev_config.ssl = make_ssl_config(mod->config, mod->info.paths.etc);
         ev_config.interface_name = device;
         ev_config.enable_sdp = true;
-        ev_config.use_tls = mod->config.tls_active;
+        ev_config.enforce_tls = mod->config.enforce_tls;
+        // enforce_tls takes precedence over tls_active and always implies a TLS connection.
+        ev_config.use_tls = mod->config.tls_active or mod->config.enforce_tls;
         ev_config.verify_server_certificate = mod->config.verify_server_certificate;
 
         setup_config.evcc_id = mod->config.evccid;
         setup_config.supported_energy_services = supported_services;
         setup_config.supported_protocols = supported_protocols;
-        setup_config.evcc_mac = evcc_mac;
+        if (mac_resolved) {
+            setup_config.evcc_mac = evcc_mac;
+        }
         setup_config.preferred_control_mode = dt::ControlMode::Dynamic;
         setup_config.supported_auth_options = {dt::Authorization::EIM};
         setup_config.dc_charge_parameters = build_dc_charge_parameters();
@@ -447,8 +482,14 @@ void ISO15118_evImpl::ready() {
         // The ISO 15118-2 AC parameters (iso2_ac_e_amount / max voltage / max & min current) keep the
         // sane defaults from EvSetupConfig.
 
-        controller = std::make_unique<iso15118::EvController>(std::move(ev_config), create_callbacks(),
-                                                             std::move(setup_config));
+        try {
+            controller = std::make_unique<iso15118::EvController>(std::move(ev_config), create_callbacks(),
+                                                                 std::move(setup_config));
+        } catch (const std::exception& e) {
+            EVLOG_error << "Ev15118: failed to construct the EVCC controller: " << e.what()
+                        << "; the EVCC will not start";
+            return;
+        }
     }
 
     // Blocking; runs until the controller is shut down.
@@ -556,7 +597,7 @@ void ISO15118_evImpl::handle_enable_sae_j2847_v2g_v2h() {
 }
 
 void ISO15118_evImpl::handle_update_soc(double& SoC) {
-    EVLOG_info << "handle_update_soc: SoC=" << SoC;
+    EVLOG_verbose << "handle_update_soc: SoC=" << SoC;
     std::scoped_lock lock(config_mutex);
     if (controller) {
         controller->update_soc(static_cast<uint8_t>(std::floor(SoC)));
