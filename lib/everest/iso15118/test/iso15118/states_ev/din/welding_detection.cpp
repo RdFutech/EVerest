@@ -22,8 +22,10 @@ SCENARIO("EVCC DIN WeldingDetection request/response handling") {
         message_din::WeldingDetectionResponse res;
         res.response_code = dt::ResponseCode::OK;
         res.evse_present_voltage = 400.0;
-        THEN("It is valid") {
-            REQUIRE(handle_response(res).valid);
+        THEN("It is valid and the present voltage is captured") {
+            const auto result = handle_response(res);
+            REQUIRE(result.valid);
+            REQUIRE(result.present_voltage == 400.0f);
         }
     }
 

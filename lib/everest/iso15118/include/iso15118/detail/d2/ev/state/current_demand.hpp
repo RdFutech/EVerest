@@ -27,6 +27,11 @@ message_2::CurrentDemandRequest create_request(const RequestParams& params);
 struct Result {
     bool valid{false};
     std::optional<dt::EVSENotification> notification{std::nullopt};
+    // The charger requested a stop: EVSENotification StopCharging or a non-ready DC_EVSEStatus status code
+    // (Shutdown/EmergencyShutdown/Malfunction/NotReady).
+    bool charger_requested_stop{false};
+    // EVSENotification ReNegotiation or ReceiptRequired: EIM has no MeteringReceipt path, so terminate.
+    bool renegotiation_or_receipt{false};
     float present_voltage{0.0f};
     float present_current{0.0f};
 };

@@ -16,6 +16,8 @@
 #include <iso15118/session/ev_feedback.hpp>
 #include <iso15118/session/logger.hpp>
 
+#include <everest/util/vector/fixed_vector.hpp>
+
 #include "config.hpp"
 #include "control_event.hpp"
 
@@ -36,6 +38,8 @@ struct EvseInfo {
     // From ChargeParameterDiscoveryRes.
     uint8_t sa_schedule_tuple_id{0};
     std::optional<dt::PMaxScheduleEntry> selected_pmax_entry{std::nullopt};
+    // Full PMaxSchedule of the selected SAScheduleTuple, used to build the AC ChargingProfile.
+    everest::lib::util::fixed_vector<dt::PMaxScheduleEntry, 12> selected_pmax_schedule{};
 
     // SECC-advertised limits, populated in ChargeParameterDiscovery.
     std::optional<session::ev::feedback::DcMaximumLimits> dc_present_limits{std::nullopt};
@@ -124,6 +128,7 @@ public:
         std::optional<float> target_current{std::nullopt};
         uint8_t present_soc{0};
         std::optional<float> max_energy_request{std::nullopt};
+        std::optional<float> max_charge_power{std::nullopt};
         std::optional<float> max_charge_current{std::nullopt};
     } dc_cache;
 

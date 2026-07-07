@@ -66,6 +66,28 @@ SCENARIO("EVCC DIN CurrentDemand request/response handling") {
         }
     }
 
+    GIVEN("A response with the EVSE in emergency shutdown") {
+        message_din::CurrentDemandResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_EmergencyShutdown;
+        const auto result = handle_response(res);
+        THEN("The charger requests a stop") {
+            REQUIRE(result.valid);
+            REQUIRE(result.charger_state == ChargerState::Stop);
+        }
+    }
+
+    GIVEN("A response with the EVSE malfunctioning") {
+        message_din::CurrentDemandResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Malfunction;
+        const auto result = handle_response(res);
+        THEN("The charger requests a stop") {
+            REQUIRE(result.valid);
+            REQUIRE(result.charger_state == ChargerState::Stop);
+        }
+    }
+
     GIVEN("A failed response") {
         message_din::CurrentDemandResponse res;
         res.response_code = dt::ResponseCode::FAILED;

@@ -18,14 +18,13 @@ using dt::from_physical_value;
 using dt::to_physical_value;
 using dt::Unit;
 
-message_2::ChargeParameterDiscoveryRequest create_dc_request(const EvSessionConfig& config) {
+message_2::ChargeParameterDiscoveryRequest create_dc_request(const EvSessionConfig& config,
+                                                             const dt::DC_EVStatus& dc_ev_status) {
     message_2::ChargeParameterDiscoveryRequest req;
     req.requested_energy_transfer_mode = config.requested_energy_transfer_mode;
 
     auto& dc = req.dc_ev_charge_parameter.emplace();
-    dc.dc_ev_status.ev_ready = true;
-    dc.dc_ev_status.ev_error_code = dt::DC_EVErrorCode::NO_ERROR;
-    dc.dc_ev_status.ev_ress_soc = 0;
+    dc.dc_ev_status = dc_ev_status;
     dc.ev_maximum_current_limit = to_physical_value(config.dc_ev_max_current, Unit::A);
     dc.ev_maximum_voltage_limit = to_physical_value(config.dc_ev_max_voltage, Unit::V);
     if (config.dc_ev_max_power.has_value()) {
@@ -66,6 +65,7 @@ Result handle_response(const message_2::ChargeParameterDiscoveryResponse& res) {
     if (res.sa_schedule_list.has_value() and not res.sa_schedule_list->empty()) {
         const auto& tuple = res.sa_schedule_list->front();
         result.sa_schedule_tuple_id = tuple.sa_schedule_tuple_id;
+        result.selected_pmax_schedule = tuple.pmax_schedule;
         if (not tuple.pmax_schedule.empty()) {
             result.selected_pmax_entry = tuple.pmax_schedule.front();
         }
@@ -104,7 +104,8 @@ void ChargeParameterDiscovery::send(Event) {
     }
 
     const auto mode = m_ctx.session_config.requested_energy_transfer_mode;
-    auto req = is_ac_mode(mode) ? create_ac_request(m_ctx.session_config) : create_dc_request(m_ctx.session_config);
+    auto req = is_ac_mode(mode) ? create_ac_request(m_ctx.session_config)
+                                : create_dc_request(m_ctx.session_config, make_dc_ev_status(m_ctx, true));
     m_ctx.setup_header(req.header);
     m_ctx.send_request(req);
     m_ctx.start_timeout(d20::TimeoutType::SEQUENCE, MESSAGE_TIMEOUT_MS);
@@ -169,6 +170,7 @@ d2::ev::Result ChargeParameterDiscovery::feed(Event ev) {
             m_ctx.evse_info.sa_schedule_tuple_id = result.sa_schedule_tuple_id.value();
         }
         m_ctx.evse_info.selected_pmax_entry = result.selected_pmax_entry;
+        m_ctx.evse_info.selected_pmax_schedule = result.selected_pmax_schedule;
 
         const bool is_dc = is_dc_mode(m_ctx.session_config.requested_energy_transfer_mode);
 

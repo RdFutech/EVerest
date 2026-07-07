@@ -8,9 +8,15 @@ using namespace iso15118;
 namespace dt = message_2::datatypes;
 
 namespace {
-message_2::ServiceDiscoveryResponse make_response(dt::EnergyTransferMode offered) {
+message_2::ServiceDiscoveryResponse make_response(dt::EnergyTransferMode offered,
+                                                 bool offer_eim = true) {
     message_2::ServiceDiscoveryResponse res;
     res.response_code = dt::ResponseCode::OK;
+    if (offer_eim) {
+        res.payment_option_list.push_back(dt::PaymentOption::ExternalPayment);
+    } else {
+        res.payment_option_list.push_back(dt::PaymentOption::Contract);
+    }
     res.charge_service.service_id = 1;
     res.charge_service.service_category = dt::ServiceCategory::EVCharging;
     res.charge_service.free_service = true;
@@ -33,10 +39,21 @@ SCENARIO("EVCC ISO-2 ServiceDiscovery request/response handling") {
         const auto res = make_response(dt::EnergyTransferMode::DC_extended);
         const auto result =
             d2::ev::state::service_discovery::handle_response(res, dt::EnergyTransferMode::DC_extended);
-        THEN("The mode is supported and the charge service id captured") {
+        THEN("The mode is supported, EIM is offered and the charge service id captured") {
             REQUIRE(result.valid);
             REQUIRE(result.mode_supported);
+            REQUIRE(result.eim_offered);
             REQUIRE(result.charge_service_id == 1);
+        }
+    }
+
+    GIVEN("A response that does not offer ExternalPayment") {
+        const auto res = make_response(dt::EnergyTransferMode::DC_extended, false);
+        const auto result =
+            d2::ev::state::service_discovery::handle_response(res, dt::EnergyTransferMode::DC_extended);
+        THEN("EIM is not offered") {
+            REQUIRE(result.valid);
+            REQUIRE(not result.eim_offered);
         }
     }
 

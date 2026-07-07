@@ -41,12 +41,39 @@ SCENARIO("EVCC DIN CableCheck request/response handling") {
         }
     }
 
-    GIVEN("A Finished response with invalid isolation") {
+    GIVEN("A Finished response with warning isolation") {
+        message_din::CableCheckResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_processing = dt::EvseProcessing::Finished;
+        res.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
+        res.dc_evse_status.evse_isolation_status = dt::IsolationLevel::Warning;
+        const auto result = handle_response(res);
+        THEN("Done and isolation is accepted (EvseV2G proceeds on Warning)") {
+            REQUIRE(result.action == Action::Done);
+            REQUIRE(result.evse_ready);
+            REQUIRE(result.isolation_valid);
+        }
+    }
+
+    GIVEN("A Finished response with fault isolation") {
         message_din::CableCheckResponse res;
         res.response_code = dt::ResponseCode::OK;
         res.evse_processing = dt::EvseProcessing::Finished;
         res.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
         res.dc_evse_status.evse_isolation_status = dt::IsolationLevel::Fault;
+        const auto result = handle_response(res);
+        THEN("Done but isolation is not valid") {
+            REQUIRE(result.action == Action::Done);
+            REQUIRE(not result.isolation_valid);
+        }
+    }
+
+    GIVEN("A Finished response with invalid isolation") {
+        message_din::CableCheckResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_processing = dt::EvseProcessing::Finished;
+        res.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
+        res.dc_evse_status.evse_isolation_status = dt::IsolationLevel::Invalid;
         const auto result = handle_response(res);
         THEN("Done but isolation is not valid") {
             REQUIRE(result.action == Action::Done);

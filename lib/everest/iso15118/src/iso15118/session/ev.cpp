@@ -227,6 +227,13 @@ void EvSession::start_supported_app_protocol() {
     const auto req = d20::ev::state::supported_app_protocol::create_request(
         config.supported_protocols, config.supported_energy_services, config.custom_protocol);
 
+    if (req.app_protocol.empty()) {
+        log("No application protocols to offer (empty SupportedAppProtocolReq); check that the configured "
+            "protocols match the requested energy service (e.g. DIN SPEC 70121 is DC-only). Terminating session");
+        driver_stopped = true;
+        return;
+    }
+
     offered_protocols.clear();
     for (const auto& proto : req.app_protocol) {
         if (const auto protocol_id = protocol_id_from_namespace(proto.protocol_namespace)) {
@@ -301,7 +308,11 @@ std::unique_ptr<EvEngine> EvSession::create_engine(ProtocolId protocol_id) {
         // The AC/DC branch and the selected_protocol feedback are derived by the ISO-2 state machine
         // from the requested energy transfer mode (see d2::ev::state::ServiceDiscovery).
         d2::ev::EvSessionConfig d2_config{};
-        d2_config.evcc_mac = config.evcc_mac;
+        // Only override the EVCCID when a real MAC was resolved; an all-zero value means the module
+        // could not read one, so keep the library's deliberate non-zero default.
+        if (config.evcc_mac != std::array<uint8_t, 6>{}) {
+            d2_config.evcc_mac = config.evcc_mac;
+        }
         d2_config.requested_energy_transfer_mode = config.iso2_energy_transfer_mode;
         d2_config.ac_e_amount = config.iso2_ac_e_amount;
         d2_config.ac_ev_max_voltage = config.iso2_ac_ev_max_voltage;
@@ -325,7 +336,10 @@ std::unique_ptr<EvEngine> EvSession::create_engine(ProtocolId protocol_id) {
 
         // Map the DC parameters from the (d20) session config into the DIN config.
         din::ev::EvSessionConfig din_config{};
-        din_config.evcc_mac = config.evcc_mac;
+        // See the ISO 15118-2 branch: keep the library default EVCCID when no MAC was resolved.
+        if (config.evcc_mac != std::array<uint8_t, 6>{}) {
+            din_config.evcc_mac = config.evcc_mac;
+        }
         din_config.requested_energy_transfer_type =
             static_cast<message_din::datatypes::EnergyTransferMode>(config.iso2_energy_transfer_mode);
         if (config.resumed_session_id.has_value()) {

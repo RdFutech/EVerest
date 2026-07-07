@@ -19,15 +19,19 @@ message_2::PreChargeResponse make_response(float present_voltage) {
 
 SCENARIO("EVCC ISO-2 PreCharge request/response handling") {
 
-    GIVEN("A request") {
-        const auto req = pre_charge::create_request(100.0f, 400.0f);
-        THEN("Target voltage is set and target current is zero") {
+    GIVEN("A request built from a DC_EVStatus") {
+        dt::DC_EVStatus status;
+        status.ev_ready = true;
+        status.ev_ress_soc = 30;
+        const auto req = pre_charge::create_request(status, 100.0f, 400.0f);
+        THEN("Target voltage is set, target current is zero and the SoC is echoed") {
             REQUIRE(dt::from_physical_value(req.ev_target_voltage) == 400.0);
             REQUIRE(dt::from_physical_value(req.ev_target_current) == 0.0);
+            REQUIRE(req.dc_ev_status.ev_ress_soc == 30);
         }
     }
 
-    GIVEN("Present voltage well within +/- 10 % of the 400 V target") {
+    GIVEN("Present voltage well within the band and absolute cap (395 V for 400 V)") {
         const auto result = pre_charge::handle_response(make_response(395.0f), 400.0f);
         THEN("It is converged") {
             REQUIRE(result.valid);
@@ -37,14 +41,22 @@ SCENARIO("EVCC ISO-2 PreCharge request/response handling") {
 
     GIVEN("Present voltage exactly at the -10 % boundary (360 V for 400 V)") {
         const auto result = pre_charge::handle_response(make_response(360.0f), 400.0f);
-        THEN("It is not converged (Josev band is exclusive)") {
+        THEN("It is not converged (band is exclusive)") {
             REQUIRE(result.valid);
             REQUIRE(not result.converged);
         }
     }
 
-    GIVEN("Present voltage just inside the band (361 V for 400 V)") {
+    GIVEN("Present voltage inside the band but outside the 20 V absolute cap (361 V for 400 V)") {
         const auto result = pre_charge::handle_response(make_response(361.0f), 400.0f);
+        THEN("It is not converged because it exceeds the absolute cap") {
+            REQUIRE(result.valid);
+            REQUIRE(not result.converged);
+        }
+    }
+
+    GIVEN("Present voltage exactly at the 20 V absolute cap (380 V for 400 V)") {
+        const auto result = pre_charge::handle_response(make_response(380.0f), 400.0f);
         THEN("It is converged") {
             REQUIRE(result.converged);
         }
@@ -54,6 +66,14 @@ SCENARIO("EVCC ISO-2 PreCharge request/response handling") {
         const auto result = pre_charge::handle_response(make_response(300.0f), 400.0f);
         THEN("It is not converged") {
             REQUIRE(result.valid);
+            REQUIRE(not result.converged);
+        }
+    }
+
+    GIVEN("A high target where the band alone would admit a large error (700 V for 750 V)") {
+        // Within +/- 10 % (675..825) but 50 V away, so the absolute cap must reject it.
+        const auto result = pre_charge::handle_response(make_response(700.0f), 750.0f);
+        THEN("The absolute cap keeps it from converging") {
             REQUIRE(not result.converged);
         }
     }

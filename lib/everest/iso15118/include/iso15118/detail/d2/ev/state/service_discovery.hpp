@@ -17,6 +17,8 @@ message_2::ServiceDiscoveryRequest create_request();
 struct Result {
     bool valid{false};
     bool mode_supported{false};
+    // ExternalPayment (EIM) is offered in the payment_option_list.
+    bool eim_offered{false};
     uint16_t charge_service_id{0};
 };
 

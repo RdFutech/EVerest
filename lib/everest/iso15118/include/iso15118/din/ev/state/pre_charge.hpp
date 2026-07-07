@@ -7,8 +7,8 @@
 namespace iso15118::din::ev::state {
 
 // Ongoing polling loop: the EV ramps the EVSE output voltage. Once the EVSE present voltage is within
-// +/- 10 % of the EV target voltage it publishes dc_power_on() and advances to PowerDelivery(Start).
-// Guarded by V2G_EVCC_PreCharge_Timeout.
+// +/- 10 % of the EV target voltage (and within an absolute 20 V cap) it publishes dc_power_on() and
+// advances to PowerDelivery(Start). Guarded by V2G_EVCC_PreCharge_Timeout.
 struct PreCharge : public StateBase {
     PreCharge(Context& ctx) : StateBase(ctx, StateID::PreCharge) {
     }

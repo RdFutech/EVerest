@@ -16,31 +16,35 @@ namespace iso15118::d2::ev::state {
 
 namespace power_delivery {
 
-dt::ChargingProfile build_charging_profile(const std::optional<dt::PMaxScheduleEntry>& pmax_entry,
+dt::ChargingProfile build_charging_profile(const everest::lib::util::fixed_vector<dt::PMaxScheduleEntry, 12>& schedule,
                                            float fallback_max_power_w) {
     dt::ChargingProfile profile;
-    dt::ProfileEntry entry;
-    if (pmax_entry.has_value()) {
-        entry.start = pmax_entry->start;
-        entry.max_power = pmax_entry->p_max;
-    } else {
+    if (schedule.empty()) {
+        dt::ProfileEntry entry;
         entry.start = 0;
         entry.max_power = dt::to_physical_value(fallback_max_power_w, dt::Unit::W);
+        profile.profile_entry.push_back(entry);
+        return profile;
     }
-    profile.profile_entry.push_back(entry);
+
+    // The PMaxSchedule holds at most 12 entries and the ChargingProfile at most 24, so every entry fits.
+    for (const auto& pmax_entry : schedule) {
+        dt::ProfileEntry entry;
+        entry.start = pmax_entry.start;
+        entry.max_power = pmax_entry.p_max;
+        profile.profile_entry.push_back(entry);
+    }
     return profile;
 }
 
 message_2::PowerDeliveryRequest create_dc_request(dt::ChargeProgress charge_progress, uint8_t sa_schedule_tuple_id,
-                                                  bool charging_complete) {
+                                                  const dt::DC_EVStatus& dc_ev_status, bool charging_complete) {
     message_2::PowerDeliveryRequest req;
     req.charge_progress = charge_progress;
     req.sa_schedule_tuple_id = sa_schedule_tuple_id;
 
     auto& param = req.dc_ev_power_delivery_parameter.emplace();
-    param.dc_ev_status.ev_ready = true;
-    param.dc_ev_status.ev_error_code = dt::DC_EVErrorCode::NO_ERROR;
-    param.dc_ev_status.ev_ress_soc = 0;
+    param.dc_ev_status = dc_ev_status;
     param.charging_complete = charging_complete;
 
     return req;
@@ -77,13 +81,18 @@ d2::ev::Result PowerDelivery::feed(Event ev) {
 
         message_2::PowerDeliveryRequest req;
         if (is_dc) {
-            const bool charging_complete = (m_phase == Phase::Stop);
-            req = create_dc_request(progress, tuple_id, charging_complete);
+            // A pause keeps the session resumable, so charging is not marked complete.
+            const bool charging_complete =
+                (m_phase == Phase::Stop) and (m_ctx.pending_stop != dt::ChargingSession::Pause);
+            req = create_dc_request(progress, tuple_id, make_dc_ev_status(m_ctx, true), charging_complete);
         } else {
             std::optional<dt::ChargingProfile> profile{std::nullopt};
             if (m_phase == Phase::Start) {
-                // ChargingProfile is mandatory for the AC PowerDelivery(Start) request.
-                profile = build_charging_profile(m_ctx.evse_info.selected_pmax_entry, m_ctx.session_config.ac_e_amount);
+                // ChargingProfile is mandatory for the AC PowerDelivery(Start) request. Derive the
+                // fallback power (W) from the EV voltage/current limits, not from the energy amount (Wh).
+                const float fallback_power_w =
+                    m_ctx.session_config.ac_ev_max_voltage * m_ctx.session_config.ac_ev_max_current;
+                profile = build_charging_profile(m_ctx.evse_info.selected_pmax_schedule, fallback_power_w);
             }
             req = create_ac_request(progress, tuple_id, std::move(profile));
         }

@@ -12,7 +12,8 @@ namespace iso15118::message_din {
 
 template <typename cb_HeaderType> void convert(const cb_HeaderType& in, Header& out) {
     std::copy(in.SessionID.bytes, in.SessionID.bytes + in.SessionID.bytesLen, out.session_id.begin());
-    // notification and signature skipped
+    // Notification and Signature are intentionally decoded-and-dropped: EvseV2G never populates the SECC
+    // header Notification/FaultCode, and the EVCC state tree does not consume it.
 }
 
 template void convert(const struct din_MessageHeaderType& in, Header& out);
@@ -27,14 +28,37 @@ din_PhysicalValueType to_physical_value(double value, datatypes::Unit unit) {
     din_PhysicalValueType out;
     init_din_PhysicalValueType(&out);
 
+    // DIN PhysicalValue Multiplier is a signed exponent constrained to [-3, 3].
+    constexpr int8_t MULTIPLIER_MIN = -3;
+    constexpr int8_t MULTIPLIER_MAX = 3;
+    constexpr double INT16_MAX_D = 32767.0;
+    constexpr double INT16_MIN_D = -32768.0;
+
     int8_t multiplier = 0;
     double scaled = value;
-    while (std::fabs(scaled) > 32767.0 && multiplier < 3) {
+
+    // Scale down large magnitudes (positive multiplier) so the mantissa fits into int16.
+    while (std::fabs(scaled) > INT16_MAX_D && multiplier < MULTIPLIER_MAX) {
         scaled /= 10.0;
-        multiplier++;
+        ++multiplier;
     }
 
-    out.Value = static_cast<int16_t>(std::lround(scaled));
+    // Scale up fractional values (negative multiplier) to retain sub-unit precision, keeping the mantissa
+    // within int16 range (|scaled| stays <= 32767 because we stop below 3276.7 before multiplying).
+    while (multiplier > MULTIPLIER_MIN && std::fabs(scaled) < 3276.7 && scaled != std::floor(scaled)) {
+        scaled *= 10.0;
+        --multiplier;
+    }
+
+    // Guard against int16 overflow (e.g. a value too large even at multiplier +3).
+    double clamped = std::round(scaled);
+    if (clamped > INT16_MAX_D) {
+        clamped = INT16_MAX_D;
+    } else if (clamped < INT16_MIN_D) {
+        clamped = INT16_MIN_D;
+    }
+
+    out.Value = static_cast<int16_t>(clamped);
     out.Multiplier = multiplier;
     out.Unit = static_cast<din_unitSymbolType>(unit);
     out.Unit_isUsed = 1;

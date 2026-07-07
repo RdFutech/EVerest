@@ -31,12 +31,21 @@ SCENARIO("EVCC DIN PreCharge request/response handling") {
         }
     }
 
-    GIVEN("A response exactly at the -10 % boundary (360 V for 400 V)") {
+    GIVEN("A response exactly at the +20 V absolute cap (420 V for 400 V)") {
         message_din::PreChargeResponse res;
         res.response_code = dt::ResponseCode::OK;
-        res.evse_present_voltage = 360.0;
-        THEN("It is converged (inclusive boundary)") {
+        res.evse_present_voltage = 420.0;
+        THEN("It is converged (inclusive absolute cap)") {
             REQUIRE(handle_response(res, 400.0).converged);
+        }
+    }
+
+    GIVEN("A response within the 10 % band but beyond the 20 V absolute cap (425 V for 400 V)") {
+        message_din::PreChargeResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_present_voltage = 425.0;
+        THEN("It is not converged (absolute cap dominates)") {
+            REQUIRE(not handle_response(res, 400.0).converged);
         }
     }
 

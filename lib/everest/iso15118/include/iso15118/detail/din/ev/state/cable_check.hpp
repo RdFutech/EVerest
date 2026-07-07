@@ -22,6 +22,7 @@ struct Result {
     Action action{Action::Retry};
     // Valid only when action == Done.
     bool evse_ready{false};
+    // True for isolation status Valid or Warning (EvseV2G accepts both); false for Invalid/Fault/missing.
     bool isolation_valid{false};
 };
 

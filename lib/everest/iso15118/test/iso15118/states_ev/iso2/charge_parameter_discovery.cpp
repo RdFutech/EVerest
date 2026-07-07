@@ -19,12 +19,16 @@ d2::ev::EvSessionConfig make_config(dt::EnergyTransferMode mode) {
 SCENARIO("EVCC ISO-2 ChargeParameterDiscovery request variants") {
 
     GIVEN("A DC config") {
-        const auto req = cpd::create_dc_request(make_config(dt::EnergyTransferMode::DC_extended));
-        THEN("Only the DC parameter set is populated with the requested mode") {
+        dt::DC_EVStatus status;
+        status.ev_ready = true;
+        status.ev_ress_soc = 60;
+        const auto req = cpd::create_dc_request(make_config(dt::EnergyTransferMode::DC_extended), status);
+        THEN("Only the DC parameter set is populated with the requested mode and the SoC is echoed") {
             REQUIRE(req.requested_energy_transfer_mode == dt::EnergyTransferMode::DC_extended);
             REQUIRE(req.dc_ev_charge_parameter.has_value());
             REQUIRE(not req.ac_ev_charge_parameter.has_value());
             REQUIRE(req.dc_ev_charge_parameter->dc_ev_status.ev_ready);
+            REQUIRE(req.dc_ev_charge_parameter->dc_ev_status.ev_ress_soc == 60);
         }
     }
 
@@ -62,6 +66,10 @@ SCENARIO("EVCC ISO-2 ChargeParameterDiscovery response handling") {
         entry.start = 0;
         entry.p_max = dt::to_physical_value(30000.0, dt::Unit::W);
         tuple.pmax_schedule.push_back(entry);
+        dt::PMaxScheduleEntry entry2;
+        entry2.start = 1800;
+        entry2.p_max = dt::to_physical_value(15000.0, dt::Unit::W);
+        tuple.pmax_schedule.push_back(entry2);
         dt::SAScheduleList list;
         list.push_back(tuple);
         res.sa_schedule_list = list;
@@ -73,11 +81,13 @@ SCENARIO("EVCC ISO-2 ChargeParameterDiscovery response handling") {
         res.dc_evse_charge_parameter = dc;
 
         const auto result = cpd::handle_response(res);
-        THEN("The schedule tuple id, first PMax entry and DC limits are captured") {
+        THEN("The schedule tuple id, full PMax schedule and DC limits are captured") {
             REQUIRE(result.finished);
             REQUIRE(result.sa_schedule_tuple_id.has_value());
             REQUIRE(result.sa_schedule_tuple_id.value() == 5);
             REQUIRE(result.selected_pmax_entry.has_value());
+            REQUIRE(result.selected_pmax_schedule.size() == 2);
+            REQUIRE(result.selected_pmax_schedule[1].start == 1800);
             REQUIRE(result.dc_limits.has_value());
             REQUIRE(result.dc_limits->voltage > 900.0f);
             REQUIRE(not result.ac_nominal_voltage.has_value());

@@ -3,6 +3,7 @@
 #include <iso15118/ev_controller.hpp>
 
 #include <algorithm>
+#include <variant>
 
 #include <iso15118/d20/ev/timeouts.hpp>
 #include <iso15118/io/connection_client_plain.hpp>
@@ -70,18 +71,29 @@ void EvController::loop() {
         // A discovered SECC endpoint arrived via SDP: create the session.
         if (sdp_client and sdp_response.has_value()) {
             const auto response = sdp_response.value();
-            poll_manager.unregister_fd(sdp_client->get_fd());
-            sdp_client->close();
-            sdp_client.reset();
-            sdp_response.reset();
 
-            const bool secure = (response.security == io::v2gtp::Security::TLS);
-            try {
-                create_session(response.endpoint, secure);
-            } catch (const std::runtime_error& e) {
-                logf_error("Failed to connect to the discovered SECC: %s", e.what());
-                charging_active.store(false);
-                callbacks.signal(Signal::DLINK_ERROR);
+            // Security floor: the SDP response security byte is attacker-controllable, unauthenticated
+            // multicast. When TLS is enforced, a response that does not offer TLS must never be able to
+            // downgrade us to a plaintext session; ignore it and keep discovering until the overall
+            // communication setup timeout is reached.
+            if (config.enforce_tls and response.security != io::v2gtp::Security::TLS) {
+                logf_warning("Ignoring SDP response without TLS security while enforce_tls is set (possible "
+                             "downgrade attempt); keep waiting for a TLS-capable SECC");
+                sdp_response.reset();
+            } else {
+                poll_manager.unregister_fd(sdp_client->get_fd());
+                sdp_client->close();
+                sdp_client.reset();
+                sdp_response.reset();
+
+                const bool secure = (response.security == io::v2gtp::Security::TLS);
+                try {
+                    create_session(response.endpoint, secure);
+                } catch (const std::runtime_error& e) {
+                    logf_error("Failed to connect to the discovered SECC: %s", e.what());
+                    charging_active.store(false);
+                    callbacks.signal(Signal::DLINK_ERROR);
+                }
             }
         }
 
@@ -228,7 +240,8 @@ void EvController::arm_session(const PendingStart& start) {
     // configured TLS setting.
     const auto security = paused_session.has_value()
                               ? paused_session->security
-                              : (config.use_tls ? io::v2gtp::Security::TLS : io::v2gtp::Security::NO_TRANSPORT_SECURITY);
+                              : ((config.use_tls or config.enforce_tls) ? io::v2gtp::Security::TLS
+                                                                        : io::v2gtp::Security::NO_TRANSPORT_SECURITY);
 
     if (security == io::v2gtp::Security::TLS and offers_din) {
         logf_warning("TLS requested while DIN SPEC 70121 is offered; DIN is plaintext-only per spec");
@@ -310,6 +323,11 @@ void EvController::drain_commands() {
     for (const auto& event : events) {
         if (session) {
             session->push_control_event(event);
+        } else if (paused_session.has_value() and std::holds_alternative<d20::ev::StopCharging>(event)) {
+            // A stop requested while paused would otherwise be dropped (no live session), leaving the
+            // stale paused session to be silently resumed by the next start_charging. Clear it instead.
+            logf_info("stop_charging while paused; discarding the persisted paused session");
+            paused_session.reset();
         }
     }
 }

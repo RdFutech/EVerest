@@ -33,6 +33,9 @@ struct EvConfig {
     // Used when enable_sdp == false (tests / direct connection to a known SECC endpoint).
     std::optional<io::Ipv6EndPoint> direct_secc_endpoint{std::nullopt};
     bool use_tls{false};
+    // When set, the SECC must offer TLS: an SDP response without TLS security is rejected (no
+    // plaintext downgrade). Implies use_tls.
+    bool enforce_tls{false};
     bool verify_server_certificate{true};
 };
 

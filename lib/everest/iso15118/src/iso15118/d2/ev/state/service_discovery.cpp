@@ -31,6 +31,10 @@ Result handle_response(const message_2::ServiceDiscoveryResponse& res, dt::Energ
     const auto& modes = res.charge_service.supported_energy_transfer_mode;
     result.mode_supported = std::find(modes.begin(), modes.end(), requested_mode) != modes.end();
 
+    const auto& options = res.payment_option_list;
+    result.eim_offered = std::any_of(options.begin(), options.end(),
+                                     [](dt::PaymentOption o) { return o == dt::PaymentOption::ExternalPayment; });
+
     return result;
 }
 
@@ -78,6 +82,12 @@ d2::ev::Result ServiceDiscovery::feed(Event ev) {
             m_ctx.log("ServiceDiscovery failed, terminating session");
             m_ctx.session_stopped = true;
             return {};
+        }
+
+        if (not result.eim_offered) {
+            m_ctx.log("SECC does not offer ExternalPayment, terminating session");
+            m_ctx.pending_stop = dt::ChargingSession::Terminate;
+            return m_ctx.create_state<SessionStop>();
         }
 
         if (not result.mode_supported) {

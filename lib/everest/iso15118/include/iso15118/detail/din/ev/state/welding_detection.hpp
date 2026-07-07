@@ -14,6 +14,7 @@ message_din::WeldingDetectionRequest create_request(const dt::DcEvStatus& dc_ev_
 
 struct Result {
     bool valid{false};
+    float present_voltage{0.0f};
 };
 
 Result handle_response(const message_din::WeldingDetectionResponse& res);

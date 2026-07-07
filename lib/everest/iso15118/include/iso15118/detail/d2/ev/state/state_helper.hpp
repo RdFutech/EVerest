@@ -52,13 +52,31 @@ inline void handle_dc_control_event(Context& ctx) {
     } else if (const auto* soc = ctx.get_control_event<UpdateSoc>()) {
         ctx.dc_cache.present_soc = soc->soc;
     } else if (const auto* params = ctx.get_control_event<UpdateDcParameters>()) {
-        if (params->max_energy_request.has_value()) {
-            ctx.dc_cache.max_energy_request = params->max_energy_request;
+        // Only the parameters with a corresponding ISO 15118-2 wire field are cached and applied:
+        // max_charge_power -> CurrentDemandReq/DC_EVChargeParameter.EVMaximumPowerLimit,
+        // max_charge_current -> CurrentDemandReq/DC_EVChargeParameter.EVMaximumCurrentLimit,
+        // max_energy_request -> ChargeParameterDiscoveryReq/DC_EVChargeParameter.EVEnergyRequest.
+        // target_energy_request and min_energy_request have no ISO 15118-2
+        // CurrentDemandReq/ChargeParameterDiscoveryReq representation and are intentionally dropped.
+        if (params->max_charge_power.has_value()) {
+            ctx.dc_cache.max_charge_power = params->max_charge_power;
         }
         if (params->max_charge_current.has_value()) {
             ctx.dc_cache.max_charge_current = params->max_charge_current;
         }
+        if (params->max_energy_request.has_value()) {
+            ctx.dc_cache.max_energy_request = params->max_energy_request;
+        }
     }
+}
+
+// Builds a DC_EVStatus with the given ready flag, no error, and the cached present SoC.
+inline message_2::datatypes::DC_EVStatus make_dc_ev_status(const Context& ctx, bool ev_ready) {
+    message_2::datatypes::DC_EVStatus status;
+    status.ev_ready = ev_ready;
+    status.ev_error_code = message_2::datatypes::DC_EVErrorCode::NO_ERROR;
+    status.ev_ress_soc = static_cast<int8_t>(ctx.dc_cache.present_soc);
+    return status;
 }
 
 } // namespace iso15118::d2::ev::state

@@ -15,7 +15,8 @@ namespace dt = message_2::datatypes;
 namespace charge_parameter_discovery {
 
 // Build the DC parameter request from the EV config.
-message_2::ChargeParameterDiscoveryRequest create_dc_request(const EvSessionConfig& config);
+message_2::ChargeParameterDiscoveryRequest create_dc_request(const EvSessionConfig& config,
+                                                             const dt::DC_EVStatus& dc_ev_status);
 
 // Build the AC parameter request from the EV config.
 message_2::ChargeParameterDiscoveryRequest create_ac_request(const EvSessionConfig& config);
@@ -27,6 +28,8 @@ struct Result {
     // From the (first) SAScheduleTuple, if present.
     std::optional<uint8_t> sa_schedule_tuple_id{std::nullopt};
     std::optional<dt::PMaxScheduleEntry> selected_pmax_entry{std::nullopt};
+    // Full PMaxSchedule of the selected SAScheduleTuple.
+    everest::lib::util::fixed_vector<dt::PMaxScheduleEntry, 12> selected_pmax_schedule{};
 
     // SECC-advertised limits.
     std::optional<session::ev::feedback::DcMaximumLimits> dc_limits{std::nullopt};

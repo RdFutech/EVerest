@@ -10,11 +10,19 @@ namespace dt = message_2::datatypes;
 
 namespace cable_check {
 
-message_2::CableCheckRequest create_request();
+message_2::CableCheckRequest create_request(const dt::DC_EVStatus& dc_ev_status);
+
+enum class Action {
+    Failed,
+    Done,
+    Retry,
+};
 
 struct Result {
-    bool valid{false};
-    bool finished{false};
+    Action action{Action::Retry};
+    // Valid only when action == Done.
+    bool evse_ready{false};
+    bool isolation_ok{false};
 };
 
 Result handle_response(const message_2::CableCheckResponse& res);

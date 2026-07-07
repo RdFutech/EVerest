@@ -27,6 +27,8 @@ Result handle_response(const message_2::ChargingStatusResponse& res) {
     }
 
     result.notification = res.ac_evse_status.notification;
+    result.renegotiation_or_receipt =
+        (res.ac_evse_status.notification == dt::EVSENotification::ReNegotiation) or res.receipt_required.value_or(false);
     result.evse_max_current = res.evse_max_current;
     result.sa_schedule_tuple_id = res.sa_schedule_tuple_id;
     return result;
@@ -112,6 +114,15 @@ d2::ev::Result ChargingStatus::feed(Event ev) {
         // EVSE-driven stop via AC_EVSEStatus EVSENotification [flow spec §4.4].
         if (result.notification.has_value() and result.notification.value() == dt::EVSENotification::StopCharging) {
             m_ctx.feedback.stop_from_charger();
+            m_ctx.pending_stop = dt::ChargingSession::Terminate;
+            return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Stop);
+        }
+
+        // ReNegotiation or ReceiptRequired: EIM has no MeteringReceipt path, so gracefully terminate via
+        // PowerDelivery(Stop) -> SessionStop instead of continuing the loop.
+        if (result.renegotiation_or_receipt) {
+            m_ctx.log("ChargingStatus received ReNegotiation/ReceiptRequired (unsupported under EIM), "
+                      "terminating session gracefully");
             m_ctx.pending_stop = dt::ChargingSession::Terminate;
             return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Stop);
         }

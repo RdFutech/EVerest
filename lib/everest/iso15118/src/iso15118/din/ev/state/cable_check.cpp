@@ -30,8 +30,11 @@ Result handle_response(const message_din::CableCheckResponse& res) {
     Result result;
     result.action = Action::Done;
     result.evse_ready = (res.dc_evse_status.evse_status_code == dt::DcEvseStatusCode::EVSE_Ready);
-    result.isolation_valid = res.dc_evse_status.evse_isolation_status.has_value() and
-                             (res.dc_evse_status.evse_isolation_status.value() == dt::IsolationLevel::Valid);
+    // EvseV2G proceeds to PreCharge on Valid OR Warning (din_server.cpp:800); only Invalid/Fault (or a
+    // missing status) terminate.
+    const auto& isolation = res.dc_evse_status.evse_isolation_status;
+    result.isolation_valid = isolation.has_value() and (isolation.value() == dt::IsolationLevel::Valid or
+                                                        isolation.value() == dt::IsolationLevel::Warning);
     return result;
 }
 

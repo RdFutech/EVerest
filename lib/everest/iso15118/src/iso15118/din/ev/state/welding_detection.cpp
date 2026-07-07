@@ -20,7 +20,10 @@ message_din::WeldingDetectionRequest create_request(const dt::DcEvStatus& dc_ev_
 }
 
 Result handle_response(const message_din::WeldingDetectionResponse& res) {
-    return {res.response_code < dt::ResponseCode::FAILED};
+    Result result;
+    result.valid = (res.response_code < dt::ResponseCode::FAILED);
+    result.present_voltage = static_cast<float>(res.evse_present_voltage);
+    return result;
 }
 
 } // namespace welding_detection
@@ -84,12 +87,10 @@ din::ev::Result WeldingDetection::feed(Event ev) {
         }
 
         ++cycles;
-        // DIN WeldingDetectionReq has no ev_processing field; exit purely on a cycle budget.
-        if (cycles >= WELDING_DETECTION_CYCLES) {
-            finished = true;
-        }
-
-        if (finished) {
+        // DIN WeldingDetectionReq has no ev_processing field. Exit once the EVSE output has dropped to a
+        // safe voltage, with a cycle-count backstop (Josev parity).
+        const bool voltage_safe = result.present_voltage < WELDING_DETECTION_SAFE_VOLTAGE_V;
+        if (voltage_safe or cycles >= WELDING_DETECTION_CYCLES) {
             m_ctx.stop_timeout(d20::TimeoutType::ONGOING);
             return m_ctx.create_state<SessionStop>();
         }

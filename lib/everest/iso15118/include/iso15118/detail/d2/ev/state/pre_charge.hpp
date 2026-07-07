@@ -10,11 +10,12 @@ namespace dt = message_2::datatypes;
 
 namespace pre_charge {
 
-message_2::PreChargeRequest create_request(float present_voltage, float target_voltage);
+message_2::PreChargeRequest create_request(const dt::DC_EVStatus& dc_ev_status, float present_voltage,
+                                           float target_voltage);
 
 struct Result {
     bool valid{false};
-    // EVSE present voltage within +/- 10 % of the EV target voltage (Josev is_precharged, exclusive).
+    // EVSE present voltage within the +/- 10 % band and the absolute voltage cap of the EV target.
     bool converged{false};
 };
 

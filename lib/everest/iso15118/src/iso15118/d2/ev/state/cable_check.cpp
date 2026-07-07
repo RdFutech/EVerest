@@ -13,18 +13,27 @@ namespace iso15118::d2::ev::state {
 
 namespace cable_check {
 
-message_2::CableCheckRequest create_request() {
+message_2::CableCheckRequest create_request(const dt::DC_EVStatus& dc_ev_status) {
     message_2::CableCheckRequest req;
-    req.dc_ev_status.ev_ready = true;
-    req.dc_ev_status.ev_error_code = dt::DC_EVErrorCode::NO_ERROR;
-    req.dc_ev_status.ev_ress_soc = 0;
+    req.dc_ev_status = dc_ev_status;
     return req;
 }
 
 Result handle_response(const message_2::CableCheckResponse& res) {
+    if (res.response_code >= dt::ResponseCode::FAILED) {
+        return {Action::Failed};
+    }
+    if (res.evse_processing != dt::EVSEProcessing::Finished) {
+        return {Action::Retry};
+    }
+
     Result result;
-    result.valid = (res.response_code < dt::ResponseCode::FAILED);
-    result.finished = (res.evse_processing == dt::EVSEProcessing::Finished);
+    result.action = Action::Done;
+    result.evse_ready = (res.dc_evse_status.status_code == dt::DC_EVSEStatusCode::EVSE_Ready);
+    // Accept Valid and Warning isolation levels (EvseV2G parity); Invalid/Fault/No_IMD/absent terminate.
+    result.isolation_ok = res.dc_evse_status.isolation_status.has_value() and
+                          (res.dc_evse_status.isolation_status.value() == dt::IsolationLevel::Valid or
+                           res.dc_evse_status.isolation_status.value() == dt::IsolationLevel::Warning);
     return result;
 }
 
@@ -42,7 +51,7 @@ void CableCheck::send(Event) {
         first_request = false;
     }
 
-    auto req = create_request();
+    auto req = create_request(make_dc_ev_status(m_ctx, true));
     m_ctx.setup_header(req.header);
     m_ctx.send_request(req);
     m_ctx.start_timeout(d20::TimeoutType::SEQUENCE, MESSAGE_TIMEOUT_MS);
@@ -82,13 +91,24 @@ d2::ev::Result CableCheck::feed(Event ev) {
     if (const auto res = variant->get_if<message_2::CableCheckResponse>()) {
         const auto result = handle_response(*res);
 
-        if (not result.valid) {
+        switch (result.action) {
+        case Action::Failed:
             m_ctx.log("CableCheck failed, terminating session");
             m_ctx.session_stopped = true;
             return {};
-        }
-
-        if (not result.finished) {
+        case Action::Done:
+            m_ctx.stop_timeout(d20::TimeoutType::ONGOING);
+            if (not result.evse_ready or not result.isolation_ok) {
+                m_ctx.log("CableCheck finished but EVSE not ready or isolation not valid, terminating session");
+                m_ctx.session_stopped = true;
+                return {};
+            }
+            if (auto stop = stop_if_pending(m_ctx)) {
+                return stop;
+            }
+            return m_ctx.create_state<PreCharge>();
+        case Action::Retry:
+        default:
             if (ongoing_timeout_reached) {
                 m_ctx.session_stopped = true;
                 return {};
@@ -96,13 +116,6 @@ d2::ev::Result CableCheck::feed(Event ev) {
             send(ev);
             return {};
         }
-
-        m_ctx.stop_timeout(d20::TimeoutType::ONGOING);
-
-        if (auto stop = stop_if_pending(m_ctx)) {
-            return stop;
-        }
-        return m_ctx.create_state<PreCharge>();
     }
 
     m_ctx.log("expected CableCheckRes! But code type id: %d", variant->get_type());

@@ -18,6 +18,8 @@ message_2::ChargingStatusRequest create_request();
 struct Result {
     bool valid{false};
     std::optional<dt::EVSENotification> notification{std::nullopt};
+    // EVSENotification ReNegotiation or ReceiptRequired: EIM has no MeteringReceipt path, so terminate.
+    bool renegotiation_or_receipt{false};
     std::optional<dt::PhysicalValue> evse_max_current{std::nullopt};
     uint8_t sa_schedule_tuple_id{0};
 };

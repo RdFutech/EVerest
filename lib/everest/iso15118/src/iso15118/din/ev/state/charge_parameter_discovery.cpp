@@ -27,6 +27,20 @@ session::ev::feedback::DcMaximumLimits extract_limits(const dt::DcEvseChargePara
     return limits;
 }
 
+bool evse_requests_stop(const dt::DcEvseStatus& status) {
+    if (status.evse_notification == dt::EvseNotification::StopCharging) {
+        return true;
+    }
+    switch (status.evse_status_code) {
+    case dt::DcEvseStatusCode::EVSE_Shutdown:
+    case dt::DcEvseStatusCode::EVSE_EmergencyShutdown:
+    case dt::DcEvseStatusCode::EVSE_Malfunction:
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
 message_din::ChargeParameterDiscoveryRequest create_request(dt::EnergyTransferMode requested_energy_transfer_type,
@@ -48,8 +62,10 @@ Result handle_response(const message_din::ChargeParameterDiscoveryResponse& res)
     Result result;
     result.action = Action::Done;
     if (res.dc_evse_charge_parameter.has_value()) {
-        result.evse_parameter = res.dc_evse_charge_parameter;
-        result.limits = extract_limits(res.dc_evse_charge_parameter.value());
+        const auto& param = res.dc_evse_charge_parameter.value();
+        result.evse_parameter = param;
+        result.limits = extract_limits(param);
+        result.evse_stopping = evse_requests_stop(param.dc_evse_status);
     }
     return result;
 }
@@ -132,12 +148,23 @@ din::ev::Result ChargeParameterDiscovery::feed(Event ev) {
                 m_ctx.evse_info.dc_present_limits = result.limits;
                 m_ctx.feedback.dc_evse_present_limits(result.limits.value());
             }
-            // Publish ev_power_ready(true) once the charge parameters are settled, before CableCheck.
-            m_ctx.feedback.ev_power_ready(true);
 
+            // Honour a stop/pause control event that already arrived during the handshake.
             if (auto stop = stop_if_pending(m_ctx)) {
                 return stop;
             }
+            // EvseV2G's no-energy-pause path finishes ChargeParameterDiscovery with
+            // EVSENotification=StopCharging and then expects a SessionStopReq (din_server.cpp
+            // WAIT_FOR_SESSIONSTOP). Diverting to SessionStop avoids a CableCheckReq that the SECC would
+            // reject with FAILED_SequenceError.
+            if (result.evse_stopping) {
+                m_ctx.log("ChargeParameterDiscovery finished with SECC stop request, transitioning to SessionStop");
+                m_ctx.pending_stop = ChargingSession::Terminate;
+                return m_ctx.create_state<SessionStop>();
+            }
+
+            // Publish ev_power_ready(true) once the charge parameters are settled, before CableCheck.
+            m_ctx.feedback.ev_power_ready(true);
             return m_ctx.create_state<CableCheck>();
         case Action::Retry:
         default:

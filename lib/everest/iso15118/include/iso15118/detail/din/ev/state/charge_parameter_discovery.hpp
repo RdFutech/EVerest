@@ -26,6 +26,10 @@ struct Result {
     Action action{Action::Retry};
     std::optional<session::ev::feedback::DcMaximumLimits> limits{std::nullopt};
     std::optional<dt::DcEvseChargeParameter> evse_parameter{std::nullopt};
+    // Set when the finished response signals the SECC will not deliver energy (EVSENotification
+    // StopCharging or a shutdown/malfunction status code). The EVCC must then go to SessionStop instead
+    // of CableCheck (EvseV2G no-energy-pause path, din_server.cpp WAIT_FOR_SESSIONSTOP).
+    bool evse_stopping{false};
 };
 
 Result handle_response(const message_din::ChargeParameterDiscoveryResponse& res);

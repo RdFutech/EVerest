@@ -38,6 +38,16 @@ Result handle_response(const message_2::CurrentDemandResponse& res) {
     result.present_voltage = static_cast<float>(dt::from_physical_value(res.evse_present_voltage));
     result.present_current = static_cast<float>(dt::from_physical_value(res.evse_present_current));
     result.notification = res.dc_evse_status.notification;
+
+    const auto status_code = res.dc_evse_status.status_code;
+    const bool status_stop = (status_code == dt::DC_EVSEStatusCode::EVSE_Shutdown) or
+                             (status_code == dt::DC_EVSEStatusCode::EVSE_EmergencyShutdown) or
+                             (status_code == dt::DC_EVSEStatusCode::EVSE_Malfunction) or
+                             (status_code == dt::DC_EVSEStatusCode::EVSE_NotReady);
+    result.charger_requested_stop =
+        status_stop or (res.dc_evse_status.notification == dt::EVSENotification::StopCharging);
+    result.renegotiation_or_receipt =
+        (res.dc_evse_status.notification == dt::EVSENotification::ReNegotiation) or res.receipt_required.value_or(false);
     return result;
 }
 
@@ -56,7 +66,7 @@ RequestParams build_params(const Context& ctx) {
     p.target_voltage = cache.target_voltage.value_or(config.dc_target_voltage);
     p.target_current = cache.target_current.value_or(config.dc_target_current);
     p.max_current = cache.max_charge_current.value_or(config.dc_ev_max_current);
-    p.max_power = config.dc_ev_max_power;
+    p.max_power = cache.max_charge_power.has_value() ? cache.max_charge_power : config.dc_ev_max_power;
     return p;
 }
 
@@ -119,9 +129,18 @@ d2::ev::Result CurrentDemand::feed(Event ev) {
             first_response = false;
         }
 
-        // EVSE-driven stop via EVSENotification [flow spec §4.4].
-        if (result.notification.has_value() and result.notification.value() == dt::EVSENotification::StopCharging) {
+        // EVSE-driven stop via EVSENotification StopCharging or a non-ready DC_EVSEStatus [flow spec §4.4].
+        if (result.charger_requested_stop) {
             m_ctx.feedback.stop_from_charger();
+            m_ctx.pending_stop = dt::ChargingSession::Terminate;
+            return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Stop);
+        }
+
+        // ReNegotiation or ReceiptRequired: EIM has no MeteringReceipt path, so gracefully terminate via
+        // PowerDelivery(Stop) -> WeldingDetection -> SessionStop instead of continuing the loop.
+        if (result.renegotiation_or_receipt) {
+            m_ctx.log("CurrentDemand received ReNegotiation/ReceiptRequired (unsupported under EIM), "
+                      "terminating session gracefully");
             m_ctx.pending_stop = dt::ChargingSession::Terminate;
             return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Stop);
         }

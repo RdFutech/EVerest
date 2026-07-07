@@ -10,13 +10,18 @@ namespace dt = message_2::datatypes;
 
 namespace welding_detection {
 
-message_2::WeldingDetectionRequest create_request();
+message_2::WeldingDetectionRequest create_request(const dt::DC_EVStatus& dc_ev_status);
 
 struct Result {
     bool valid{false};
+    float present_voltage{0.0f};
 };
 
 Result handle_response(const message_2::WeldingDetectionResponse& res);
+
+// WeldingDetection exits once the EVSE present voltage is below the safe threshold or the cycle
+// backstop is reached.
+bool should_finish_welding(int cycles, float present_voltage);
 
 } // namespace welding_detection
 

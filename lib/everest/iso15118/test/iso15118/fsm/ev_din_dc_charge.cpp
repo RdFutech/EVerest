@@ -133,10 +133,9 @@ message_din::CurrentDemandResponse make_current_demand_res(dt::EvseNotification 
     return res;
 }
 
-// Drives the FSM from SessionSetup up to (and into) the first CurrentDemand exchange. Includes an
-// EVSEProcessing-Ongoing repeat in both ContractAuthentication and ChargeParameterDiscovery, and an
-// Ongoing repeat in CableCheck. Leaves the FSM in CurrentDemand with a request pending.
-void run_handshake_to_current_demand(fsm::v2::FSM<din::ev::StateBase>& fsm, EvFsmHelper& helper) {
+// Drives the FSM from SessionSetup through the handshake until a ChargeParameterDiscoveryReq is pending
+// (after one EVSEProcessing-Ongoing repeat). Leaves the FSM in ChargeParameterDiscovery.
+void run_handshake_to_charge_parameter_discovery(fsm::v2::FSM<din::ev::StateBase>& fsm, EvFsmHelper& helper) {
     // --- SessionSetup ---
     fsm.feed(Event::SEND_REQUEST);
     REQUIRE(helper.take_request<message_din::SessionSetupRequest>().has_value());
@@ -207,7 +206,7 @@ void run_handshake_to_current_demand(fsm::v2::FSM<din::ev::StateBase>& fsm, EvFs
         REQUIRE(fsm.get_current_state_id() == StateID::ChargeParameterDiscovery);
     }
 
-    // --- ChargeParameterDiscovery (Ongoing then Finished) ---
+    // --- ChargeParameterDiscovery (Ongoing) ---
     fsm.feed(Event::SEND_REQUEST);
     {
         const auto req = helper.take_request<message_din::ChargeParameterDiscoveryRequest>();
@@ -225,6 +224,15 @@ void run_handshake_to_current_demand(fsm::v2::FSM<din::ev::StateBase>& fsm, EvFs
         REQUIRE(not result.transitioned());
         REQUIRE(helper.take_request<message_din::ChargeParameterDiscoveryRequest>().has_value());
     }
+}
+
+// Drives the FSM from SessionSetup up to (and into) the first CurrentDemand exchange. Includes an
+// EVSEProcessing-Ongoing repeat in both ContractAuthentication and ChargeParameterDiscovery, and an
+// Ongoing repeat in CableCheck. Leaves the FSM in CurrentDemand with a request pending.
+void run_handshake_to_current_demand(fsm::v2::FSM<din::ev::StateBase>& fsm, EvFsmHelper& helper) {
+    run_handshake_to_charge_parameter_discovery(fsm, helper);
+
+    // --- ChargeParameterDiscovery (Finished) ---
     {
         message_din::ChargeParameterDiscoveryResponse res;
         res.header = make_header();
@@ -479,6 +487,104 @@ SCENARIO("EVCC DIN FSM pauses on an EV-initiated PauseCharging control event") {
 
     REQUIRE(ctx.session_paused);
     REQUIRE(not ctx.session_stopped);
+}
+
+SCENARIO("EVCC DIN FSM diverts to SessionStop when ChargeParameterDiscovery finishes with StopCharging") {
+    session::ev::feedback::Callbacks callbacks{};
+    bool ev_power_ready_seen = false;
+    callbacks.ev_power_ready = [&](bool ready) {
+        if (ready) {
+            ev_power_ready_seen = true;
+        }
+    };
+
+    EvFsmHelper helper(make_dc_config(), callbacks);
+    auto& ctx = helper.get_context();
+    fsm::v2::FSM<din::ev::StateBase> fsm{ctx.create_state<din::ev::state::SessionSetup>()};
+
+    run_handshake_to_charge_parameter_discovery(fsm, helper);
+
+    // EvseV2G no-energy-pause path: Finished with EVSENotification=StopCharging. The EVCC must go to
+    // SessionStop (not CableCheck) and must not signal ev_power_ready.
+    {
+        message_din::ChargeParameterDiscoveryResponse res;
+        res.header = make_header();
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_processing = dt::EvseProcessing::Finished;
+        dt::DcEvseChargeParameter param;
+        param.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
+        param.dc_evse_status.evse_notification = dt::EvseNotification::StopCharging;
+        param.evse_maximum_current_limit = 400.0;
+        param.evse_maximum_voltage_limit = 920.0;
+        res.dc_evse_charge_parameter = param;
+        helper.inject_response(res);
+        const auto result = fsm.feed(Event::V2GTP_MESSAGE);
+        REQUIRE(result.transitioned());
+        REQUIRE(fsm.get_current_state_id() == StateID::SessionStop);
+    }
+    REQUIRE(not ev_power_ready_seen);
+
+    // --- SessionStop ---
+    fsm.feed(Event::SEND_REQUEST);
+    REQUIRE(helper.take_request<message_din::SessionStopRequest>().has_value());
+    {
+        message_din::SessionStopResponse res;
+        res.header = make_header();
+        res.response_code = dt::ResponseCode::OK;
+        helper.inject_response(res);
+        fsm.feed(Event::V2GTP_MESSAGE);
+    }
+    REQUIRE(ctx.session_stopped);
+    REQUIRE(not ctx.session_paused);
+}
+
+SCENARIO("EVCC DIN FSM WeldingDetection exits early once the EVSE voltage is safe") {
+    session::ev::feedback::Callbacks callbacks{};
+
+    EvFsmHelper helper(make_dc_config(), callbacks);
+    auto& ctx = helper.get_context();
+    fsm::v2::FSM<din::ev::StateBase> fsm{ctx.create_state<din::ev::state::SessionSetup>()};
+
+    run_handshake_to_current_demand(fsm, helper);
+
+    // EV-initiated stop to reach the teardown path.
+    helper.set_control_event(d20::ev::StopCharging{true});
+    fsm.feed(Event::CONTROL_MESSAGE);
+    helper.clear_control_event();
+    {
+        helper.inject_response(make_current_demand_res(dt::EvseNotification::None));
+        const auto result = fsm.feed(Event::V2GTP_MESSAGE);
+        REQUIRE(result.transitioned());
+        REQUIRE(fsm.get_current_state_id() == StateID::PowerDelivery);
+    }
+
+    // --- PowerDelivery(Stop) ---
+    fsm.feed(Event::SEND_REQUEST);
+    REQUIRE(helper.take_request<message_din::PowerDeliveryRequest>().has_value());
+    {
+        message_din::PowerDeliveryResponse res;
+        res.header = make_header();
+        res.response_code = dt::ResponseCode::OK;
+        helper.inject_response(res);
+        const auto result = fsm.feed(Event::V2GTP_MESSAGE);
+        REQUIRE(result.transitioned());
+        REQUIRE(fsm.get_current_state_id() == StateID::WeldingDetection);
+    }
+
+    // --- WeldingDetection: a single response below the safe threshold exits immediately ---
+    fsm.feed(Event::SEND_REQUEST);
+    REQUIRE(helper.take_request<message_din::WeldingDetectionRequest>().has_value());
+    {
+        message_din::WeldingDetectionResponse res;
+        res.header = make_header();
+        res.response_code = dt::ResponseCode::OK;
+        res.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
+        res.evse_present_voltage = 40.0; // below the 60 V safe threshold
+        helper.inject_response(res);
+        const auto result = fsm.feed(Event::V2GTP_MESSAGE);
+        REQUIRE(result.transitioned());
+        REQUIRE(fsm.get_current_state_id() == StateID::SessionStop);
+    }
 }
 
 SCENARIO("EVCC DIN SessionSetup accepts OK_OldSessionJoined for a resumed session") {

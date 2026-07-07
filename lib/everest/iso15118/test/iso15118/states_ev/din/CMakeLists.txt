@@ -10,6 +10,7 @@ function(create_states_ev_din_test_target NAME)
     catch_discover_tests(test_ev_din_${NAME})
 endfunction()
 
+create_states_ev_din_test_target(common_types)
 create_states_ev_din_test_target(session_setup)
 create_states_ev_din_test_target(service_discovery)
 create_states_ev_din_test_target(service_payment_selection)

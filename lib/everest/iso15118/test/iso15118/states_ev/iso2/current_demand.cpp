@@ -32,11 +32,66 @@ SCENARIO("EVCC ISO-2 CurrentDemand request/response handling") {
         res.evse_present_current = dt::to_physical_value(120.0, dt::Unit::A);
         res.dc_evse_status.notification = dt::EVSENotification::StopCharging;
         const auto result = current_demand::handle_response(res);
-        THEN("The notification is surfaced") {
+        THEN("The notification is surfaced and a charger stop is requested") {
             REQUIRE(result.valid);
             REQUIRE(result.notification.has_value());
             REQUIRE(result.notification.value() == dt::EVSENotification::StopCharging);
+            REQUIRE(result.charger_requested_stop);
             REQUIRE(result.present_current == 120.0f);
+        }
+    }
+
+    GIVEN("A response with a non-ready DC_EVSEStatus status code") {
+        message_2::CurrentDemandResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_present_voltage = dt::to_physical_value(400.0, dt::Unit::V);
+        res.evse_present_current = dt::to_physical_value(120.0, dt::Unit::A);
+        res.dc_evse_status.notification = dt::EVSENotification::None;
+        res.dc_evse_status.status_code = dt::DC_EVSEStatusCode::EVSE_EmergencyShutdown;
+        const auto result = current_demand::handle_response(res);
+        THEN("A charger stop is requested even without a StopCharging notification") {
+            REQUIRE(result.valid);
+            REQUIRE(result.charger_requested_stop);
+        }
+    }
+
+    GIVEN("A response requesting ReNegotiation") {
+        message_2::CurrentDemandResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_present_voltage = dt::to_physical_value(400.0, dt::Unit::V);
+        res.evse_present_current = dt::to_physical_value(120.0, dt::Unit::A);
+        res.dc_evse_status.notification = dt::EVSENotification::ReNegotiation;
+        const auto result = current_demand::handle_response(res);
+        THEN("A graceful termination is flagged") {
+            REQUIRE(result.valid);
+            REQUIRE(result.renegotiation_or_receipt);
+            REQUIRE(not result.charger_requested_stop);
+        }
+    }
+
+    GIVEN("A response with receipt_required set") {
+        message_2::CurrentDemandResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_present_voltage = dt::to_physical_value(400.0, dt::Unit::V);
+        res.evse_present_current = dt::to_physical_value(120.0, dt::Unit::A);
+        res.receipt_required = true;
+        const auto result = current_demand::handle_response(res);
+        THEN("A graceful termination is flagged") {
+            REQUIRE(result.valid);
+            REQUIRE(result.renegotiation_or_receipt);
+        }
+    }
+
+    GIVEN("A normal ready response") {
+        message_2::CurrentDemandResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_present_voltage = dt::to_physical_value(400.0, dt::Unit::V);
+        res.evse_present_current = dt::to_physical_value(120.0, dt::Unit::A);
+        const auto result = current_demand::handle_response(res);
+        THEN("Neither a stop nor a termination is requested") {
+            REQUIRE(result.valid);
+            REQUIRE(not result.charger_requested_stop);
+            REQUIRE(not result.renegotiation_or_receipt);
         }
     }
 

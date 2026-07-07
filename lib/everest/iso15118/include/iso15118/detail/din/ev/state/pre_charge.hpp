@@ -15,7 +15,7 @@ message_din::PreChargeRequest create_request(const dt::DcEvStatus& dc_ev_status,
 
 struct Result {
     bool valid{false};
-    // EVSE present voltage within +/- 10 % of the EV target voltage.
+    // EVSE present voltage within +/- 10 % of the EV target voltage AND within an absolute 20 V cap.
     bool converged{false};
 };
 

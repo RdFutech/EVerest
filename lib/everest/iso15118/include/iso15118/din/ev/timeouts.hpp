@@ -20,7 +20,4 @@ constexpr uint32_t TIMEOUT_CABLE_CHECK_MS = 40000;
 constexpr uint32_t TIMEOUT_PRE_CHARGE_MS = 50000;
 constexpr uint32_t TIMEOUT_WELDING_DETECTION_MS = 60000;
 
-// V2G_SECC_SequenceTimeout.
-constexpr uint32_t SEQUENCE_TIMEOUT_MS = 60000;
-
 } // namespace iso15118::din::ev

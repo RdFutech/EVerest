@@ -111,9 +111,12 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config, bool verify_server_certif
         log_and_raise_openssl_error("Failed in SSL_CTX_new()");
     }
 
-    const int result_set_min_proto_version = (ssl_config.enforce_tls_1_3)
-                                                 ? SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION)
-                                                 : SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    // ISO 15118-20 pins TLS 1.3 (min == max); ISO 15118-2 uses TLS 1.2, so cap both min and max at 1.2
+    // to avoid silently negotiating 1.3 despite the 1.3 ciphersuites configured below.
+    const auto pinned_version = ssl_config.enforce_tls_1_3 ? TLS1_3_VERSION : TLS1_2_VERSION;
+
+    const int result_set_min_proto_version = SSL_CTX_set_min_proto_version(ctx, pinned_version);
+    const int result_set_max_proto_version = SSL_CTX_set_max_proto_version(ctx, pinned_version);
 
     if (ssl_config.enforce_tls_1_3) {
         SSL_CTX_clear_options(ctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
@@ -121,6 +124,10 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config, bool verify_server_certif
 
     if (result_set_min_proto_version == 0) {
         log_and_raise_openssl_error("Failed in SSL_CTX_set_min_proto_version()");
+    }
+
+    if (result_set_max_proto_version == 0) {
+        log_and_raise_openssl_error("Failed in SSL_CTX_set_max_proto_version()");
     }
 
     if (not ssl_config.enforce_tls_1_3 and SSL_CTX_set_cipher_list(ctx, TLS1_2_CIPHERSUITES) == 0) {
@@ -136,6 +143,11 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config, bool verify_server_certif
     // does not request a client certificate, so absent paths are tolerated.
     const bool have_client_cert = not ssl_config.path_certificate_chain.empty();
     const bool have_client_key = not ssl_config.path_certificate_key.empty();
+
+    if (have_client_cert != have_client_key) {
+        log_and_throw("Exactly one of the client certificate chain and key is configured; both (mTLS) or "
+                      "neither are required");
+    }
 
     if (ssl_config.enforce_tls_1_3 and (not have_client_cert or not have_client_key)) {
         log_and_throw("A client certificate chain and key are required for TLS 1.3 (mTLS) but not configured");

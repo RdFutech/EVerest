@@ -107,6 +107,7 @@ dt::DC_EVSEStatus make_evse_status(dt::EVSENotification notification = dt::EVSEN
     status.notification_max_delay = 0;
     status.notification = notification;
     status.status_code = dt::DC_EVSEStatusCode::EVSE_Ready;
+    status.isolation_status = dt::IsolationLevel::Valid;
     return status;
 }
 

@@ -14,13 +14,14 @@ namespace dt = message_2::datatypes;
 
 namespace power_delivery {
 
-// Builds a single-entry ChargingProfile from the selected PMaxSchedule entry (per Josev). The single
-// entry echoes the schedule start and its PMax; the fallback power applies when no entry was captured.
-dt::ChargingProfile build_charging_profile(const std::optional<dt::PMaxScheduleEntry>& pmax_entry,
+// Builds a ChargingProfile spanning the selected SAScheduleTuple's PMaxSchedule (one ProfileEntry per
+// PMaxSchedule entry, echoing its start and PMax) so the EV never exceeds a later interval's PMax. The
+// fallback power produces a single flat entry when the schedule is empty.
+dt::ChargingProfile build_charging_profile(const everest::lib::util::fixed_vector<dt::PMaxScheduleEntry, 12>& schedule,
                                            float fallback_max_power_w);
 
 message_2::PowerDeliveryRequest create_dc_request(dt::ChargeProgress charge_progress, uint8_t sa_schedule_tuple_id,
-                                                  bool charging_complete);
+                                                  const dt::DC_EVStatus& dc_ev_status, bool charging_complete);
 
 message_2::PowerDeliveryRequest create_ac_request(dt::ChargeProgress charge_progress, uint8_t sa_schedule_tuple_id,
                                                   std::optional<dt::ChargingProfile> charging_profile);

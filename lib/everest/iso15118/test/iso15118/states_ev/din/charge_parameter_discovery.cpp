@@ -51,6 +51,56 @@ SCENARIO("EVCC DIN ChargeParameterDiscovery request/response handling") {
         }
     }
 
+    GIVEN("A Finished response with EVSENotification StopCharging") {
+        message_din::ChargeParameterDiscoveryResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_processing = dt::EvseProcessing::Finished;
+        dt::DcEvseChargeParameter param;
+        param.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
+        param.dc_evse_status.evse_notification = dt::EvseNotification::StopCharging;
+        param.evse_maximum_current_limit = 400.0;
+        param.evse_maximum_voltage_limit = 920.0;
+        res.dc_evse_charge_parameter = param;
+        const auto result = handle_response(res);
+        THEN("Done, and the SECC is flagged as stopping") {
+            REQUIRE(result.action == Action::Done);
+            REQUIRE(result.evse_stopping);
+        }
+    }
+
+    GIVEN("A Finished response with a shutdown status code") {
+        message_din::ChargeParameterDiscoveryResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_processing = dt::EvseProcessing::Finished;
+        dt::DcEvseChargeParameter param;
+        param.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Shutdown;
+        param.evse_maximum_current_limit = 400.0;
+        param.evse_maximum_voltage_limit = 920.0;
+        res.dc_evse_charge_parameter = param;
+        const auto result = handle_response(res);
+        THEN("Done, and the SECC is flagged as stopping") {
+            REQUIRE(result.action == Action::Done);
+            REQUIRE(result.evse_stopping);
+        }
+    }
+
+    GIVEN("A Finished response with a ready EVSE and no stop notification") {
+        message_din::ChargeParameterDiscoveryResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_processing = dt::EvseProcessing::Finished;
+        dt::DcEvseChargeParameter param;
+        param.dc_evse_status.evse_status_code = dt::DcEvseStatusCode::EVSE_Ready;
+        param.dc_evse_status.evse_notification = dt::EvseNotification::None;
+        param.evse_maximum_current_limit = 400.0;
+        param.evse_maximum_voltage_limit = 920.0;
+        res.dc_evse_charge_parameter = param;
+        const auto result = handle_response(res);
+        THEN("Done, and the SECC is not flagged as stopping") {
+            REQUIRE(result.action == Action::Done);
+            REQUIRE(not result.evse_stopping);
+        }
+    }
+
     GIVEN("A Finished response without an explicit power limit") {
         message_din::ChargeParameterDiscoveryResponse res;
         res.response_code = dt::ResponseCode::OK;

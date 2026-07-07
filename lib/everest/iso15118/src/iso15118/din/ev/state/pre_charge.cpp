@@ -24,6 +24,9 @@ message_din::PreChargeRequest create_request(const dt::DcEvStatus& dc_ev_status,
     return req;
 }
 
+// Absolute cap applied on top of the +/- 10 % band so high target voltages still require a tight match.
+constexpr double PRE_CHARGE_ABSOLUTE_TOLERANCE_V = 20.0;
+
 Result handle_response(const message_din::PreChargeResponse& res, double target_voltage) {
     Result result;
     result.valid = (res.response_code < dt::ResponseCode::FAILED);
@@ -31,8 +34,9 @@ Result handle_response(const message_din::PreChargeResponse& res, double target_
         return result;
     }
 
+    const auto delta = std::fabs(res.evse_present_voltage - target_voltage);
     const auto tolerance = std::fabs(target_voltage) * 0.10;
-    result.converged = std::fabs(res.evse_present_voltage - target_voltage) <= tolerance;
+    result.converged = (delta <= tolerance) and (delta <= PRE_CHARGE_ABSOLUTE_TOLERANCE_V);
     return result;
 }
 

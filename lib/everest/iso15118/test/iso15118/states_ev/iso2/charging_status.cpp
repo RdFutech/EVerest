@@ -39,6 +39,30 @@ SCENARIO("EVCC ISO-2 ChargingStatus request/response handling") {
         }
     }
 
+    GIVEN("A response requesting ReNegotiation") {
+        message_2::ChargingStatusResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_id = "everest se";
+        res.ac_evse_status.notification = dt::EVSENotification::ReNegotiation;
+        const auto result = charging_status::handle_response(res);
+        THEN("A graceful termination is flagged") {
+            REQUIRE(result.valid);
+            REQUIRE(result.renegotiation_or_receipt);
+        }
+    }
+
+    GIVEN("A response with receipt_required set") {
+        message_2::ChargingStatusResponse res;
+        res.response_code = dt::ResponseCode::OK;
+        res.evse_id = "everest se";
+        res.receipt_required = true;
+        const auto result = charging_status::handle_response(res);
+        THEN("A graceful termination is flagged") {
+            REQUIRE(result.valid);
+            REQUIRE(result.renegotiation_or_receipt);
+        }
+    }
+
     GIVEN("No EVSE max current") {
         const auto target = charging_status::compute_ac_target_power(std::nullopt, std::nullopt);
         THEN("The target active power is empty") {

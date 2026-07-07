@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2023 Pionix GmbH and Contributors to EVerest
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <iso15118/message_2/common_types.hpp>
 
@@ -140,9 +142,16 @@ PhysicalValue to_physical_value(double value, Unit unit) {
         out.value = 0;
         return out;
     }
-    out.multiplier = static_cast<int8_t>(floor(log10(fabs(value))));
-    out.multiplier -= 3; // add 3 digits of precision
-    out.value = static_cast<int16_t>(value * pow(10, -out.multiplier));
+    int multiplier = static_cast<int>(floor(log10(fabs(value))));
+    multiplier -= 3; // add 3 digits of precision
+    // ISO 15118-2 PhysicalValueType constrains the multiplier to -3..3.
+    multiplier = std::clamp(multiplier, -3, 3);
+    // Guard the int16 Value range in case the clamped multiplier cannot represent the magnitude.
+    double scaled = value * pow(10, -multiplier);
+    scaled = std::clamp(scaled, static_cast<double>(std::numeric_limits<int16_t>::min()),
+                        static_cast<double>(std::numeric_limits<int16_t>::max()));
+    out.multiplier = static_cast<int8_t>(multiplier);
+    out.value = static_cast<int16_t>(scaled);
     return out;
 }
 

@@ -13,16 +13,24 @@ namespace iso15118::d2::ev::state {
 
 namespace welding_detection {
 
-message_2::WeldingDetectionRequest create_request() {
+message_2::WeldingDetectionRequest create_request(const dt::DC_EVStatus& dc_ev_status) {
     message_2::WeldingDetectionRequest req;
-    req.dc_ev_status.ev_ready = true;
-    req.dc_ev_status.ev_error_code = dt::DC_EVErrorCode::NO_ERROR;
-    req.dc_ev_status.ev_ress_soc = 0;
+    req.dc_ev_status = dc_ev_status;
     return req;
 }
 
 Result handle_response(const message_2::WeldingDetectionResponse& res) {
-    return {res.response_code < dt::ResponseCode::FAILED};
+    Result result;
+    result.valid = (res.response_code < dt::ResponseCode::FAILED);
+    if (not result.valid) {
+        return result;
+    }
+    result.present_voltage = static_cast<float>(dt::from_physical_value(res.evse_present_voltage));
+    return result;
+}
+
+bool should_finish_welding(int cycles, float present_voltage) {
+    return (present_voltage < WELDING_DETECTION_SAFE_VOLTAGE_V) or (cycles >= WELDING_DETECTION_CYCLES);
 }
 
 } // namespace welding_detection
@@ -39,7 +47,7 @@ void WeldingDetection::send(Event) {
         first_request = false;
     }
 
-    auto req = create_request();
+    auto req = create_request(make_dc_ev_status(m_ctx, true));
     m_ctx.setup_header(req.header);
     m_ctx.send_request(req);
     m_ctx.start_timeout(d20::TimeoutType::SEQUENCE, MESSAGE_TIMEOUT_MS);
@@ -81,7 +89,7 @@ d2::ev::Result WeldingDetection::feed(Event ev) {
         }
 
         ++cycles;
-        if (cycles >= WELDING_DETECTION_CYCLES) {
+        if (should_finish_welding(cycles, result.present_voltage)) {
             m_ctx.stop_timeout(d20::TimeoutType::ONGOING);
             return m_ctx.create_state<SessionStop>();
         }

@@ -2,6 +2,8 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #include <iso15118/d2/ev/state/pre_charge.hpp>
 
+#include <cmath>
+
 #include <iso15118/d2/ev/state/power_delivery.hpp>
 #include <iso15118/d2/ev/timeouts.hpp>
 
@@ -13,11 +15,10 @@ namespace iso15118::d2::ev::state {
 
 namespace pre_charge {
 
-message_2::PreChargeRequest create_request(float present_voltage, float target_voltage) {
+message_2::PreChargeRequest create_request(const dt::DC_EVStatus& dc_ev_status, float present_voltage,
+                                           float target_voltage) {
     message_2::PreChargeRequest req;
-    req.dc_ev_status.ev_ready = true;
-    req.dc_ev_status.ev_error_code = dt::DC_EVErrorCode::NO_ERROR;
-    req.dc_ev_status.ev_ress_soc = 0;
+    req.dc_ev_status = dc_ev_status;
     req.ev_target_voltage = dt::to_physical_value(target_voltage, dt::Unit::V);
     // The present-voltage field of the request is informational; the EVSE-reported one drives
     // convergence. Josev sends target current 0 during pre-charge.
@@ -34,7 +35,10 @@ Result handle_response(const message_2::PreChargeResponse& res, float target_vol
     }
 
     const auto present_voltage = static_cast<float>(dt::from_physical_value(res.evse_present_voltage));
-    result.converged = (present_voltage > target_voltage * 0.9f) and (present_voltage < target_voltage * 1.1f);
+    // Require both the +/- 10 % band and an absolute cap so a large target does not admit a wide error.
+    const bool within_band = (present_voltage > target_voltage * 0.9f) and (present_voltage < target_voltage * 1.1f);
+    const bool within_abs = std::fabs(present_voltage - target_voltage) <= PRE_CHARGE_ABS_VOLTAGE_TOLERANCE_V;
+    result.converged = within_band and within_abs;
     return result;
 }
 
@@ -59,7 +63,7 @@ void PreCharge::send(Event) {
         first_request = false;
     }
 
-    auto req = create_request(m_ctx.dc_cache.present_voltage, target_voltage());
+    auto req = create_request(make_dc_ev_status(m_ctx, true), m_ctx.dc_cache.present_voltage, target_voltage());
     m_ctx.setup_header(req.header);
     m_ctx.send_request(req);
     m_ctx.start_timeout(d20::TimeoutType::SEQUENCE, MESSAGE_TIMEOUT_MS);
