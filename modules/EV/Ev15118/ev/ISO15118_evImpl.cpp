@@ -180,7 +180,7 @@ types::iso15118::AcTargetPower convert_ac_target_power(const iso15118::d20::AcTa
 } // namespace
 
 void ISO15118_evImpl::init() {
-    EVLOG_info << "Ev15118D20: initializing EVCC (ISO 15118-20) implementation";
+    EVLOG_info << "Ev15118: initializing EVCC (ISO 15118-20) implementation";
 
     // Route the library logging into the EVerest logger (mirrors Evse15118D20).
     iso15118::io::set_logging_callback([](const iso15118::LogLevel& level, const std::string& msg) {
@@ -209,10 +209,10 @@ void ISO15118_evImpl::init() {
     try {
         supported_services = parse_supported_services(mod->config.supported_d20_energy_services);
     } catch (const std::exception& e) {
-        EVLOG_error << "Ev15118D20: failed to parse supported_d20_energy_services: " << e.what();
+        EVLOG_error << "Ev15118: failed to parse supported_d20_energy_services: " << e.what();
     }
     if (supported_services.empty()) {
-        EVLOG_warning << "Ev15118D20: no valid supported_d20_energy_services configured, defaulting to DC";
+        EVLOG_warning << "Ev15118: no valid supported_d20_energy_services configured, defaulting to DC";
         supported_services = {dt::ServiceCategory::DC};
     }
 }
@@ -285,7 +285,7 @@ iso15118::session::ev::feedback::Callbacks ISO15118_evImpl::create_callbacks() {
     feedback::Callbacks callbacks;
 
     callbacks.signal = [this](feedback::Signal signal) {
-        EVLOG_verbose << "Ev15118D20: session signal " << static_cast<int>(signal);
+        EVLOG_verbose << "Ev15118: session signal " << static_cast<int>(signal);
     };
 
     callbacks.ev_power_ready = [this](bool ready) { publish_ev_power_ready(ready); };
@@ -303,13 +303,13 @@ iso15118::session::ev::feedback::Callbacks ISO15118_evImpl::create_callbacks() {
     callbacks.v2g_session_finished = [this]() { publish_v2g_session_finished(nullptr); };
 
     callbacks.selected_protocol = [this](const std::string& protocol) {
-        EVLOG_info << "Ev15118D20: selected protocol " << protocol;
+        EVLOG_info << "Ev15118: selected protocol " << protocol;
     };
 
-    callbacks.evse_id = [this](const std::string& evse_id) { EVLOG_info << "Ev15118D20: EVSE ID " << evse_id; };
+    callbacks.evse_id = [this](const std::string& evse_id) { EVLOG_info << "Ev15118: EVSE ID " << evse_id; };
 
     callbacks.dc_evse_present_limits = [this](const feedback::DcMaximumLimits& limits) {
-        EVLOG_verbose << "Ev15118D20: EVSE present DC limits current=" << limits.current << " power=" << limits.power
+        EVLOG_verbose << "Ev15118: EVSE present DC limits current=" << limits.current << " power=" << limits.power
                       << " voltage=" << limits.voltage;
     };
 
@@ -319,7 +319,7 @@ iso15118::session::ev::feedback::Callbacks ISO15118_evImpl::create_callbacks() {
 }
 
 void ISO15118_evImpl::ready() {
-    EVLOG_info << "Ev15118D20: ready";
+    EVLOG_info << "Ev15118: ready";
 
     // Installs the global iso15118 session log callback for this process and writes
     // per-session yaml logs to logging_path (same mechanism as Evse15118D20).
@@ -354,7 +354,7 @@ void ISO15118_evImpl::ready() {
     try {
         controller->loop();
     } catch (const std::exception& e) {
-        EVLOG_error << "Ev15118D20: controller loop exited with exception: " << e.what();
+        EVLOG_error << "Ev15118: controller loop exited with exception: " << e.what();
     }
 }
 
@@ -371,26 +371,26 @@ bool ISO15118_evImpl::handle_start_charging(types::iso15118::EnergyTransferMode&
     // Payment: only EIM (ExternalPayment) is supported by the SECC. Contract/PnC is unsupported.
     if (SelectedPaymentOption.payment_option.has_value() and
         SelectedPaymentOption.payment_option.value() == types::iso15118::PaymentOption::Contract) {
-        EVLOG_warning << "Ev15118D20: Plug&Charge (Contract) is not supported, falling back to EIM";
+        EVLOG_warning << "Ev15118: Plug&Charge (Contract) is not supported, falling back to EIM";
     }
 
     // DepartureTime / EAmount are informational for now (the dynamic energy window uses SIL defaults).
 
     const auto service = select_service_for(EnergyTransferMode);
     if (not service.has_value()) {
-        EVLOG_error << "Ev15118D20: no configured energy service matches requested EnergyTransferMode "
+        EVLOG_error << "Ev15118: no configured energy service matches requested EnergyTransferMode "
                     << types::iso15118::energy_transfer_mode_to_string(EnergyTransferMode);
         return false;
     }
 
     std::scoped_lock lock(config_mutex);
     if (not controller) {
-        EVLOG_error << "Ev15118D20: start_charging called before the controller is ready";
+        EVLOG_error << "Ev15118: start_charging called before the controller is ready";
         return false;
     }
 
     if (not controller->start_charging(service.value())) {
-        EVLOG_warning << "Ev15118D20: start_charging requested while a session attempt is already active";
+        EVLOG_warning << "Ev15118: start_charging requested while a session attempt is already active";
     }
     return true;
 }

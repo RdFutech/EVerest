@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Pionix GmbH and Contributors to EVerest
-#ifndef EV15118D20_HPP
-#define EV15118D20_HPP
+#ifndef EV15118_HPP
+#define EV15118_HPP
 
 //
 // AUTO GENERATED - MARKED REGIONS WILL BE KEPT
@@ -22,6 +22,8 @@ namespace module {
 struct Conf {
     std::string device;
     std::string supported_d20_energy_services;
+    bool supported_DIN70121;
+    bool supported_ISO15118_2;
     bool tls_active;
     bool enforce_tls;
     bool enable_tls_1_3;
@@ -37,10 +39,10 @@ struct Conf {
     std::string device_key_password_path;
 };
 
-class Ev15118D20 : public Everest::ModuleBase {
+class Ev15118 : public Everest::ModuleBase {
 public:
-    Ev15118D20() = delete;
-    Ev15118D20(const ModuleInfo& info, std::unique_ptr<ISO15118_evImplBase> p_ev, Conf& config) :
+    Ev15118() = delete;
+    Ev15118(const ModuleInfo& info, std::unique_ptr<ISO15118_evImplBase> p_ev, Conf& config) :
         ModuleBase(info), p_ev(std::move(p_ev)), config(config){};
 
     const std::unique_ptr<ISO15118_evImplBase> p_ev;
@@ -71,4 +73,4 @@ private:
 
 } // namespace module
 
-#endif // EV15118D20_HPP
+#endif // EV15118_HPP

@@ -10,7 +10,7 @@
 
 #include <generated/interfaces/ISO15118_ev/Implementation.hpp>
 
-#include "../Ev15118D20.hpp"
+#include "../Ev15118.hpp"
 
 // ev@75ac1216-19eb-4182-a85c-820f1fc2c091:v1
 #include <memory>
@@ -32,7 +32,7 @@ struct Conf {};
 class ISO15118_evImpl : public ISO15118_evImplBase {
 public:
     ISO15118_evImpl() = delete;
-    ISO15118_evImpl(Everest::ModuleAdapter* ev, const Everest::PtrContainer<Ev15118D20>& mod, Conf& config) :
+    ISO15118_evImpl(Everest::ModuleAdapter* ev, const Everest::PtrContainer<Ev15118>& mod, Conf& config) :
         ISO15118_evImplBase(ev, "ev"), mod(mod), config(config){};
 
     // ev@8ea32d28-373f-4c90-ae5e-b4fcc74e2a61:v1
@@ -57,7 +57,7 @@ protected:
     // ev@d2d1847a-7b88-41dd-ad07-92785f06f5c4:v1
 
 private:
-    const Everest::PtrContainer<Ev15118D20>& mod;
+    const Everest::PtrContainer<Ev15118>& mod;
     const Conf& config;
 
     virtual void init() override;
