@@ -27,7 +27,23 @@ target_sources(iso15118
         session/ev.cpp
         session/ev_sap.cpp
         session/d20_ev_engine.cpp
+        session/d2_ev_engine.cpp
+        session/din_ev_engine.cpp
         session/logger.cpp
+
+        din/context.cpp
+        din/ev/context.cpp
+        din/ev/state/session_setup.cpp
+        din/ev/state/service_discovery.cpp
+        din/ev/state/service_payment_selection.cpp
+        din/ev/state/contract_authentication.cpp
+        din/ev/state/charge_parameter_discovery.cpp
+        din/ev/state/cable_check.cpp
+        din/ev/state/pre_charge.cpp
+        din/ev/state/power_delivery.cpp
+        din/ev/state/current_demand.cpp
+        din/ev/state/welding_detection.cpp
+        din/ev/state/session_stop.cpp
 
         d20/context.cpp
         d20/context_helper.cpp
@@ -56,6 +72,22 @@ target_sources(iso15118
         d20/ev/state/dc_charge_loop.cpp
         d20/ev/state/ac_charge_loop.cpp
         d20/ev/state/dc_welding_detection.cpp
+
+        # d2 (ISO 15118-2) EV state machine
+        d2/context.cpp
+        d2/ev/context.cpp
+        d2/ev/state/session_setup.cpp
+        d2/ev/state/service_discovery.cpp
+        d2/ev/state/payment_service_selection.cpp
+        d2/ev/state/authorization.cpp
+        d2/ev/state/charge_parameter_discovery.cpp
+        d2/ev/state/power_delivery.cpp
+        d2/ev/state/cable_check.cpp
+        d2/ev/state/pre_charge.cpp
+        d2/ev/state/current_demand.cpp
+        d2/ev/state/welding_detection.cpp
+        d2/ev/state/charging_status.cpp
+        d2/ev/state/session_stop.cpp
 
         d20/state/supported_app_protocol.cpp
         d20/state/session_setup.cpp

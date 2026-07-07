@@ -27,3 +27,6 @@ create_states_ev_test_target(power_delivery)
 create_states_ev_test_target(dc_charge_loop)
 create_states_ev_test_target(ac_charge_loop)
 create_states_ev_test_target(dc_welding_detection)
+
+add_subdirectory(din)
+add_subdirectory(iso2)

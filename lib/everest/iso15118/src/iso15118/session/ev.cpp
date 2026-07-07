@@ -11,6 +11,8 @@
 
 #include <iso15118/d20/ev/timeouts.hpp>
 #include <iso15118/session/d20_ev_engine.hpp>
+#include <iso15118/session/d2_ev_engine.hpp>
+#include <iso15118/session/din_ev_engine.hpp>
 #include <iso15118/session/ev_engine.hpp>
 
 #include <iso15118/detail/d20/ev/state/supported_app_protocol.hpp>
@@ -294,11 +296,31 @@ std::unique_ptr<EvEngine> EvSession::create_engine(ProtocolId protocol_id) {
                                         sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
         return std::make_unique<D20EvEngine>(view, config, callbacks, log, timeouts);
     }
-    case ProtocolId::ISO15118_2:
-    case ProtocolId::DIN70121:
-        // TODO: wire the message_2 / message_din EV engines once available.
-        logf_error("EV-side engine for the negotiated protocol is not implemented yet");
-        return nullptr;
+    case ProtocolId::ISO15118_2: {
+        // The AC/DC branch and the selected_protocol feedback are derived by the ISO-2 state machine
+        // from the requested energy transfer mode (see d2::ev::state::ServiceDiscovery).
+        const io::StreamOutputView view{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
+                                        sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
+        return std::make_unique<D2EvEngine>(view, d2_config, callbacks, log, timeouts);
+    }
+    case ProtocolId::DIN70121: {
+        feedback.selected_protocol("DIN70121");
+
+        // Map the DC parameters from the (d20) session config into the DIN config; the EVCCID/MAC and
+        // requested energy transfer type keep their defaults until the driver plumbs them through.
+        auto din_session_config = din_config;
+        const auto& dc = config.dc_charge_parameters;
+        din_session_config.dc.max_current_limit = dt::from_RationalNumber(dc.max_charge_current);
+        din_session_config.dc.max_voltage_limit = dt::from_RationalNumber(dc.max_voltage);
+        din_session_config.dc.max_power_limit = dt::from_RationalNumber(dc.max_charge_power);
+        din_session_config.dc.target_voltage = dt::from_RationalNumber(dc.target_voltage);
+        din_session_config.dc.target_current = dt::from_RationalNumber(dc.target_current);
+        din_session_config.dc.energy_capacity = dt::from_RationalNumber(dc.energy_capacity);
+
+        const io::StreamOutputView view{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
+                                        sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
+        return std::make_unique<DinEvEngine>(view, std::move(din_session_config), callbacks, log, timeouts);
+    }
     }
     return nullptr;
 }

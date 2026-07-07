@@ -8,7 +8,9 @@
 #include <string>
 #include <vector>
 
+#include <iso15118/d2/ev/config.hpp>
 #include <iso15118/d20/ev/config.hpp>
+#include <iso15118/din/ev/config.hpp>
 #include <iso15118/d20/ev/control_event.hpp>
 #include <iso15118/d20/timeout.hpp>
 
@@ -67,6 +69,12 @@ private:
     session::SessionLogger log;
 
     d20::ev::EvSessionConfig config;
+    // ISO 15118-2 session configuration (defaults suffice until the driver plumbs it through). Used
+    // only when the negotiated protocol is ISO 15118-2.
+    d2::ev::EvSessionConfig d2_config{};
+    // DIN SPEC 70121 session configuration (defaults suffice until the driver plumbs it through; the DC
+    // parameters are mapped from the d20 config at engine creation). Used only for a DIN session.
+    din::ev::EvSessionConfig din_config{};
     session::ev::feedback::Callbacks callbacks;
     session::ev::Feedback feedback;
 
