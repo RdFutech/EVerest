@@ -73,11 +73,7 @@ d2::ev::Result PowerDelivery::feed(Event ev) {
         const bool is_dc = is_dc_mode(m_ctx.session_config.requested_energy_transfer_mode);
         const auto tuple_id = m_ctx.evse_info.sa_schedule_tuple_id;
 
-        // Publish ev_power_ready(true) once, before the PowerDelivery(Start) request [flow spec §4].
-        if (m_phase == Phase::Start and not power_ready_signaled) {
-            m_ctx.feedback.ev_power_ready(true);
-            power_ready_signaled = true;
-        }
+        // ev_power_ready(true) is published at ChargeParameterDiscovery-Finished (Josev parity), not here.
 
         message_2::PowerDeliveryRequest req;
         if (is_dc) {

@@ -30,43 +30,82 @@ using ResponseCode = message_20::SupportedAppProtocolResponse::ResponseCode;
 
 namespace supported_app_protocol {
 
-message_20::SupportedAppProtocolRequest create_request(const std::vector<dt::ServiceCategory>& supported_energy_services,
+namespace {
+
+bool is_dc_service(dt::ServiceCategory service) {
+    switch (service) {
+    case dt::ServiceCategory::DC:
+    case dt::ServiceCategory::DC_BPT:
+    case dt::ServiceCategory::MCS:
+    case dt::ServiceCategory::MCS_BPT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool is_ac_service(dt::ServiceCategory service) {
+    switch (service) {
+    case dt::ServiceCategory::AC:
+    case dt::ServiceCategory::AC_BPT:
+    case dt::ServiceCategory::AC_DER_IEC:
+    case dt::ServiceCategory::AC_DER_SAE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
+message_20::SupportedAppProtocolRequest create_request(const std::vector<ProtocolId>& supported_protocols,
+                                                       const std::vector<dt::ServiceCategory>& supported_energy_services,
                                                        const std::optional<std::string>& custom_protocol) {
     message_20::SupportedAppProtocolRequest req;
 
     std::vector<std::string> namespaces;
     uint8_t counter = 1; // schema_id and priority both start at 1
 
-    const auto add_namespace = [&](const std::string& ns) {
+    const auto add_namespace = [&](const std::string& ns, uint32_t major, uint32_t minor) {
         if (std::find(namespaces.begin(), namespaces.end(), ns) != namespaces.end()) {
             return;
         }
         namespaces.push_back(ns);
-        req.app_protocol.push_back({ns, 1, 0, counter, counter});
+        req.app_protocol.push_back({ns, major, minor, counter, counter});
         ++counter;
     };
 
-    for (const auto service : supported_energy_services) {
-        switch (service) {
-        case dt::ServiceCategory::AC:
-        case dt::ServiceCategory::AC_BPT:
-        case dt::ServiceCategory::AC_DER_IEC:
-        case dt::ServiceCategory::AC_DER_SAE:
-            add_namespace(ISO20_AC_NAMESPACE);
+    const bool any_dc =
+        std::any_of(supported_energy_services.begin(), supported_energy_services.end(), is_dc_service);
+    const bool any_ac =
+        std::any_of(supported_energy_services.begin(), supported_energy_services.end(), is_ac_service);
+
+    for (const auto protocol : supported_protocols) {
+        switch (protocol) {
+        case ProtocolId::ISO15118_20:
+            // Derive the -20 namespace(s) from the requested energy services (version encoded in the
+            // namespace itself, VersionNumberMajor 1).
+            if (any_dc) {
+                add_namespace(ISO20_DC_NAMESPACE, 1, 0);
+            }
+            if (any_ac) {
+                add_namespace(ISO20_AC_NAMESPACE, 1, 0);
+            }
             break;
-        case dt::ServiceCategory::DC:
-        case dt::ServiceCategory::DC_BPT:
-        case dt::ServiceCategory::MCS:
-        case dt::ServiceCategory::MCS_BPT:
-            add_namespace(ISO20_DC_NAMESPACE);
+        case ProtocolId::ISO15118_2:
+            add_namespace(ISO2_NAMESPACE, 2, 0);
             break;
-        default:
+        case ProtocolId::DIN70121:
+            // DIN SPEC 70121 is DC-only; skip it for an AC-only service.
+            if (any_dc) {
+                add_namespace(DIN70121_NAMESPACE, 2, 0);
+            }
             break;
         }
     }
 
     if (custom_protocol.has_value()) {
-        add_namespace(custom_protocol.value());
+        add_namespace(custom_protocol.value(), 1, 0);
     }
 
     return req;

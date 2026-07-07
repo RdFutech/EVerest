@@ -16,6 +16,7 @@ endfunction()
 
 create_fsm_test_target(session_setup)
 create_fsm_test_target(ev_handshake)
+create_fsm_test_target(ev_sap_priority)
 create_fsm_test_target(ev_dc_charge)
 create_fsm_test_target(ev_din_dc_charge)
 create_fsm_test_target(ev_ac_charge)

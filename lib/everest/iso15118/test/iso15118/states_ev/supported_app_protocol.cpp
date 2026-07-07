@@ -10,7 +10,8 @@ namespace dt = message_20::datatypes;
 SCENARIO("EVCC SupportedAppProtocol request/response handling") {
 
     GIVEN("A DC-only EV") {
-        const auto req = d20::ev::state::supported_app_protocol::create_request({dt::ServiceCategory::DC}, std::nullopt);
+        const auto req = d20::ev::state::supported_app_protocol::create_request(
+            {ProtocolId::ISO15118_20}, {dt::ServiceCategory::DC}, std::nullopt);
 
         THEN("A single DC app protocol is offered with schema id and priority 1") {
             REQUIRE(req.app_protocol.size() == 1);
@@ -23,7 +24,8 @@ SCENARIO("EVCC SupportedAppProtocol request/response handling") {
     }
 
     GIVEN("An AC EV") {
-        const auto req = d20::ev::state::supported_app_protocol::create_request({dt::ServiceCategory::AC_BPT}, std::nullopt);
+        const auto req = d20::ev::state::supported_app_protocol::create_request(
+            {ProtocolId::ISO15118_20}, {dt::ServiceCategory::AC_BPT}, std::nullopt);
         THEN("The AC namespace is offered") {
             REQUIRE(req.app_protocol.size() == 1);
             REQUIRE(req.app_protocol[0].protocol_namespace == d20::ev::state::ISO20_AC_NAMESPACE);
@@ -31,8 +33,8 @@ SCENARIO("EVCC SupportedAppProtocol request/response handling") {
     }
 
     GIVEN("An EV supporting both DC and AC in priority order") {
-        const auto req =
-            d20::ev::state::supported_app_protocol::create_request({dt::ServiceCategory::DC, dt::ServiceCategory::AC}, std::nullopt);
+        const auto req = d20::ev::state::supported_app_protocol::create_request(
+            {ProtocolId::ISO15118_20}, {dt::ServiceCategory::DC, dt::ServiceCategory::AC}, std::nullopt);
         THEN("Both namespaces are offered in priority order with increasing counters") {
             REQUIRE(req.app_protocol.size() == 2);
             REQUIRE(req.app_protocol[0].protocol_namespace == d20::ev::state::ISO20_DC_NAMESPACE);

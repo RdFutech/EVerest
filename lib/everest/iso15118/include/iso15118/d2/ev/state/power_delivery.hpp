@@ -7,7 +7,7 @@
 namespace iso15118::d2::ev::state {
 
 // Shared AC + DC state.
-//   Start -> DC: CurrentDemand, AC: ChargingStatus (publishes ev_power_ready(true))
+//   Start -> DC: CurrentDemand, AC: ChargingStatus
 //   Stop  -> DC: WeldingDetection, AC: SessionStop
 struct PowerDelivery : public StateBase {
     enum class Phase {
@@ -23,7 +23,6 @@ struct PowerDelivery : public StateBase {
 
 private:
     Phase m_phase;
-    bool power_ready_signaled{false};
 };
 
 } // namespace iso15118::d2::ev::state

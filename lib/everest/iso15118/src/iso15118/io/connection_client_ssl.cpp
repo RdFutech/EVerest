@@ -131,8 +131,17 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config, bool verify_server_certif
         log_and_raise_openssl_error("Failed in SSL_CTX_set_ciphersuites()");
     }
 
-    // The EV presents its OEM/vehicle leaf certificate to the SECC
-    if (SSL_CTX_use_certificate_chain_file(ctx, ssl_config.path_certificate_chain.c_str()) != 1) {
+    // The EV presents its OEM/vehicle leaf certificate to the SECC. mTLS is mandatory for ISO 15118-20
+    // (enforce_tls_1_3), so the client cert/key are required there; for TLS 1.2 (ISO 15118-2) the SECC
+    // does not request a client certificate, so absent paths are tolerated.
+    const bool have_client_cert = not ssl_config.path_certificate_chain.empty();
+    const bool have_client_key = not ssl_config.path_certificate_key.empty();
+
+    if (ssl_config.enforce_tls_1_3 and (not have_client_cert or not have_client_key)) {
+        log_and_throw("A client certificate chain and key are required for TLS 1.3 (mTLS) but not configured");
+    }
+
+    if (have_client_cert and SSL_CTX_use_certificate_chain_file(ctx, ssl_config.path_certificate_chain.c_str()) != 1) {
         log_and_raise_openssl_error("Failed in SSL_CTX_use_certificate_chain_file()");
     }
 
@@ -144,7 +153,8 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config, bool verify_server_certif
         SSL_CTX_set_default_passwd_cb(ctx, private_key_callback);
     }
 
-    if (SSL_CTX_use_PrivateKey_file(ctx, ssl_config.path_certificate_key.c_str(), SSL_FILETYPE_PEM) != 1) {
+    if (have_client_key and
+        SSL_CTX_use_PrivateKey_file(ctx, ssl_config.path_certificate_key.c_str(), SSL_FILETYPE_PEM) != 1) {
         log_and_raise_openssl_error("Failed in SSL_CTX_use_PrivateKey_file()");
     }
 

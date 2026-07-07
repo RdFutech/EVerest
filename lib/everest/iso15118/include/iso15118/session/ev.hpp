@@ -2,6 +2,7 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -42,6 +43,11 @@ public:
 
     bool is_finished() const;
 
+    // Pause/resume observation for the controller. Valid once the session is finished.
+    bool is_paused() const;
+    std::optional<std::array<uint8_t, 8>> session_id() const;
+    std::optional<ProtocolId> selected_protocol() const;
+
     void close();
 
 private:
@@ -69,12 +75,6 @@ private:
     session::SessionLogger log;
 
     d20::ev::EvSessionConfig config;
-    // ISO 15118-2 session configuration (defaults suffice until the driver plumbs it through). Used
-    // only when the negotiated protocol is ISO 15118-2.
-    d2::ev::EvSessionConfig d2_config{};
-    // DIN SPEC 70121 session configuration (defaults suffice until the driver plumbs it through; the DC
-    // parameters are mapped from the d20 config at engine creation). Used only for a DIN session.
-    din::ev::EvSessionConfig din_config{};
     session::ev::feedback::Callbacks callbacks;
     session::ev::Feedback feedback;
 
@@ -97,6 +97,8 @@ private:
     bool driver_stopped{false};
 
     std::unique_ptr<EvEngine> engine{nullptr};
+    // Protocol generation the engine was created for (set once the SAP handshake succeeds).
+    std::optional<ProtocolId> selected_protocol_id{std::nullopt};
 
     TimePoint next_session_event;
 

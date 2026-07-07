@@ -161,6 +161,10 @@ d2::ev::Result ChargeParameterDiscovery::feed(Event ev) {
 
         m_ctx.stop_timeout(d20::TimeoutType::ONGOING);
 
+        // Publish ev_power_ready(true) once the charge parameters are settled, before any PowerDelivery
+        // and before dc_power_on (Josev parity: ev_power_ready -> dc_power_on) [flow spec §4].
+        m_ctx.feedback.ev_power_ready(true);
+
         if (result.sa_schedule_tuple_id.has_value()) {
             m_ctx.evse_info.sa_schedule_tuple_id = result.sa_schedule_tuple_id.value();
         }

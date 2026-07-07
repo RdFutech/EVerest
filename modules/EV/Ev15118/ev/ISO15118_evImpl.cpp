@@ -6,12 +6,15 @@
 #include "session_logger.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <string>
 
+#include <iso15118/detail/io/socket_helper.hpp>
 #include <iso15118/io/logging.hpp>
 
 namespace module {
@@ -163,6 +166,60 @@ std::optional<dt::RationalNumber> to_rational(const std::optional<float>& in) {
     return in.has_value() ? std::make_optional(dt::from_float(in.value())) : std::nullopt;
 }
 
+// Map a types::iso15118::EnergyTransferMode onto the ISO 15118-2 / DIN energy transfer mode
+// granularity (AC single vs three phase, or a DC family value). ISO-2/DIN have no two-phase AC value,
+// so AC_two_phase collapses to AC_single_phase_core.
+iso15118::message_2::datatypes::EnergyTransferMode
+to_iso2_transfer_mode(types::iso15118::EnergyTransferMode mode) {
+    using In = types::iso15118::EnergyTransferMode;
+    using Out = iso15118::message_2::datatypes::EnergyTransferMode;
+    switch (mode) {
+    case In::AC_single_phase_core:
+    case In::AC_two_phase:
+        return Out::AC_single_phase_core;
+    case In::AC_three_phase_core:
+    case In::AC_BPT:
+    case In::AC_BPT_DER:
+    case In::AC_DER_IEC:
+    case In::AC_DER_SAE:
+        return Out::AC_three_phase_core;
+    case In::DC_core:
+        return Out::DC_core;
+    case In::DC_combo_core:
+        return Out::DC_combo_core;
+    case In::DC_unique:
+        return Out::DC_unique;
+    default:
+        // DC, DC_extended, DC_BPT, DC_ACDP(_BPT), MCS(_BPT), WPT ...
+        return Out::DC_extended;
+    }
+}
+
+// Read the 6-byte MAC of the given network interface from sysfs (e.g. "aa:bb:cc:dd:ee:ff"). Returns
+// nullopt on any failure.
+std::optional<std::array<uint8_t, 6>> read_interface_mac(const std::string& device) {
+    if (device.empty()) {
+        return std::nullopt;
+    }
+    std::ifstream file("/sys/class/net/" + device + "/address");
+    if (not file.is_open()) {
+        return std::nullopt;
+    }
+    std::string line;
+    std::getline(file, line);
+
+    std::array<uint8_t, 6> mac{};
+    unsigned int bytes[6];
+    if (std::sscanf(line.c_str(), "%x:%x:%x:%x:%x:%x", &bytes[0], &bytes[1], &bytes[2], &bytes[3], &bytes[4],
+                    &bytes[5]) != 6) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 0; i < mac.size(); ++i) {
+        mac[i] = static_cast<uint8_t>(bytes[i]);
+    }
+    return mac;
+}
+
 types::iso15118::AcTargetPower convert_ac_target_power(const iso15118::d20::AcTargetPower& in) {
     types::iso15118::AcTargetPower out;
     const auto convert = [](const std::optional<dt::RationalNumber>& value) -> std::optional<float> {
@@ -211,9 +268,22 @@ void ISO15118_evImpl::init() {
     } catch (const std::exception& e) {
         EVLOG_error << "Ev15118: failed to parse supported_d20_energy_services: " << e.what();
     }
-    if (supported_services.empty()) {
-        EVLOG_warning << "Ev15118: no valid supported_d20_energy_services configured, defaulting to DC";
-        supported_services = {dt::ServiceCategory::DC};
+
+    // Build the priority-ordered protocol offer: ISO 15118-20 > ISO 15118-2 > DIN SPEC 70121.
+    supported_protocols.clear();
+    if (not supported_services.empty()) {
+        supported_protocols.push_back(iso15118::ProtocolId::ISO15118_20);
+    }
+    if (mod->config.supported_ISO15118_2) {
+        supported_protocols.push_back(iso15118::ProtocolId::ISO15118_2);
+    }
+    if (mod->config.supported_DIN70121) {
+        supported_protocols.push_back(iso15118::ProtocolId::DIN70121);
+    }
+
+    if (supported_protocols.empty()) {
+        EVLOG_error << "Ev15118: no protocol enabled (supported_d20_energy_services empty and "
+                       "supported_ISO15118_2 / supported_DIN70121 both false); the EVCC cannot start a session";
     }
 }
 
@@ -277,6 +347,16 @@ ISO15118_evImpl::select_service_for(types::iso15118::EnergyTransferMode mode) co
             return service;
         }
     }
+    // No configured ISO 15118-20 service of the requested family. If a pre-20 protocol is offered, arm
+    // with a generic AC/DC service so the ISO-2 / DIN branch (which only needs the AC/DC family) works.
+    const bool has_pre20 =
+        std::find(supported_protocols.begin(), supported_protocols.end(), iso15118::ProtocolId::ISO15118_2) !=
+            supported_protocols.end() or
+        std::find(supported_protocols.begin(), supported_protocols.end(), iso15118::ProtocolId::DIN70121) !=
+            supported_protocols.end();
+    if (has_pre20) {
+        return want_dc ? dt::ServiceCategory::DC : dt::ServiceCategory::AC;
+    }
     return std::nullopt;
 }
 
@@ -330,14 +410,33 @@ void ISO15118_evImpl::ready() {
     {
         std::scoped_lock lock(config_mutex);
 
+        // Resolve the HLC interface ("auto" -> first ipv6 link-local interface) so the same device is
+        // used for the connection and for reading the EVCC MAC.
+        std::string device = mod->config.device;
+        if (not iso15118::io::check_and_update_interface(device)) {
+            EVLOG_warning << "Ev15118: could not resolve HLC interface '" << mod->config.device
+                          << "'; using it as-is";
+            device = mod->config.device;
+        }
+
+        if (const auto mac = read_interface_mac(device)) {
+            evcc_mac = mac.value();
+            EVLOG_info << "Ev15118: using EVCC MAC of interface " << device;
+        } else {
+            EVLOG_warning << "Ev15118: could not read MAC of interface '" << device
+                          << "', using default EVCCID for ISO 15118-2 / DIN";
+        }
+
         ev_config.ssl = make_ssl_config(mod->config, mod->info.paths.etc);
-        ev_config.interface_name = mod->config.device;
+        ev_config.interface_name = device;
         ev_config.enable_sdp = true;
         ev_config.use_tls = mod->config.tls_active;
         ev_config.verify_server_certificate = mod->config.verify_server_certificate;
 
         setup_config.evcc_id = mod->config.evccid;
         setup_config.supported_energy_services = supported_services;
+        setup_config.supported_protocols = supported_protocols;
+        setup_config.evcc_mac = evcc_mac;
         setup_config.preferred_control_mode = dt::ControlMode::Dynamic;
         setup_config.supported_auth_options = {dt::Authorization::EIM};
         setup_config.dc_charge_parameters = build_dc_charge_parameters();
@@ -345,6 +444,8 @@ void ISO15118_evImpl::ready() {
 
         setup_config.ac_charge_parameters.max_charge_power = dt::from_float(AC_MAX_CHARGE_POWER_W);
         setup_config.ac_charge_parameters.min_charge_power = dt::from_float(AC_MIN_CHARGE_POWER_W);
+        // The ISO 15118-2 AC parameters (iso2_ac_e_amount / max voltage / max & min current) keep the
+        // sane defaults from EvSetupConfig.
 
         controller = std::make_unique<iso15118::EvController>(std::move(ev_config), create_callbacks(),
                                                              std::move(setup_config));
@@ -389,7 +490,7 @@ bool ISO15118_evImpl::handle_start_charging(types::iso15118::EnergyTransferMode&
         return false;
     }
 
-    if (not controller->start_charging(service.value())) {
+    if (not controller->start_charging(service.value(), to_iso2_transfer_mode(EnergyTransferMode))) {
         EVLOG_warning << "Ev15118: start_charging requested while a session attempt is already active";
     }
     return true;

@@ -13,6 +13,8 @@
 #include "../Ev15118.hpp"
 
 // ev@75ac1216-19eb-4182-a85c-820f1fc2c091:v1
+#include <array>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -21,7 +23,9 @@
 #include <iso15118/d20/ev/config.hpp>
 #include <iso15118/ev_controller.hpp>
 #include <iso15118/message/common_types.hpp>
+#include <iso15118/message_2/common_types.hpp>
 #include <iso15118/session/ev_feedback.hpp>
+#include <iso15118/session/protocol.hpp>
 // ev@75ac1216-19eb-4182-a85c-820f1fc2c091:v1
 
 namespace module {
@@ -80,11 +84,18 @@ private:
     // Prioritized list of the energy services parsed from the supported_d20_energy_services config.
     std::vector<iso15118::message_20::datatypes::ServiceCategory> supported_services;
 
+    // Prioritized list of protocol generations offered in the SAP handshake, built from config.
+    std::vector<iso15118::ProtocolId> supported_protocols;
+
+    // EVCCID / MAC of the (resolved) HLC interface, read from the OS in ready().
+    std::array<uint8_t, 6> evcc_mac{0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+
     // Build the DC / BPT charge parameter sets from the stored EvManager values (config_mutex held).
     iso15118::d20::ev::DcEvChargeParameters build_dc_charge_parameters() const;
     std::optional<iso15118::d20::ev::DcEvBptChargeParameters> build_bpt_dc_charge_parameters() const;
 
-    // Map a requested EnergyTransferMode family onto the first matching configured service.
+    // Map a requested EnergyTransferMode family onto the first matching configured service, falling
+    // back to a generic AC/DC service when no ISO 15118-20 service is configured.
     std::optional<iso15118::message_20::datatypes::ServiceCategory>
     select_service_for(types::iso15118::EnergyTransferMode mode) const;
 

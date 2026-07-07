@@ -224,8 +224,8 @@ TimePoint const& EvSession::poll() {
 }
 
 void EvSession::start_supported_app_protocol() {
-    const auto req = d20::ev::state::supported_app_protocol::create_request(config.supported_energy_services,
-                                                                           config.custom_protocol);
+    const auto req = d20::ev::state::supported_app_protocol::create_request(
+        config.supported_protocols, config.supported_energy_services, config.custom_protocol);
 
     offered_protocols.clear();
     for (const auto& proto : req.app_protocol) {
@@ -277,6 +277,7 @@ void EvSession::handle_supported_app_protocol_response(io::v2gtp::PayloadType pa
         driver_stopped = true;
         return;
     }
+    selected_protocol_id = offered->protocol;
 
     engine->kick_first_request();
 }
@@ -299,30 +300,67 @@ std::unique_ptr<EvEngine> EvSession::create_engine(ProtocolId protocol_id) {
     case ProtocolId::ISO15118_2: {
         // The AC/DC branch and the selected_protocol feedback are derived by the ISO-2 state machine
         // from the requested energy transfer mode (see d2::ev::state::ServiceDiscovery).
+        d2::ev::EvSessionConfig d2_config{};
+        d2_config.evcc_mac = config.evcc_mac;
+        d2_config.requested_energy_transfer_mode = config.iso2_energy_transfer_mode;
+        d2_config.ac_e_amount = config.iso2_ac_e_amount;
+        d2_config.ac_ev_max_voltage = config.iso2_ac_ev_max_voltage;
+        d2_config.ac_ev_max_current = config.iso2_ac_ev_max_current;
+        d2_config.ac_ev_min_current = config.iso2_ac_ev_min_current;
+
+        const auto& dc = config.dc_charge_parameters;
+        d2_config.dc_ev_max_voltage = dt::from_RationalNumber(dc.max_voltage);
+        d2_config.dc_ev_max_current = dt::from_RationalNumber(dc.max_charge_current);
+        d2_config.dc_target_voltage = dt::from_RationalNumber(dc.target_voltage);
+        d2_config.dc_target_current = dt::from_RationalNumber(dc.target_current);
+        d2_config.dc_energy_capacity = dt::from_RationalNumber(dc.energy_capacity);
+        d2_config.resumed_session_id = config.resumed_session_id;
+
         const io::StreamOutputView view{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
                                         sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
-        return std::make_unique<D2EvEngine>(view, d2_config, callbacks, log, timeouts);
+        return std::make_unique<D2EvEngine>(view, std::move(d2_config), callbacks, log, timeouts);
     }
     case ProtocolId::DIN70121: {
         feedback.selected_protocol("DIN70121");
 
-        // Map the DC parameters from the (d20) session config into the DIN config; the EVCCID/MAC and
-        // requested energy transfer type keep their defaults until the driver plumbs them through.
-        auto din_session_config = din_config;
+        // Map the DC parameters from the (d20) session config into the DIN config.
+        din::ev::EvSessionConfig din_config{};
+        din_config.evcc_mac = config.evcc_mac;
+        din_config.requested_energy_transfer_type =
+            static_cast<message_din::datatypes::EnergyTransferMode>(config.iso2_energy_transfer_mode);
+        if (config.resumed_session_id.has_value()) {
+            din_config.resumed_session_id = config.resumed_session_id.value();
+        }
+
         const auto& dc = config.dc_charge_parameters;
-        din_session_config.dc.max_current_limit = dt::from_RationalNumber(dc.max_charge_current);
-        din_session_config.dc.max_voltage_limit = dt::from_RationalNumber(dc.max_voltage);
-        din_session_config.dc.max_power_limit = dt::from_RationalNumber(dc.max_charge_power);
-        din_session_config.dc.target_voltage = dt::from_RationalNumber(dc.target_voltage);
-        din_session_config.dc.target_current = dt::from_RationalNumber(dc.target_current);
-        din_session_config.dc.energy_capacity = dt::from_RationalNumber(dc.energy_capacity);
+        din_config.dc.max_current_limit = dt::from_RationalNumber(dc.max_charge_current);
+        din_config.dc.max_voltage_limit = dt::from_RationalNumber(dc.max_voltage);
+        din_config.dc.max_power_limit = dt::from_RationalNumber(dc.max_charge_power);
+        din_config.dc.target_voltage = dt::from_RationalNumber(dc.target_voltage);
+        din_config.dc.target_current = dt::from_RationalNumber(dc.target_current);
+        din_config.dc.energy_capacity = dt::from_RationalNumber(dc.energy_capacity);
 
         const io::StreamOutputView view{request_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
                                         sizeof(request_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
-        return std::make_unique<DinEvEngine>(view, std::move(din_session_config), callbacks, log, timeouts);
+        return std::make_unique<DinEvEngine>(view, std::move(din_config), callbacks, log, timeouts);
     }
     }
     return nullptr;
+}
+
+bool EvSession::is_paused() const {
+    return engine and engine->is_paused();
+}
+
+std::optional<std::array<uint8_t, 8>> EvSession::session_id() const {
+    if (not engine) {
+        return std::nullopt;
+    }
+    return engine->session_id();
+}
+
+std::optional<ProtocolId> EvSession::selected_protocol() const {
+    return selected_protocol_id;
 }
 
 void EvSession::send_request() {

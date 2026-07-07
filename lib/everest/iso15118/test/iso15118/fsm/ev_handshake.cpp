@@ -115,8 +115,8 @@ SCENARIO("EVCC handshake FSM drives SessionSetup through ServiceSelection agains
 
     // --- SupportedAppProtocol (run by the session driver; verified here at function level) ---
     {
-        const auto req =
-            d20::ev::state::supported_app_protocol::create_request({dt::ServiceCategory::DC}, std::nullopt);
+        const auto req = d20::ev::state::supported_app_protocol::create_request(
+            {ProtocolId::ISO15118_20}, {dt::ServiceCategory::DC}, std::nullopt);
         REQUIRE(req.app_protocol.size() == 1);
         REQUIRE(req.app_protocol[0].protocol_namespace == "urn:iso:std:iso:15118:-20:DC");
         REQUIRE(protocol_id_from_namespace(req.app_protocol[0].protocol_namespace) == ProtocolId::ISO15118_20);

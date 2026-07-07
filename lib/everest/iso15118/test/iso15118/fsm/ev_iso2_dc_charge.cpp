@@ -429,6 +429,7 @@ SCENARIO("EVCC ISO-2 DC FSM drives the full DC charging flow against canned SECC
         REQUIRE(not ctx.session_paused);
     }
 
-    // Feedback: dc_power_on and ev_power_ready before the charger-initiated stop.
-    REQUIRE(feedback_order == std::vector<std::string>{"dc_power_on", "ev_power_ready", "stop_from_charger"});
+    // Feedback: ev_power_ready (at ChargeParameterDiscovery-Finished) then dc_power_on before the
+    // charger-initiated stop (Josev parity ordering).
+    REQUIRE(feedback_order == std::vector<std::string>{"ev_power_ready", "dc_power_on", "stop_from_charger"});
 }

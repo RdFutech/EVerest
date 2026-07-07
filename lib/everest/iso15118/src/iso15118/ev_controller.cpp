@@ -124,6 +124,17 @@ void EvController::loop() {
             }
 
             if (session->is_finished()) {
+                if (session->is_paused()) {
+                    const auto sid = session->session_id();
+                    const auto proto = session->selected_protocol();
+                    if (sid.has_value() and proto.has_value()) {
+                        paused_session = PausedSession{sid.value(), proto.value(), sdp_security};
+                        logf_info("Session paused; persisted for resume on next start_charging");
+                    }
+                } else {
+                    // A clean termination (or resume that fully completed) clears any paused state.
+                    paused_session.reset();
+                }
                 session.reset();
                 charging_active.store(false);
             }
@@ -139,7 +150,8 @@ void EvController::shutdown() {
     poll_manager.abort();
 }
 
-bool EvController::start_charging(message_20::datatypes::ServiceCategory energy_service) {
+bool EvController::start_charging(message_20::datatypes::ServiceCategory energy_service,
+                                 message_2::datatypes::EnergyTransferMode iso2_energy_transfer_mode) {
     bool expected = false;
     if (not charging_active.compare_exchange_strong(expected, true)) {
         return false;
@@ -147,7 +159,7 @@ bool EvController::start_charging(message_20::datatypes::ServiceCategory energy_
 
     {
         std::lock_guard<std::mutex> lock(mutex);
-        pending_start = energy_service;
+        pending_start = PendingStart{energy_service, iso2_energy_transfer_mode};
     }
     poll_manager.abort();
     return true;
@@ -191,11 +203,35 @@ void EvController::queue_event(const d20::ev::ControlEvent& event) {
     poll_manager.abort();
 }
 
-void EvController::arm_session(message_20::datatypes::ServiceCategory energy_service) {
+void EvController::arm_session(const PendingStart& start) {
+    bool offers_din{false};
     {
         std::lock_guard<std::mutex> lock(mutex);
-        setup_config.supported_energy_services = {energy_service};
-        armed_session_config = d20::ev::EvSessionConfig(setup_config);
+        auto session_setup = setup_config;
+        session_setup.supported_energy_services = {start.energy_service};
+        session_setup.iso2_energy_transfer_mode = start.iso2_energy_transfer_mode;
+
+        // Resume: constrain the SAP offer to the paused protocol and seed its session id.
+        if (paused_session.has_value()) {
+            session_setup.supported_protocols = {paused_session->protocol};
+            session_setup.resumed_session_id = paused_session->session_id;
+        } else {
+            session_setup.resumed_session_id = std::nullopt;
+        }
+
+        offers_din = std::find(session_setup.supported_protocols.begin(), session_setup.supported_protocols.end(),
+                               ProtocolId::DIN70121) != session_setup.supported_protocols.end();
+        armed_session_config = d20::ev::EvSessionConfig(std::move(session_setup));
+    }
+
+    // Security byte for this attempt: honor a resumed session's negotiated security, otherwise use the
+    // configured TLS setting.
+    const auto security = paused_session.has_value()
+                              ? paused_session->security
+                              : (config.use_tls ? io::v2gtp::Security::TLS : io::v2gtp::Security::NO_TRANSPORT_SECURITY);
+
+    if (security == io::v2gtp::Security::TLS and offers_din) {
+        logf_warning("TLS requested while DIN SPEC 70121 is offered; DIN is plaintext-only per spec");
     }
 
     if (config.enable_sdp) {
@@ -209,7 +245,7 @@ void EvController::arm_session(message_20::datatypes::ServiceCategory energy_ser
         }
         poll_manager.register_fd(sdp_client->get_fd(), [this]() { this->handle_sdp_input(); });
 
-        sdp_security = config.use_tls ? io::v2gtp::Security::TLS : io::v2gtp::Security::NO_TRANSPORT_SECURITY;
+        sdp_security = security;
         const auto now = get_current_time_point();
         sdp_next_send = now; // send the first request immediately
         sdp_deadline = offset_time_point_by_ms(now, d20::ev::COMMUNICATION_SETUP_TIMEOUT_MS);
@@ -226,7 +262,7 @@ void EvController::arm_session(message_20::datatypes::ServiceCategory energy_ser
     }
 
     try {
-        create_session(config.direct_secc_endpoint.value(), config.use_tls);
+        create_session(config.direct_secc_endpoint.value(), security == io::v2gtp::Security::TLS);
     } catch (const std::runtime_error& e) {
         logf_error("Failed to connect to the SECC: %s", e.what());
         charging_active.store(false);
@@ -254,7 +290,7 @@ void EvController::handle_sdp_input() {
 }
 
 void EvController::drain_commands() {
-    std::optional<message_20::datatypes::ServiceCategory> start;
+    std::optional<PendingStart> start;
     std::vector<d20::ev::ControlEvent> events;
     {
         std::lock_guard<std::mutex> lock(mutex);
