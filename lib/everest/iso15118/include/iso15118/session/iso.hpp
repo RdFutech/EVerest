@@ -7,23 +7,29 @@
 
 #include <iso15118/config.hpp>
 
-#include <everest/util/fsm/fsm.hpp>
 #include <iso15118/d20/config.hpp>
-#include <iso15118/d20/context.hpp>
+#include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/control_event_queue.hpp>
-#include <iso15118/d20/states.hpp>
+#include <iso15118/d20/ev_information.hpp>
+#include <iso15118/d20/session.hpp>
+#include <iso15118/d20/timeout.hpp>
 
 #include <iso15118/io/connection_abstract.hpp>
 #include <iso15118/io/poll_manager.hpp>
 #include <iso15118/io/sdp_packet.hpp>
+#include <iso15118/io/sha_hash.hpp>
 #include <iso15118/io/time.hpp>
+
+#include <iso15118/message/supported_app_protocol.hpp>
+#include <iso15118/message/type.hpp>
 
 #include <iso15118/session/feedback.hpp>
 #include <iso15118/session/logger.hpp>
-
-#include <iso15118/d20/timeout.hpp>
+#include <iso15118/session/protocol.hpp>
 
 namespace iso15118 {
+
+class SeccEngine;
 
 struct SessionState {
     bool connected{false};
@@ -31,6 +37,8 @@ struct SessionState {
     bool fsm_needs_call{false};
 };
 
+// SECC-side session driver. It runs the (protocol-independent) SupportedAppProtocol handshake itself
+// and then delegates the negotiated protocol generation to a swappable SeccEngine.
 class Session {
 public:
     Session(std::unique_ptr<io::IConnection>, d20::SessionConfig, const session::feedback::Callbacks&,
@@ -40,42 +48,60 @@ public:
     TimePoint const& poll();
     void push_control_event(const d20::ControlEvent&);
 
-    bool is_finished() const {
-        return (ctx.session_stopped or ctx.session_paused) and not message_exchange.has_response();
-    }
+    bool is_finished() const;
 
     void close();
 
     void request_shutdown();
 
 private:
+    // A response staged in response_buffer and ready to be written to the wire.
+    struct PendingOutgoing {
+        size_t payload_size;
+        io::v2gtp::PayloadType payload_type;
+        message_20::Type message_type;
+    };
+
     std::unique_ptr<io::IConnection> connection;
     session::SessionLogger log;
+
+    d20::SessionConfig config;
+    session::feedback::Callbacks callbacks;
+    session::Feedback feedback;
 
     SessionState state;
     // input buffer
     io::SdpPacket packet;
 
-    // output buffer
+    // output buffer, shared with the engine (the SupportedAppProtocol response is staged here too)
     uint8_t response_buffer[1028];
-
-    d20::MessageExchange message_exchange{{response_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
-                                           sizeof(response_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE}};
 
     // control event buffer
     d20::ControlEventQueue control_event_queue;
-    std::optional<d20::ControlEvent> active_control_event{std::nullopt};
 
-    d20::Context ctx;
+    // Shared with the engine (the timeouts are protocol-agnostic).
+    d20::Timeouts timeouts;
 
-    fsm::v2::FSM<d20::StateBase> fsm;
+    std::optional<d20::PauseContext>& pause_ctx;
+
+    // Vehicle certificate hash captured on connection OPEN, handed to the engine on creation.
+    std::optional<io::sha512_hash_t> vehicle_cert_hash{std::nullopt};
+
+    // SupportedAppProtocol phase (before an engine exists).
+    std::optional<PendingOutgoing> pending_sap_outgoing{std::nullopt};
+    d20::EVSupportedAppProtocols sap_offered_protocols;
+    message_20::SupportedAppProtocol sap_selected_protocol{};
+    bool driver_stopped{false};
+
+    std::unique_ptr<SeccEngine> engine{nullptr};
 
     TimePoint next_session_event;
 
-    d20::Timeouts timeouts;
-
     void handle_connection_event(io::ConnectionEvent event);
+    void handle_supported_app_protocol_request(io::v2gtp::PayloadType, const io::StreamInputView&);
+    std::unique_ptr<SeccEngine> create_engine(ProtocolId);
     void send_response();
+
     std::optional<TimePoint> last_response_tx_time; // timestamp of the last response message sent
     std::optional<TimePoint> response_send_after;   // time point when the next response message can be sent
 };

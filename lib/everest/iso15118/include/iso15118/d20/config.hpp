@@ -11,6 +11,7 @@
 #include <iso15118/d20/der_functions.hpp>
 #include <iso15118/d20/limits.hpp>
 #include <iso15118/message/common_types.hpp>
+#include <iso15118/session/protocol.hpp>
 
 namespace iso15118::d20 {
 
@@ -52,6 +53,10 @@ struct EvseSetupConfig {
     std::optional<DerSetupConfig> der_setup_config{std::nullopt};
     d20::DcTransferLimits powersupply_limits;
     bool selecting_sap_based_on_energy_service{false};
+
+    // Priority-ordered list of protocol generations the SECC accepts in the SupportedAppProtocol
+    // handshake. Lower index == higher priority. Defaults to ISO 15118-20 only.
+    std::vector<ProtocolId> supported_protocols{ProtocolId::ISO15118_20};
 };
 
 // This should only have EVSE information
@@ -90,6 +95,8 @@ struct SessionConfig {
 
     std::optional<std::string> custom_protocol{std::nullopt};
     bool selecting_sap_based_on_energy_service{false};
+
+    std::vector<ProtocolId> supported_protocols{ProtocolId::ISO15118_20};
 };
 
 } // namespace iso15118::d20

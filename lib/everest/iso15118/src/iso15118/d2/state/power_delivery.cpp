@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025 Pionix GmbH and Contributors to EVerest
+#include <iso15118/d2/state/power_delivery.hpp>
+
+#include <iso15118/d2/state/charging_status.hpp>
+#include <iso15118/d2/state/current_demand.hpp>
+#include <iso15118/d2/state/session_stop.hpp>
+#include <iso15118/d2/state/welding_detection.hpp>
+
+#include <iso15118/detail/d2/state/power_delivery.hpp>
+#include <iso15118/detail/d2/state/state_helper.hpp>
+#include <iso15118/detail/helper.hpp>
+
+namespace iso15118::d2::state {
+
+namespace {
+constexpr uint32_t CONTACTOR_TIMEOUT_MS = 3000;
+} // namespace
+
+message_2::PowerDeliveryResponse handle_request(const message_2::PowerDeliveryRequest& req,
+                                                const dt::SessionId& session_id, bool is_dc,
+                                                uint8_t advertised_sa_schedule_tuple_id, bool cable_check_done) {
+    message_2::PowerDeliveryResponse res;
+    res.header.session_id = session_id;
+
+    const auto set_status = [&]() {
+        if (is_dc) {
+            auto& status = res.dc_evse_status.emplace();
+            status.notification = dt::EVSENotification::None;
+            status.notification_max_delay = 0;
+            status.isolation_status = cable_check_done ? dt::IsolationLevel::Valid : dt::IsolationLevel::Invalid;
+            status.status_code = dt::DC_EVSEStatusCode::EVSE_Ready;
+        } else {
+            res.ac_evse_status = make_ac_evse_status();
+        }
+    };
+    set_status();
+
+    // Echoed SAScheduleTupleID must match the advertised one [V2G2-479].
+    if (req.sa_schedule_tuple_id != advertised_sa_schedule_tuple_id) {
+        res.response_code = dt::ResponseCode::FAILED_TariffSelectionInvalid;
+        return res;
+    }
+
+    // AC PowerDelivery(Start) requires a ChargingProfile.
+    if (not is_dc and req.charge_progress == dt::ChargeProgress::Start and not req.charging_profile.has_value()) {
+        res.response_code = dt::ResponseCode::FAILED_ChargingProfileInvalid;
+        return res;
+    }
+
+    res.response_code = dt::ResponseCode::OK;
+    return res;
+}
+
+void PowerDelivery::enter() {
+    m_ctx.log.enter_state("PowerDelivery");
+}
+
+Result PowerDelivery::feed(Event ev) {
+    if (ev == Event::CONTROL_MESSAGE) {
+        if (const auto* control = m_ctx.get_control_event<d20::PresentVoltageCurrent>()) {
+            m_ctx.present_voltage = control->voltage;
+            m_ctx.present_current = control->current;
+        } else if (const auto* closed = m_ctx.get_control_event<d20::ClosedContactor>();
+                   closed and static_cast<bool>(*closed) and saved_ac_start_req.has_value()) {
+            m_ctx.stop_timeout(d20::TimeoutType::CONTACTOR);
+            const auto res = handle_request(saved_ac_start_req.value(), m_ctx.get_session_id(), false,
+                                            m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done);
+            saved_ac_start_req.reset();
+            m_ctx.respond(res);
+            if (res.response_code >= dt::ResponseCode::FAILED) {
+                m_ctx.session_stopped = true;
+                return {};
+            }
+            return m_ctx.create_state<ChargingStatus>();
+        }
+        return {};
+    }
+
+    if (ev == Event::TIMEOUT) {
+        const auto* timeout = m_ctx.get_active_timeout();
+        if (timeout and *timeout == d20::TimeoutType::CONTACTOR) {
+            m_ctx.log("PowerDelivery contactor timeout reached, terminating session");
+            message_2::PowerDeliveryResponse res;
+            res.header.session_id = m_ctx.get_session_id();
+            res.ac_evse_status = make_ac_evse_status();
+            res.response_code = dt::ResponseCode::FAILED_ContactorError;
+            m_ctx.respond(res);
+            m_ctx.session_stopped = true;
+        }
+        return {};
+    }
+
+    if (ev != Event::V2GTP_MESSAGE) {
+        return {};
+    }
+
+    const auto variant = m_ctx.pull_request();
+
+    const auto req = variant->get_if<message_2::PowerDeliveryRequest>();
+    if (req == nullptr) {
+        m_ctx.log("expected PowerDeliveryReq! But code type id: %d", variant->get_type());
+        m_ctx.session_stopped = true;
+        return {};
+    }
+
+    const bool is_dc = m_ctx.dc_charging;
+
+    if (req->charge_progress == dt::ChargeProgress::Start) {
+        m_ctx.feedback.signal(session::feedback::Signal::SETUP_FINISHED);
+
+        if (not is_dc) {
+            // AC: close the contactor first, respond once it is confirmed closed.
+            saved_ac_start_req = *req;
+            m_ctx.feedback.signal(session::feedback::Signal::AC_CLOSE_CONTACTOR);
+            m_ctx.start_timeout(d20::TimeoutType::CONTACTOR, CONTACTOR_TIMEOUT_MS);
+            return {};
+        }
+
+        const auto res = handle_request(*req, m_ctx.get_session_id(), true, m_ctx.sa_schedule_tuple_id,
+                                        m_ctx.cable_check_done);
+        m_ctx.respond(res);
+        if (res.response_code >= dt::ResponseCode::FAILED) {
+            m_ctx.session_stopped = true;
+            return {};
+        }
+        return m_ctx.create_state<CurrentDemand>();
+    }
+
+    // Stop (or Renegotiate handled as stop for EIM).
+    m_ctx.feedback.signal(session::feedback::Signal::CHARGE_LOOP_FINISHED);
+
+    const auto res =
+        handle_request(*req, m_ctx.get_session_id(), is_dc, m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done);
+    m_ctx.respond(res);
+    if (res.response_code >= dt::ResponseCode::FAILED) {
+        m_ctx.session_stopped = true;
+        return {};
+    }
+
+    if (is_dc) {
+        m_ctx.feedback.signal(session::feedback::Signal::DC_OPEN_CONTACTOR);
+        return m_ctx.create_state<WeldingDetection>();
+    }
+    m_ctx.feedback.signal(session::feedback::Signal::AC_OPEN_CONTACTOR);
+    return m_ctx.create_state<SessionStop>();
+}
+
+} // namespace iso15118::d2::state

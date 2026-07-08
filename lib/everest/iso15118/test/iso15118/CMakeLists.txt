@@ -22,6 +22,36 @@ target_link_libraries(test_evcc_secc_dc_loopback
 )
 catch_discover_tests(test_evcc_secc_dc_loopback PROPERTIES TIMEOUT 120 RESOURCE_LOCK loopback_port_50000)
 
+# DIN SPEC 70121 DC over plain TCP
+add_executable(test_evcc_secc_din_dc_loopback evcc_secc_din_dc_loopback.cpp)
+target_link_libraries(test_evcc_secc_din_dc_loopback
+    PRIVATE
+        iso15118
+        Catch2::Catch2WithMain
+        Threads::Threads
+)
+catch_discover_tests(test_evcc_secc_din_dc_loopback PROPERTIES TIMEOUT 120 RESOURCE_LOCK loopback_port_50000)
+
+# ISO 15118-2 DC over plain TCP
+add_executable(test_evcc_secc_iso2_dc_loopback evcc_secc_iso2_dc_loopback.cpp)
+target_link_libraries(test_evcc_secc_iso2_dc_loopback
+    PRIVATE
+        iso15118
+        Catch2::Catch2WithMain
+        Threads::Threads
+)
+catch_discover_tests(test_evcc_secc_iso2_dc_loopback PROPERTIES TIMEOUT 120 RESOURCE_LOCK loopback_port_50000)
+
+# ISO 15118-2 AC over plain TCP
+add_executable(test_evcc_secc_iso2_ac_loopback evcc_secc_iso2_ac_loopback.cpp)
+target_link_libraries(test_evcc_secc_iso2_ac_loopback
+    PRIVATE
+        iso15118
+        Catch2::Catch2WithMain
+        Threads::Threads
+)
+catch_discover_tests(test_evcc_secc_iso2_ac_loopback PROPERTIES TIMEOUT 120 RESOURCE_LOCK loopback_port_50000)
+
 # AC_BPT over plain TCP
 add_executable(test_evcc_secc_ac_loopback evcc_secc_ac_loopback.cpp)
 target_link_libraries(test_evcc_secc_ac_loopback

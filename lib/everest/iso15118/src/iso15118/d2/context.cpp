@@ -9,6 +9,34 @@
 
 namespace iso15118::d2 {
 
+Context::Context(session::feedback::Callbacks callbacks, session::SessionLogger& logger, d2::SessionConfig config,
+                 std::optional<PauseContext>& pause_ctx_, const std::optional<d20::ControlEvent>& control_event,
+                 MessageExchange& message_exchange_, d20::Timeouts& timeouts_) :
+    feedback(std::move(callbacks)),
+    log(logger),
+    session_config(std::move(config)),
+    pause_ctx(pause_ctx_),
+    current_control_event(control_event),
+    message_exchange(message_exchange_),
+    timeouts(timeouts_) {
+}
+
+std::unique_ptr<message_2::Variant> Context::pull_request() {
+    return message_exchange.pull_request();
+}
+
+message_2::Type Context::peek_request_type() const {
+    return message_exchange.peek_request_type();
+}
+
+void Context::setup_header(message_2::Header& header) const {
+    header.session_id = session_id;
+}
+
+} // namespace iso15118::d2
+
+namespace iso15118::d2 {
+
 MessageExchange::MessageExchange(io::StreamOutputView output_) : response(std::move(output_)) {
 }
 

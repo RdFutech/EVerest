@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025 Pionix GmbH and Contributors to EVerest
+#include <iso15118/d2/state/service_discovery.hpp>
+
+#include <iso15118/d2/state/service_detail.hpp>
+
+#include <iso15118/detail/d2/state/service_discovery.hpp>
+#include <iso15118/detail/helper.hpp>
+
+namespace iso15118::d2::state {
+
+message_2::ServiceDiscoveryResponse
+handle_request([[maybe_unused]] const message_2::ServiceDiscoveryRequest& req, const dt::SessionId& session_id,
+               uint16_t charge_service_id,
+               const everest::lib::util::fixed_vector<dt::EnergyTransferMode, 6>& supported_modes) {
+    message_2::ServiceDiscoveryResponse res;
+    res.header.session_id = session_id;
+    res.response_code = dt::ResponseCode::OK;
+
+    // EIM only: advertise ExternalPayment.
+    res.payment_option_list.push_back(dt::PaymentOption::ExternalPayment);
+
+    auto& charge_service = res.charge_service;
+    charge_service.service_id = charge_service_id;
+    charge_service.service_category = dt::ServiceCategory::EVCharging;
+    charge_service.free_service = true;
+    charge_service.supported_energy_transfer_mode = supported_modes;
+
+    return res;
+}
+
+void ServiceDiscovery::enter() {
+    m_ctx.log.enter_state("ServiceDiscovery");
+}
+
+Result ServiceDiscovery::feed(Event ev) {
+    if (ev != Event::V2GTP_MESSAGE) {
+        return {};
+    }
+
+    const auto variant = m_ctx.pull_request();
+
+    const auto req = variant->get_if<message_2::ServiceDiscoveryRequest>();
+    if (req == nullptr) {
+        m_ctx.log("expected ServiceDiscoveryReq! But code type id: %d", variant->get_type());
+        m_ctx.session_stopped = true;
+        return {};
+    }
+
+    const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.session_config.charge_service_id,
+                                    m_ctx.session_config.supported_energy_transfer_modes);
+    m_ctx.respond(res);
+
+    return m_ctx.create_state<ServiceDetail>();
+}
+
+} // namespace iso15118::d2::state

@@ -26,13 +26,31 @@ target_sources(iso15118
         session/iso.cpp
         session/ev.cpp
         session/ev_sap.cpp
+        session/secc_sap.cpp
         session/config.cpp
+        session/d20_secc_engine.cpp
         session/d20_ev_engine.cpp
         session/d2_ev_engine.cpp
+        session/d2_secc_engine.cpp
         session/din_ev_engine.cpp
+        session/din_secc_engine.cpp
         session/logger.cpp
 
         din/context.cpp
+
+        # din (DIN SPEC 70121) SECC state machine
+        din/state/session_setup.cpp
+        din/state/service_discovery.cpp
+        din/state/service_payment_selection.cpp
+        din/state/contract_authentication.cpp
+        din/state/charge_parameter_discovery.cpp
+        din/state/cable_check.cpp
+        din/state/pre_charge.cpp
+        din/state/power_delivery.cpp
+        din/state/current_demand.cpp
+        din/state/welding_detection.cpp
+        din/state/session_stop.cpp
+
         din/ev/context.cpp
         din/ev/state/session_setup.cpp
         din/ev/state/service_discovery.cpp
@@ -89,7 +107,21 @@ target_sources(iso15118
         d2/ev/state/charging_status.cpp
         d2/ev/state/session_stop.cpp
 
-        d20/state/supported_app_protocol.cpp
+        # d2 (ISO 15118-2) SECC state machine
+        d2/state/session_setup.cpp
+        d2/state/service_discovery.cpp
+        d2/state/service_detail.cpp
+        d2/state/payment_service_selection.cpp
+        d2/state/authorization.cpp
+        d2/state/charge_parameter_discovery.cpp
+        d2/state/cable_check.cpp
+        d2/state/pre_charge.cpp
+        d2/state/power_delivery.cpp
+        d2/state/current_demand.cpp
+        d2/state/charging_status.cpp
+        d2/state/welding_detection.cpp
+        d2/state/session_stop.cpp
+
         d20/state/session_setup.cpp
         d20/state/authorization_setup.cpp
         d20/state/authorization.cpp

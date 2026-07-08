@@ -44,4 +44,27 @@ message_din::Type MessageExchange::peek_request_type() const {
     return request->get_type();
 }
 
+Context::Context(session::feedback::Callbacks feedback_callbacks, session::SessionLogger& logger,
+                 SessionConfig session_config_, const std::optional<d20::ControlEvent>& current_control_event_,
+                 MessageExchange& message_exchange_, d20::Timeouts& timeouts_) :
+    feedback(std::move(feedback_callbacks)),
+    log(logger),
+    session_config(std::move(session_config_)),
+    current_control_event{current_control_event_},
+    message_exchange(message_exchange_),
+    timeouts(timeouts_) {
+}
+
+std::unique_ptr<message_din::Variant> Context::pull_request() {
+    return message_exchange.pull_request();
+}
+
+message_din::Type Context::peek_request_type() const {
+    return message_exchange.peek_request_type();
+}
+
+void Context::setup_header(message_din::Header& header) const {
+    header.session_id = session_id;
+}
+
 } // namespace iso15118::din

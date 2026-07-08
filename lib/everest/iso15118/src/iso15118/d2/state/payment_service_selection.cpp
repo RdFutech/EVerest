@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025 Pionix GmbH and Contributors to EVerest
+#include <iso15118/d2/state/payment_service_selection.hpp>
+
+#include <algorithm>
+
+#include <iso15118/d2/state/authorization.hpp>
+
+#include <iso15118/detail/d2/state/payment_service_selection.hpp>
+#include <iso15118/detail/helper.hpp>
+
+namespace iso15118::d2::state {
+
+message_2::PaymentServiceSelectionResponse handle_request(const message_2::PaymentServiceSelectionRequest& req,
+                                                          const dt::SessionId& session_id, uint16_t charge_service_id) {
+    message_2::PaymentServiceSelectionResponse res;
+    res.header.session_id = session_id;
+
+    // EIM only: accept ExternalPayment, reject Contract [V2G2-465].
+    if (req.selected_payment_option != dt::PaymentOption::ExternalPayment) {
+        res.response_code = dt::ResponseCode::FAILED_PaymentSelectionInvalid;
+        return res;
+    }
+
+    // The charging service must be among the selected services [V2G2-804].
+    const auto& list = req.selected_service_list;
+    const bool charge_service_selected =
+        std::any_of(list.begin(), list.end(), [&](const dt::SelectedService& s) { return s.service_id == charge_service_id; });
+    if (not charge_service_selected) {
+        res.response_code = dt::ResponseCode::FAILED_NoChargeServiceSelected;
+        return res;
+    }
+
+    res.response_code = dt::ResponseCode::OK;
+    return res;
+}
+
+void PaymentServiceSelection::enter() {
+    m_ctx.log.enter_state("PaymentServiceSelection");
+}
+
+Result PaymentServiceSelection::feed(Event ev) {
+    if (ev != Event::V2GTP_MESSAGE) {
+        return {};
+    }
+
+    const auto variant = m_ctx.pull_request();
+
+    const auto req = variant->get_if<message_2::PaymentServiceSelectionRequest>();
+    if (req == nullptr) {
+        m_ctx.log("expected PaymentServiceSelectionReq! But code type id: %d", variant->get_type());
+        m_ctx.session_stopped = true;
+        return {};
+    }
+
+    const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.session_config.charge_service_id);
+    m_ctx.respond(res);
+
+    if (res.response_code >= dt::ResponseCode::FAILED) {
+        m_ctx.session_stopped = true;
+        return {};
+    }
+
+    return m_ctx.create_state<Authorization>();
+}
+
+} // namespace iso15118::d2::state

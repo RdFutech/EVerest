@@ -6,18 +6,27 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <variant>
 
 #include <iso15118/io/sdp.hpp>
 #include <iso15118/io/stream_view.hpp>
+#include <iso15118/message_2/charge_parameter_discovery.hpp>
 #include <iso15118/message_2/payload_type.hpp>
 #include <iso15118/message_2/type.hpp>
 #include <iso15118/message_2/variant.hpp>
 
+#include <iso15118/d20/control_event.hpp>
+#include <iso15118/d20/timeout.hpp>
+#include <iso15118/session/feedback.hpp>
+#include <iso15118/session/logger.hpp>
+
+#include "config.hpp"
+
 namespace iso15118::d2 {
 
-// Message exchange for ISO 15118-2, mirroring d20::MessageExchange but over the message_2 types. The
-// EV side stages an outgoing request in the response slot and stores the incoming decoded message in
-// the request slot.
+// Message exchange for ISO 15118-2, mirroring d20::MessageExchange over the message_2 types. It serves
+// both roles: the SECC stores the incoming decoded request in the request slot and stages the outgoing
+// response in the response slot; the EV side uses it the other way around.
 class MessageExchange {
 public:
     explicit MessageExchange(io::StreamOutputView);
@@ -25,6 +34,9 @@ public:
     void set_request(std::unique_ptr<message_2::Variant> new_request);
     std::unique_ptr<message_2::Variant> pull_request();
     message_2::Type peek_request_type() const;
+    bool has_request() const {
+        return request != nullptr;
+    }
 
     template <typename MessageType> void set_response(const MessageType& msg) {
         response_size = message_2::serialize(msg, response);
@@ -62,6 +74,105 @@ private:
     io::v2gtp::PayloadType payload_type{io::v2gtp::PayloadType::SAP};
     message_2::Type response_type{message_2::Type::None};
     std::any response_message;
+};
+
+struct StateBase;
+using BasePointerType = std::unique_ptr<StateBase>;
+
+// SECC-side ISO 15118-2 context, the mirror of d20::Context. It holds the SECC session configuration,
+// the module-facing feedback (reused d20 callbacks), the reused d20 control event / timeouts, and the
+// runtime session state (assigned session id, present V/I, advertised SAScheduleList, ...).
+class Context {
+public:
+    Context(session::feedback::Callbacks, session::SessionLogger&, d2::SessionConfig, std::optional<PauseContext>&,
+            const std::optional<d20::ControlEvent>&, MessageExchange&, d20::Timeouts&);
+
+    template <typename StateType, typename... Args> BasePointerType create_state(Args&&... args) {
+        return std::make_unique<StateType>(*this, std::forward<Args>(args)...);
+    }
+
+    std::unique_ptr<message_2::Variant> pull_request();
+    message_2::Type peek_request_type() const;
+    bool has_request() const {
+        return message_exchange.has_request();
+    }
+
+    template <typename MessageType> void respond(const MessageType& msg) {
+        message_exchange.set_response(msg);
+    }
+
+    template <typename Msg> std::optional<Msg> get_response() {
+        return message_exchange.get_response<Msg>();
+    }
+
+    template <typename T> T const* get_control_event() {
+        if (not current_control_event.has_value()) {
+            return nullptr;
+        }
+        if (not std::holds_alternative<T>(*current_control_event)) {
+            return nullptr;
+        }
+        return &std::get<T>(*current_control_event);
+    }
+
+    // Fills the response header with the assigned session id.
+    void setup_header(message_2::Header& header) const;
+
+    void set_session_id(const dt::SessionId& id) {
+        session_id = id;
+    }
+    const dt::SessionId& get_session_id() const {
+        return session_id;
+    }
+
+    void start_timeout(d20::TimeoutType type, uint32_t time_ms) {
+        timeouts.start_timeout(type, time_ms);
+    }
+    void stop_timeout(d20::TimeoutType type) {
+        timeouts.stop_timeout(type);
+    }
+    d20::TimeoutType const* get_active_timeout() {
+        if (not current_timeout.has_value()) {
+            return nullptr;
+        }
+        return &current_timeout.value();
+    }
+    void set_active_timeout(d20::TimeoutType timeout) {
+        current_timeout = timeout;
+    }
+
+    void request_shutdown() {
+        requested_shutdown = true;
+    }
+    [[nodiscard]] bool shutdown_requested() const {
+        return requested_shutdown;
+    }
+
+    const session::Feedback feedback;
+    session::SessionLogger& log;
+    d2::SessionConfig session_config;
+    std::optional<PauseContext>& pause_ctx;
+
+    // Runtime session state (SECC).
+    dt::SessionId session_id{};
+    float present_voltage{0.0f};
+    float present_current{0.0f};
+    bool authorized{false};
+    bool cable_check_done{false};
+    bool dc_charging{true};
+    bool charger_stop_requested{false};
+    uint8_t sa_schedule_tuple_id{1};
+    dt::SAScheduleList sa_schedule_list{};
+
+    bool session_stopped{false};
+    bool session_paused{false};
+
+private:
+    const std::optional<d20::ControlEvent>& current_control_event;
+    MessageExchange& message_exchange;
+    d20::Timeouts& timeouts;
+    std::optional<d20::TimeoutType> current_timeout{std::nullopt};
+    bool requested_shutdown{false};
 };
 
 } // namespace iso15118::d2

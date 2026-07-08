@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2025 Pionix GmbH and Contributors to EVerest
+#include <iso15118/d2/state/current_demand.hpp>
+
+#include <iso15118/d2/state/power_delivery.hpp>
+
+#include <iso15118/detail/d2/state/current_demand.hpp>
+#include <iso15118/detail/helper.hpp>
+
+namespace iso15118::d2::state {
+
+using dt::from_physical_value;
+using dt::to_physical_value;
+using dt::Unit;
+
+message_2::CurrentDemandResponse handle_request(const message_2::CurrentDemandRequest& req,
+                                                const dt::SessionId& session_id, const d2::SessionConfig& config,
+                                                float present_voltage, float present_current,
+                                                uint8_t sa_schedule_tuple_id, bool charger_stop) {
+    message_2::CurrentDemandResponse res;
+    res.header.session_id = session_id;
+    res.response_code = dt::ResponseCode::OK;
+
+    res.dc_evse_status.notification = charger_stop ? dt::EVSENotification::StopCharging : dt::EVSENotification::None;
+    res.dc_evse_status.notification_max_delay = 0;
+    res.dc_evse_status.isolation_status = dt::IsolationLevel::Valid;
+    res.dc_evse_status.status_code =
+        charger_stop ? dt::DC_EVSEStatusCode::EVSE_Shutdown : dt::DC_EVSEStatusCode::EVSE_Ready;
+
+    res.evse_present_voltage = to_physical_value(present_voltage, Unit::V);
+    res.evse_present_current = to_physical_value(present_current, Unit::A);
+
+    res.evse_maximum_voltage_limit = to_physical_value(config.dc_max_voltage, Unit::V);
+    res.evse_maximum_current_limit = to_physical_value(config.dc_max_current, Unit::A);
+    res.evse_maximum_power_limit = to_physical_value(config.dc_max_power, Unit::W);
+
+    const auto target_current = from_physical_value(req.ev_target_current);
+    const auto target_voltage = from_physical_value(req.ev_target_voltage);
+    res.evse_current_limit_achieved = target_current >= config.dc_max_current;
+    res.evse_voltage_limit_achieved = target_voltage >= config.dc_max_voltage;
+    res.evse_power_limit_achieved = (target_current * target_voltage) >= config.dc_max_power;
+
+    res.evse_id = config.evse_id;
+    res.sa_schedule_tuple_id = sa_schedule_tuple_id;
+    res.receipt_required = std::nullopt; // EIM: no metering receipt
+
+    return res;
+}
+
+void CurrentDemand::enter() {
+    m_ctx.log.enter_state("CurrentDemand");
+}
+
+Result CurrentDemand::feed(Event ev) {
+    if (ev == Event::CONTROL_MESSAGE) {
+        if (const auto* control = m_ctx.get_control_event<d20::PresentVoltageCurrent>()) {
+            m_ctx.present_voltage = control->voltage;
+            m_ctx.present_current = control->current;
+        } else if (const auto* stop = m_ctx.get_control_event<d20::StopCharging>(); stop and static_cast<bool>(*stop)) {
+            m_ctx.charger_stop_requested = true;
+        }
+        return {};
+    }
+
+    if (ev != Event::V2GTP_MESSAGE) {
+        return {};
+    }
+
+    // The charge loop ends when the EV sends PowerDeliveryReq(Stop); hand it to PowerDelivery.
+    if (m_ctx.peek_request_type() != message_2::Type::CurrentDemandReq) {
+        return m_ctx.create_state<PowerDelivery>();
+    }
+
+    const auto variant = m_ctx.pull_request();
+    const auto req = variant->get<message_2::CurrentDemandRequest>();
+
+    if (first_response) {
+        m_ctx.feedback.signal(session::feedback::Signal::CHARGE_LOOP_STARTED);
+        first_response = false;
+    }
+
+    const auto res = handle_request(req, m_ctx.get_session_id(), m_ctx.session_config, m_ctx.present_voltage,
+                                    m_ctx.present_current, m_ctx.sa_schedule_tuple_id, m_ctx.charger_stop_requested);
+    m_ctx.respond(res);
+
+    return {};
+}
+
+} // namespace iso15118::d2::state

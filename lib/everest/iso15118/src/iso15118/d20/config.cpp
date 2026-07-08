@@ -198,7 +198,8 @@ SessionConfig::SessionConfig(EvseSetupConfig config) :
     powersupply_limits(std::move(config.powersupply_limits)),
     supported_control_mobility_modes(std::move(config.control_mobility_modes)),
     custom_protocol(std::move(config.custom_protocol)),
-    selecting_sap_based_on_energy_service(config.selecting_sap_based_on_energy_service) {
+    selecting_sap_based_on_energy_service(config.selecting_sap_based_on_energy_service),
+    supported_protocols(std::move(config.supported_protocols)) {
 
     // TODO(SL): How to handle this probaly
     const auto is_dc_bpt_service = [](dt::ServiceCategory service) {
