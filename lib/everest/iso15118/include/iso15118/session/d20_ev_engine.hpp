@@ -7,7 +7,7 @@
 #include <everest/util/fsm/fsm.hpp>
 
 #include <iso15118/d20/context.hpp>
-#include <iso15118/d20/ev/config.hpp>
+#include <iso15118/session/config.hpp>
 #include <iso15118/d20/ev/context.hpp>
 #include <iso15118/d20/ev/control_event.hpp>
 #include <iso15118/d20/ev/states.hpp>
@@ -22,7 +22,7 @@ namespace iso15118 {
 // ISO 15118-20 engine: wraps the d20 EV state machine starting at SessionSetup.
 class D20EvEngine : public EvEngine {
 public:
-    D20EvEngine(io::StreamOutputView output_view, d20::ev::EvSessionConfig config,
+    D20EvEngine(io::StreamOutputView output_view, session::EvSessionConfig config,
                 session::ev::feedback::Callbacks callbacks, session::SessionLogger& log, d20::Timeouts& timeouts);
 
     void kick_first_request() override;

@@ -105,7 +105,7 @@ size_t setup_request_header(uint8_t* buffer, io::v2gtp::PayloadType payload_type
 
 } // namespace
 
-EvSession::EvSession(std::unique_ptr<io::IConnection> connection_, d20::ev::EvSessionConfig session_config,
+EvSession::EvSession(std::unique_ptr<io::IConnection> connection_, session::EvSessionConfig session_config,
                      const session::ev::feedback::Callbacks& callbacks_) :
     connection(std::move(connection_)),
     log(this),
@@ -340,8 +340,9 @@ std::unique_ptr<EvEngine> EvSession::create_engine(ProtocolId protocol_id) {
         if (config.evcc_mac != std::array<uint8_t, 6>{}) {
             din_config.evcc_mac = config.evcc_mac;
         }
-        din_config.requested_energy_transfer_type =
-            static_cast<message_din::datatypes::EnergyTransferMode>(config.iso2_energy_transfer_mode);
+        // message_2 and message_din share one EnergyTransferMode type (iso15118::datatypes), so this
+        // is a plain assignment rather than a cross-enum cast.
+        din_config.requested_energy_transfer_type = config.iso2_energy_transfer_mode;
         if (config.resumed_session_id.has_value()) {
             din_config.resumed_session_id = config.resumed_session_id.value();
         }

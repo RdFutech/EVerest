@@ -2,7 +2,7 @@
 // Copyright 2024 Pionix GmbH and Contributors to EVerest
 #include <iso15118/message_din/current_demand.hpp>
 
-#include <iso15118/detail/variant_access_din.hpp>
+#include <iso15118/detail/message_din/variant_access.hpp>
 
 #include <cbv2g/din/din_msgDefDatatypes.h>
 #include <cbv2g/din/din_msgDefEncoder.h>

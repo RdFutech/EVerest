@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <vector>
 
+#include <iso15118/detail/d20/ev/state/state_helper.hpp>
 #include <iso15118/detail/d20/ev/state/supported_app_protocol.hpp>
 
 namespace iso15118 {
@@ -30,33 +31,7 @@ using ResponseCode = message_20::SupportedAppProtocolResponse::ResponseCode;
 
 namespace supported_app_protocol {
 
-namespace {
-
-bool is_dc_service(dt::ServiceCategory service) {
-    switch (service) {
-    case dt::ServiceCategory::DC:
-    case dt::ServiceCategory::DC_BPT:
-    case dt::ServiceCategory::MCS:
-    case dt::ServiceCategory::MCS_BPT:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool is_ac_service(dt::ServiceCategory service) {
-    switch (service) {
-    case dt::ServiceCategory::AC:
-    case dt::ServiceCategory::AC_BPT:
-    case dt::ServiceCategory::AC_DER_IEC:
-    case dt::ServiceCategory::AC_DER_SAE:
-        return true;
-    default:
-        return false;
-    }
-}
-
-} // namespace
+// is_dc_service / is_ac_service are reused from detail/d20/ev/state/state_helper.hpp.
 
 message_20::SupportedAppProtocolRequest create_request(const std::vector<ProtocolId>& supported_protocols,
                                                        const std::vector<dt::ServiceCategory>& supported_energy_services,
@@ -86,10 +61,10 @@ message_20::SupportedAppProtocolRequest create_request(const std::vector<Protoco
             // Derive the -20 namespace(s) from the requested energy services (version encoded in the
             // namespace itself, VersionNumberMajor 1).
             if (any_dc) {
-                add_namespace(ISO20_DC_NAMESPACE, 1, 0);
+                add_namespace(ISO20_DC_PROTOCOL_NAMESPACE, 1, 0);
             }
             if (any_ac) {
-                add_namespace(ISO20_AC_NAMESPACE, 1, 0);
+                add_namespace(ISO20_AC_PROTOCOL_NAMESPACE, 1, 0);
             }
             break;
         case ProtocolId::ISO15118_2:

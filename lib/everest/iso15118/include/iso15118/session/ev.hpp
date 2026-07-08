@@ -10,7 +10,7 @@
 #include <vector>
 
 #include <iso15118/d2/ev/config.hpp>
-#include <iso15118/d20/ev/config.hpp>
+#include <iso15118/session/config.hpp>
 #include <iso15118/din/ev/config.hpp>
 #include <iso15118/d20/ev/control_event.hpp>
 #include <iso15118/d20/timeout.hpp>
@@ -34,7 +34,7 @@ class EvEngine;
 // to a swappable EvEngine.
 class EvSession {
 public:
-    EvSession(std::unique_ptr<io::IConnection>, d20::ev::EvSessionConfig, const session::ev::feedback::Callbacks&);
+    EvSession(std::unique_ptr<io::IConnection>, session::EvSessionConfig, const session::ev::feedback::Callbacks&);
     ~EvSession();
 
     TimePoint const& poll();
@@ -74,7 +74,7 @@ private:
     std::unique_ptr<io::IConnection> connection;
     session::SessionLogger log;
 
-    d20::ev::EvSessionConfig config;
+    session::EvSessionConfig config;
     session::ev::feedback::Callbacks callbacks;
     session::ev::Feedback feedback;
 

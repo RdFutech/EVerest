@@ -10,14 +10,17 @@
 #include <iso15118/d20/state/session_setup.hpp>
 
 #include <iso15118/message/supported_app_protocol.hpp>
+#include <iso15118/session/protocol.hpp>
 
 #include <iso15118/detail/d20/context_helper.hpp>
 #include <iso15118/detail/helper.hpp>
 
 namespace iso15118::d20::state {
 
-constexpr auto ISO20_DC_NAMESPACE = "urn:iso:std:iso:15118:-20:DC";
-constexpr auto ISO20_AC_NAMESPACE = "urn:iso:std:iso:15118:-20:AC";
+// The DC/AC -20 namespace literals have their single source in session/protocol.hpp; the DER variants
+// are specific to this SECC handler.
+constexpr auto ISO20_DC_NAMESPACE = ISO20_DC_PROTOCOL_NAMESPACE;
+constexpr auto ISO20_AC_NAMESPACE = ISO20_AC_PROTOCOL_NAMESPACE;
 constexpr auto ISO20_DER_IEC_NAMESPACE = "urn:iso:std:iso:15118:-20:AC-DER-IEC";
 constexpr auto ISO20_DER_SAE_NAMESPACE = "urn:iso:std:iso:15118:-20:AC-DER-SAE";
 

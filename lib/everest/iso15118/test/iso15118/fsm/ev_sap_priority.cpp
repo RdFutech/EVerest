@@ -66,7 +66,7 @@ SCENARIO("EVCC SupportedAppProtocol multi-protocol offer builder") {
         THEN("All three are offered in priority order with the -20 DC namespace first") {
             REQUIRE(req.app_protocol.size() == 3);
 
-            REQUIRE(req.app_protocol[0].protocol_namespace == d20::ev::state::ISO20_DC_NAMESPACE);
+            REQUIRE(req.app_protocol[0].protocol_namespace == ISO20_DC_PROTOCOL_NAMESPACE);
             REQUIRE(req.app_protocol[0].version_number_major == 1);
             REQUIRE(req.app_protocol[0].priority == 1);
 

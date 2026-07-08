@@ -30,4 +30,12 @@ SCENARIO("EVCC ISO-2 SessionStop request/response handling") {
             REQUIRE(d2::ev::state::session_stop::handle_response(res).valid);
         }
     }
+
+    GIVEN("A failed response") {
+        message_2::SessionStopResponse res;
+        res.response_code = dt::ResponseCode::FAILED;
+        THEN("It is invalid") {
+            REQUIRE(not d2::ev::state::session_stop::handle_response(res).valid);
+        }
+    }
 }

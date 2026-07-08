@@ -17,6 +17,7 @@
 #include <iso15118/message/service_discovery.hpp>
 #include <iso15118/message/type.hpp>
 #include <iso15118/message/variant.hpp>
+#include <iso15118/session/config.hpp>
 #include <iso15118/session/ev_feedback.hpp>
 #include <iso15118/session/logger.hpp>
 
@@ -53,7 +54,7 @@ struct EvseInfo {
 
 class Context {
 public:
-    Context(session::ev::feedback::Callbacks, session::SessionLogger&, EvSessionConfig,
+    Context(session::ev::feedback::Callbacks, session::SessionLogger&, session::EvSessionConfig,
             const std::optional<ControlEvent>&, d20::MessageExchange&, Timeouts&);
 
     template <typename StateType, typename... Args> BasePointerType create_state(Args&&... args) {
@@ -117,7 +118,7 @@ public:
 
     session::SessionLogger& log;
 
-    EvSessionConfig session_config;
+    session::EvSessionConfig session_config;
 
     // Re-used for SelectedServiceParameters storage (the session id is tracked separately, see session_id).
     d20::Session session;

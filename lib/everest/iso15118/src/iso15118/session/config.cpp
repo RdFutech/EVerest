@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
-#include <iso15118/d20/ev/config.hpp>
+#include <iso15118/session/config.hpp>
 
 #include <utility>
 
-namespace iso15118::d20::ev {
+namespace iso15118::session {
 
 EvSessionConfig::EvSessionConfig(EvSetupConfig config) :
     evcc_id(std::move(config.evcc_id)),
@@ -29,4 +29,4 @@ EvSessionConfig::EvSessionConfig(EvSetupConfig config) :
     }
 }
 
-} // namespace iso15118::d20::ev
+} // namespace iso15118::session

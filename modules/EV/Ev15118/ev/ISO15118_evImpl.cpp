@@ -426,7 +426,7 @@ void ISO15118_evImpl::ready() {
     const auto session_logger = std::make_unique<SessionLogger>(mod->config.logging_path);
 
     iso15118::EvConfig ev_config;
-    iso15118::d20::ev::EvSetupConfig setup_config;
+    iso15118::session::EvSetupConfig setup_config;
     {
         std::scoped_lock lock(config_mutex);
 

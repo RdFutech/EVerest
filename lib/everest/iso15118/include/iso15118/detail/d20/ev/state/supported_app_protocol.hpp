@@ -14,8 +14,8 @@ namespace iso15118::d20::ev::state {
 
 namespace dt = message_20::datatypes;
 
-constexpr auto ISO20_DC_NAMESPACE = "urn:iso:std:iso:15118:-20:DC";
-constexpr auto ISO20_AC_NAMESPACE = "urn:iso:std:iso:15118:-20:AC";
+// The ISO 15118-20 namespace string literals live in session/protocol.hpp
+// (ISO20_DC_PROTOCOL_NAMESPACE / ISO20_AC_PROTOCOL_NAMESPACE), which is included above.
 
 // Per-state nested namespace to avoid ambiguity of the (identically named) create_request overloads.
 namespace supported_app_protocol {

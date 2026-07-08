@@ -4,9 +4,8 @@
 
 #include <cassert>
 
+#include <iso15118/detail/cb_exi.hpp>
 #include <iso15118/message_din/variant.hpp>
-
-#include "cb_exi.hpp"
 
 struct din_MessageHeaderType;
 
@@ -41,18 +40,5 @@ struct VariantAccess {
 template <typename CbExiMessageType> void insert_type(VariantAccess& va, const CbExiMessageType&);
 
 template <typename MessageType> int serialize_to_exi(const MessageType& in, exi_bitstream_t& out);
-
-template <typename MessageType>
-size_t serialize_helper(const MessageType& in, const io::StreamOutputView& stream_view) {
-    auto out = get_exi_output_stream(stream_view);
-
-    const auto error = serialize_to_exi(in, out);
-
-    if (error != 0) {
-        throw std::runtime_error("Could not encode exi: " + std::to_string(error));
-    }
-
-    return exi_bitstream_get_length(&out);
-}
 
 } // namespace iso15118::message_din

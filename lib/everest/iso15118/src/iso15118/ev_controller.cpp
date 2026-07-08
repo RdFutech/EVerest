@@ -19,7 +19,7 @@ using Signal = session::ev::feedback::Signal;
 }
 
 EvController::EvController(EvConfig config_, session::ev::feedback::Callbacks callbacks_,
-                          d20::ev::EvSetupConfig setup_config_) :
+                          session::EvSetupConfig setup_config_) :
     config(std::move(config_)), callbacks(std::move(callbacks_)), setup_config(std::move(setup_config_)) {
 
     const auto result_interface_check = io::check_and_update_interface(config.interface_name);
@@ -233,7 +233,7 @@ void EvController::arm_session(const PendingStart& start) {
 
         offers_din = std::find(session_setup.supported_protocols.begin(), session_setup.supported_protocols.end(),
                                ProtocolId::DIN70121) != session_setup.supported_protocols.end();
-        armed_session_config = d20::ev::EvSessionConfig(std::move(session_setup));
+        armed_session_config = session::EvSessionConfig(std::move(session_setup));
     }
 
     // Security byte for this attempt: honor a resumed session's negotiated security, otherwise use the

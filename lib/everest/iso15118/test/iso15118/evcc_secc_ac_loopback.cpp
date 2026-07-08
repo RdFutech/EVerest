@@ -66,8 +66,8 @@ d20::EvseSetupConfig make_secc_setup() {
     return setup;
 }
 
-d20::ev::EvSetupConfig make_ev_setup() {
-    d20::ev::EvSetupConfig setup;
+session::EvSetupConfig make_ev_setup() {
+    session::EvSetupConfig setup;
     setup.evcc_id = "WMIV1234567890ABCDEX";
     // Prioritized: AC_BPT first, then AC.
     setup.supported_energy_services = {dt::ServiceCategory::AC_BPT, dt::ServiceCategory::AC};

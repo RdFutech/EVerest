@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include <iso15118/message/shared_datatypes.hpp>
+
 struct din_PhysicalValueType;
 
 namespace iso15118::message_din {
@@ -20,8 +22,9 @@ template <typename T> constexpr auto to_underlying_value(T t) {
 
 namespace datatypes {
 
-static constexpr auto SESSION_ID_LENGTH = 8;
-using SessionId = std::array<uint8_t, SESSION_ID_LENGTH>;
+// Datatypes shared verbatim with ISO 15118-2 (see iso15118::shared_datatypes).
+using ::iso15118::shared_datatypes::SESSION_ID_LENGTH;
+using ::iso15118::shared_datatypes::SessionId;
 
 using EvccId = std::vector<uint8_t>; // hexBinary, MaxLength: 8 (MAC)
 using EvseId = std::vector<uint8_t>; // hexBinary, MaxLength: 32
@@ -57,26 +60,11 @@ enum class EvseProcessing {
     Ongoing = 1,
 };
 
-enum class PaymentOption {
-    Contract = 0,
-    ExternalPayment = 1,
-};
+using ::iso15118::shared_datatypes::PaymentOption;
 
-enum class ServiceCategory {
-    EVCharging = 0,
-    Internet = 1,
-    ContractCertificate = 2,
-    OtherCustom = 3,
-};
+using ::iso15118::shared_datatypes::ServiceCategory;
 
-enum class EnergyTransferMode {
-    AC_single_phase_core = 0,
-    AC_three_phase_core = 1,
-    DC_core = 2,
-    DC_extended = 3,
-    DC_combo_core = 4,
-    DC_unique = 5,
-};
+using ::iso15118::shared_datatypes::EnergyTransferMode;
 
 enum class SupportedEnergyTransferMode {
     AC_single_phase_core = 0,
@@ -113,26 +101,9 @@ enum class DcEvseStatusCode {
     Reserved_C = 11,
 };
 
-enum class DcEvErrorCode {
-    NO_ERROR = 0,
-    FAILED_RESSTemperatureInhibit = 1,
-    FAILED_EVShiftPosition = 2,
-    FAILED_ChargerConnectorLockFault = 3,
-    FAILED_EVRESSMalfunction = 4,
-    FAILED_ChargingCurrentdifferential = 5,
-    FAILED_ChargingVoltageOutOfRange = 6,
-    Reserved_A = 7,
-    Reserved_B = 8,
-    Reserved_C = 9,
-    FAILED_ChargingSystemIncompatibility = 10,
-    NoData = 11,
-};
+using ::iso15118::shared_datatypes::DcEvErrorCode;
 
-enum class EvseNotification {
-    None = 0,
-    StopCharging = 1,
-    ReNegotiation = 2,
-};
+using ::iso15118::shared_datatypes::EvseNotification;
 
 enum class Unit {
     h = 0,

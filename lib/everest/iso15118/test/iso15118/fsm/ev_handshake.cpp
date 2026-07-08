@@ -46,7 +46,7 @@ const auto ASSIGNED_SESSION_ID = dt::SessionId{0x10, 0x34, 0xAB, 0x7A, 0x01, 0xF
 
 class EvFsmHelper {
 public:
-    EvFsmHelper(d20::ev::EvSessionConfig config, const session::ev::feedback::Callbacks& callbacks) :
+    EvFsmHelper(session::EvSessionConfig config, const session::ev::feedback::Callbacks& callbacks) :
         log(this), ctx(callbacks, log, std::move(config), active_control_event, msg_exch, timeouts) {
         session::logging::set_session_log_callback([](std::size_t, const session::logging::Event&) {});
         io::set_logging_callback([](LogLevel, std::string) {});
@@ -86,13 +86,13 @@ private:
     d20::ev::Context ctx;
 };
 
-d20::ev::EvSessionConfig make_dc_config() {
-    d20::ev::EvSetupConfig setup;
+session::EvSessionConfig make_dc_config() {
+    session::EvSetupConfig setup;
     setup.evcc_id = "WMIV1234567890ABCDEX";
     setup.supported_energy_services = {dt::ServiceCategory::DC};
     setup.preferred_control_mode = dt::ControlMode::Dynamic;
     setup.supported_auth_options = {dt::Authorization::EIM};
-    return d20::ev::EvSessionConfig(setup);
+    return session::EvSessionConfig(setup);
 }
 
 message_20::Header make_header() {

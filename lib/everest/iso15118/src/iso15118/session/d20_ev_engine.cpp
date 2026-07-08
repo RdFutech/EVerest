@@ -11,7 +11,7 @@
 
 namespace iso15118 {
 
-D20EvEngine::D20EvEngine(io::StreamOutputView output_view, d20::ev::EvSessionConfig config,
+D20EvEngine::D20EvEngine(io::StreamOutputView output_view, session::EvSessionConfig config,
                          session::ev::feedback::Callbacks callbacks, session::SessionLogger& log,
                          d20::Timeouts& timeouts) :
     message_exchange(output_view),

@@ -11,7 +11,7 @@
 #include <vector>
 
 #include <iso15118/config.hpp>
-#include <iso15118/d20/ev/config.hpp>
+#include <iso15118/session/config.hpp>
 #include <iso15118/d20/ev/control_event.hpp>
 #include <iso15118/io/ipv6_endpoint.hpp>
 #include <iso15118/io/poll_manager.hpp>
@@ -44,7 +44,7 @@ struct EvConfig {
 // destroyed once finished, and a later start_charging starts a fresh one.
 class EvController {
 public:
-    EvController(EvConfig, session::ev::feedback::Callbacks, d20::ev::EvSetupConfig);
+    EvController(EvConfig, session::ev::feedback::Callbacks, session::EvSetupConfig);
     ~EvController();
 
     // Blocking; runs until shutdown().
@@ -101,7 +101,7 @@ private:
 
     std::mutex mutex;
     // Guarded by mutex:
-    d20::ev::EvSetupConfig setup_config;
+    session::EvSetupConfig setup_config;
     std::optional<PendingStart> pending_start{std::nullopt};
     std::vector<d20::ev::ControlEvent> pending_events;
 
@@ -116,7 +116,7 @@ private:
     io::v2gtp::Security sdp_security{io::v2gtp::Security::NO_TRANSPORT_SECURITY};
 
     // Session configuration snapshot built at arm time (used when the SDP response arrives later).
-    d20::ev::EvSessionConfig armed_session_config;
+    session::EvSessionConfig armed_session_config;
 };
 
 } // namespace iso15118

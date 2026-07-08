@@ -26,6 +26,7 @@ target_sources(iso15118
         session/iso.cpp
         session/ev.cpp
         session/ev_sap.cpp
+        session/config.cpp
         session/d20_ev_engine.cpp
         session/d2_ev_engine.cpp
         session/din_ev_engine.cpp
@@ -52,7 +53,6 @@ target_sources(iso15118
         d20/timeout.cpp
         d20/config.cpp
 
-        d20/ev/config.cpp
         d20/ev/context.cpp
         d20/ev/control_event_queue.cpp
 

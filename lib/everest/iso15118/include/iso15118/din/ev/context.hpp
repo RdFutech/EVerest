@@ -8,7 +8,7 @@
 #include <string>
 
 #include <iso15118/din/context.hpp> // for din::MessageExchange
-#include <iso15118/d20/ev/control_event.hpp>
+#include <iso15118/din/ev/control_event.hpp>
 #include <iso15118/d20/timeout.hpp>
 #include <iso15118/message_din/charge_parameter_discovery.hpp>
 #include <iso15118/message_din/common_types.hpp>
@@ -22,14 +22,8 @@ namespace iso15118::din::ev {
 struct StateBase;
 using BasePointerType = std::unique_ptr<StateBase>;
 
-// The control events are protocol-agnostic and reused from the d20 EV side.
-using d20::ev::ControlEvent;
-using d20::ev::PauseCharging;
-using d20::ev::PresentVoltageCurrent;
-using d20::ev::StopCharging;
-using d20::ev::UpdateDcParameters;
-using d20::ev::UpdateDcTargets;
-using d20::ev::UpdateSoc;
+// The control-event using-aliases live in din/ev/control_event.hpp (included above), mirroring the
+// d2/ev and d20/ev layout.
 
 // Aggregates the information the EV received from the SECC during the handshake.
 struct EvseInfo {

@@ -15,7 +15,7 @@ SCENARIO("EVCC SupportedAppProtocol request/response handling") {
 
         THEN("A single DC app protocol is offered with schema id and priority 1") {
             REQUIRE(req.app_protocol.size() == 1);
-            REQUIRE(req.app_protocol[0].protocol_namespace == d20::ev::state::ISO20_DC_NAMESPACE);
+            REQUIRE(req.app_protocol[0].protocol_namespace == ISO20_DC_PROTOCOL_NAMESPACE);
             REQUIRE(req.app_protocol[0].version_number_major == 1);
             REQUIRE(req.app_protocol[0].version_number_minor == 0);
             REQUIRE(req.app_protocol[0].schema_id == 1);
@@ -28,7 +28,7 @@ SCENARIO("EVCC SupportedAppProtocol request/response handling") {
             {ProtocolId::ISO15118_20}, {dt::ServiceCategory::AC_BPT}, std::nullopt);
         THEN("The AC namespace is offered") {
             REQUIRE(req.app_protocol.size() == 1);
-            REQUIRE(req.app_protocol[0].protocol_namespace == d20::ev::state::ISO20_AC_NAMESPACE);
+            REQUIRE(req.app_protocol[0].protocol_namespace == ISO20_AC_PROTOCOL_NAMESPACE);
         }
     }
 
@@ -37,9 +37,9 @@ SCENARIO("EVCC SupportedAppProtocol request/response handling") {
             {ProtocolId::ISO15118_20}, {dt::ServiceCategory::DC, dt::ServiceCategory::AC}, std::nullopt);
         THEN("Both namespaces are offered in priority order with increasing counters") {
             REQUIRE(req.app_protocol.size() == 2);
-            REQUIRE(req.app_protocol[0].protocol_namespace == d20::ev::state::ISO20_DC_NAMESPACE);
+            REQUIRE(req.app_protocol[0].protocol_namespace == ISO20_DC_PROTOCOL_NAMESPACE);
             REQUIRE(req.app_protocol[0].priority == 1);
-            REQUIRE(req.app_protocol[1].protocol_namespace == d20::ev::state::ISO20_AC_NAMESPACE);
+            REQUIRE(req.app_protocol[1].protocol_namespace == ISO20_AC_PROTOCOL_NAMESPACE);
             REQUIRE(req.app_protocol[1].priority == 2);
             REQUIRE(req.app_protocol[1].schema_id == 2);
         }

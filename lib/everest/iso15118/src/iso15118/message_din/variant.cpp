@@ -6,7 +6,7 @@
 #include <string>
 
 #include <iso15118/detail/helper.hpp>
-#include <iso15118/detail/variant_access_din.hpp>
+#include <iso15118/detail/message_din/variant_access.hpp>
 
 #include <cbv2g/din/din_msgDefDecoder.h>
 

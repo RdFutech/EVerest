@@ -8,7 +8,7 @@
 namespace iso15118::d20::ev {
 
 Context::Context(session::ev::feedback::Callbacks feedback_callbacks, session::SessionLogger& logger,
-                 EvSessionConfig session_config_, const std::optional<ControlEvent>& current_control_event_,
+                 session::EvSessionConfig session_config_, const std::optional<ControlEvent>& current_control_event_,
                  d20::MessageExchange& message_exchange_, Timeouts& timeouts_) :
     feedback(std::move(feedback_callbacks)),
     log(logger),

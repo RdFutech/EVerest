@@ -67,8 +67,8 @@ d20::EvseSetupConfig make_secc_setup() {
     return setup;
 }
 
-d20::ev::EvSetupConfig make_ev_setup() {
-    d20::ev::EvSetupConfig setup;
+session::EvSetupConfig make_ev_setup() {
+    session::EvSetupConfig setup;
     setup.evcc_id = "WMIV1234567890ABCDEX";
     setup.supported_energy_services = {dt::ServiceCategory::DC};
     setup.preferred_control_mode = dt::ControlMode::Dynamic;
@@ -110,6 +110,7 @@ struct Recorder {
     std::atomic<bool> ev_power_ready{false};
     std::atomic<bool> ev_dc_power_on{false};
     std::atomic<bool> ev_charge_loop_started{false};
+    std::atomic<bool> ev_selected_protocol_iso20_dc{false};
 
     void record_ev(const std::string& entry) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -228,6 +229,11 @@ SCENARIO("EVCC and SECC complete a full DC session over an in-process TCP loopba
             rec.ev_charge_loop_res_count++;
         }
     };
+    ev_callbacks.selected_protocol = [&](const std::string& protocol) {
+        if (protocol == "ISO15118-20:DC") {
+            rec.ev_selected_protocol_iso20_dc.store(true);
+        }
+    };
 
     EvConfig ev_config;
     ev_config.interface_name = "lo";
@@ -254,6 +260,9 @@ SCENARIO("EVCC and SECC complete a full DC session over an in-process TCP loopba
                   not rec.ev_dlink_error.load();
     }
     REQUIRE(started);
+
+    // The -20 DC handshake reports the selected protocol back to the driver (create_engine path).
+    REQUIRE(rec.ev_selected_protocol_iso20_dc.load());
 
     // Charge parameter discovery, cable check and pre-charge complete; the charge loop starts.
     REQUIRE(wait_for([&]() { return rec.ev_dc_power_on.load(); }, std::chrono::seconds(10)));
