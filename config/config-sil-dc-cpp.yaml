@@ -15,6 +15,7 @@ active_modules:
       device: auto
       supported_DIN70121: true
       supported_ISO15118_2: true
+      supported_d20_energy_services: ""
   evse_manager:
     module: EvseManager
     config_module:
