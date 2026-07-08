@@ -29,6 +29,8 @@ struct Conf {
     std::string logging_path;
     std::string tls_negotiation_strategy;
     bool enforce_tls_1_3;
+    bool supported_DIN70121;
+    bool supported_ISO15118_2;
     bool enable_ssl_logging;
     bool enable_tls_key_logging;
     std::string tls_key_logging_path;

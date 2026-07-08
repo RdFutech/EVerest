@@ -292,6 +292,10 @@ void Session::handle_supported_app_protocol_request(io::v2gtp::PayloadType paylo
         feedback.selected_protocol("ISO15118-20:DC");
     } else if (selected_namespace == DIN70121_NAMESPACE) {
         feedback.selected_protocol("DIN70121");
+    } else if (selected_namespace == ISO2_NAMESPACE) {
+        // EvseV2G-compatible string so downstream consumers (EvseManager / RpcApi) classify this as
+        // ISO 15118-2 exactly as the legacy stack does.
+        feedback.selected_protocol("ISO15118-2-2013");
     } else if (config.custom_protocol.has_value() and config.custom_protocol.value() == selected_namespace) {
         feedback.selected_protocol(config.custom_protocol.value());
         logf_warning("EV and EVSE have agreed on a custom protocol namespace. Problems or aborts can occur in the "

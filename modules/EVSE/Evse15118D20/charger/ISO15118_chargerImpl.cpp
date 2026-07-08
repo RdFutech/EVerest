@@ -169,8 +169,25 @@ void ISO15118_chargerImpl::init() {
 }
 
 void ISO15118_chargerImpl::ready() {
-    publish_supported_app_protocols_secc(
-        types::iso15118::SupportedAppProtocols{{types::iso15118::SupportedAppProtocol::ISO15118D20}});
+    // Priority-ordered list of protocol generations the SECC offers in the SupportedAppProtocol handshake.
+    // ISO 15118-20 is always highest priority (preserving the historic default behaviour), followed by
+    // ISO 15118-2 and then DIN SPEC 70121 when enabled via config.
+    std::vector<iso15118::ProtocolId> supported_protocols{iso15118::ProtocolId::ISO15118_20};
+    types::iso15118::SupportedAppProtocols secc_app_protocols{
+        {types::iso15118::SupportedAppProtocol::ISO15118D20}};
+
+    if (mod->config.supported_ISO15118_2) {
+        supported_protocols.push_back(iso15118::ProtocolId::ISO15118_2);
+        secc_app_protocols.app_protocols.push_back(types::iso15118::SupportedAppProtocol::ISO15118D2);
+    }
+    if (mod->config.supported_DIN70121) {
+        supported_protocols.push_back(iso15118::ProtocolId::DIN70121);
+        secc_app_protocols.app_protocols.push_back(types::iso15118::SupportedAppProtocol::DIN70121);
+    }
+
+    setup_config.supported_protocols = supported_protocols;
+
+    publish_supported_app_protocols_secc(secc_app_protocols);
 
     while (true) {
         if (setup_steps_done.all()) {
@@ -923,12 +940,16 @@ bool ISO15118_chargerImpl::handle_update_supported_app_protocols(
 
     EVLOG_info << "Configured charging protocols: [" << configured_protocols << "]";
 
-    bool has_iso15118_d20{false};
     bool all_supported{true};
 
     for (const auto& protocol : supported_app_protocols.app_protocols) {
         if (protocol == types::iso15118::SupportedAppProtocol::ISO15118D20) {
-            has_iso15118_d20 = true;
+            continue;
+        } else if (protocol == types::iso15118::SupportedAppProtocol::ISO15118D2 &&
+                   mod->config.supported_ISO15118_2) {
+            continue;
+        } else if (protocol == types::iso15118::SupportedAppProtocol::DIN70121 &&
+                   mod->config.supported_DIN70121) {
             continue;
         } else {
             EVLOG_warning << fmt::format("Unsupported app protocol: {}",

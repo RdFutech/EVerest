@@ -231,6 +231,10 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config) {
         log_and_raise_openssl_error("Failed in SSL_CTX_new()");
     }
 
+    // ISO 15118-20 pins TLS 1.3 (min == TLS1_3); ISO 15118-2 / DIN SPEC 70121 use TLS 1.2, so cap both
+    // min and max at TLS 1.2 to avoid silently negotiating 1.3 despite the 1.3 ciphersuites configured
+    // below. The enforce_tls_1_3 == true path is kept bit-for-bit identical to the previous -20 behaviour
+    // (min TLS1_3, max left at the library default).
     const int result_set_min_proto_version = (ssl_config.enforce_tls_1_3)
                                                  ? SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION)
                                                  : SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
@@ -241,6 +245,10 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config) {
 
     if (result_set_min_proto_version == 0) {
         log_and_raise_openssl_error("Failed in SSL_CTX_set_min_proto_version()");
+    }
+
+    if (not ssl_config.enforce_tls_1_3 and SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION) == 0) {
+        log_and_raise_openssl_error("Failed in SSL_CTX_set_max_proto_version()");
     }
 
     if (not ssl_config.enforce_tls_1_3 and SSL_CTX_set_cipher_list(ctx, TLS1_2_CIPHERSUITES) == 0) {
@@ -278,7 +286,13 @@ SSL_CTX* init_ssl(const config::SSLConfig& ssl_config) {
 
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
 
-    SSL_CTX_set_client_hello_cb(ctx, &client_hello_cb, nullptr);
+    // The client_hello_cb detects a TLS 1.3 ClientHello and elevates the verify mode to request (and
+    // require) a client certificate (mTLS). This is the ISO 15118-20 path only. For ISO 15118-2 / DIN
+    // SPEC 70121 the server offers TLS 1.2, presents its V2G leaf and must NOT request a client
+    // certificate (matching EvseV2G), so the callback is only registered when enforcing TLS 1.3.
+    if (ssl_config.enforce_tls_1_3) {
+        SSL_CTX_set_client_hello_cb(ctx, &client_hello_cb, nullptr);
+    }
 
     // TODO(SL): Adding multi root support with certificate_authorities extension
     // SSL_CTX_set_cert_cb(ctx, &handle_certificate_cb, nullptr);
