@@ -14,7 +14,7 @@
 
 namespace iso15118 {
 
-TbdController::TbdController(TbdConfig config_, session::feedback::Callbacks callbacks_, d20::EvseSetupConfig setup_) :
+TbdController::TbdController(TbdConfig config_, session::feedback::Callbacks callbacks_, session::EvseSetupConfig setup_) :
     config(std::move(config_)),
     callbacks(std::move(callbacks_)),
     evse_setup(std::move(setup_)),
@@ -49,7 +49,7 @@ void TbdController::loop() {
     if (not config.enable_sdp_server) {
         auto connection = std::make_unique<io::ConnectionPlain>(poll_manager, interface_name);
         session =
-            std::make_unique<Session>(std::move(connection), d20::SessionConfig(evse_setup), callbacks, pause_ctx,
+            std::make_unique<Session>(std::move(connection), session::SessionConfig(evse_setup), callbacks, pause_ctx,
                                                         d2_pause_ctx);
     }
 
@@ -96,7 +96,7 @@ void TbdController::loop() {
 
                 if (not shutdown_active.load() and not config.enable_sdp_server) {
                     auto connection = std::make_unique<io::ConnectionPlain>(poll_manager, interface_name);
-                    session = std::make_unique<Session>(std::move(connection), d20::SessionConfig(evse_setup),
+                    session = std::make_unique<Session>(std::move(connection), session::SessionConfig(evse_setup),
                                                         callbacks, pause_ctx, d2_pause_ctx);
                 }
             }
@@ -251,7 +251,7 @@ void TbdController::handle_sdp_server_input() {
 
     const auto ipv6_endpoint = connection->get_public_endpoint();
 
-    session = std::make_unique<Session>(std::move(connection), d20::SessionConfig(evse_setup), callbacks, pause_ctx,
+    session = std::make_unique<Session>(std::move(connection), session::SessionConfig(evse_setup), callbacks, pause_ctx,
                                                         d2_pause_ctx);
     communication_setup_timeout.reset();
 

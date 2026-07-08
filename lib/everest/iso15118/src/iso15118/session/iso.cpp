@@ -112,7 +112,7 @@ static size_t setup_response_header(uint8_t* buffer, iso15118::io::v2gtp::Payloa
     return size + iso15118::io::SdpPacket::V2GTP_HEADER_SIZE;
 }
 
-Session::Session(std::unique_ptr<io::IConnection> connection_, d20::SessionConfig session_config,
+Session::Session(std::unique_ptr<io::IConnection> connection_, session::SessionConfig session_config,
                  const session::feedback::Callbacks& callbacks_, std::optional<d20::PauseContext>& pause_ctx_,
                  std::optional<d2::PauseContext>& d2_pause_ctx_) :
     connection(std::move(connection_)),

@@ -51,8 +51,8 @@ d20::AcTransferLimits make_secc_ac_limits() {
     return limits;
 }
 
-d20::EvseSetupConfig make_secc_setup() {
-    d20::EvseSetupConfig setup;
+session::EvseSetupConfig make_secc_setup() {
+    session::EvseSetupConfig setup;
     setup.evse_id = "DE*PNX*E12345*1";
     // Offer AC_BPT (and AC) so the EV's prioritized AC_BPT is selected [flow spec §0].
     setup.supported_energy_services = {dt::ServiceCategory::AC_BPT, dt::ServiceCategory::AC};

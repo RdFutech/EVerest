@@ -6,7 +6,6 @@
 
 #include <everest/util/fsm/fsm.hpp>
 
-#include <iso15118/d20/config.hpp>
 #include <iso15118/d20/context.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/ev_information.hpp>
@@ -16,6 +15,7 @@
 #include <iso15118/io/sha_hash.hpp>
 #include <iso15118/message/supported_app_protocol.hpp>
 
+#include <iso15118/session/config.hpp>
 #include <iso15118/session/feedback.hpp>
 #include <iso15118/session/logger.hpp>
 #include <iso15118/session/secc_engine.hpp>
@@ -25,7 +25,7 @@ namespace iso15118 {
 // ISO 15118-20 SECC engine: wraps the d20 server state machine starting at SessionSetup.
 class D20SeccEngine : public SeccEngine {
 public:
-    D20SeccEngine(io::StreamOutputView output_view, d20::SessionConfig config,
+    D20SeccEngine(io::StreamOutputView output_view, session::SessionConfig config,
                   std::optional<d20::PauseContext>& pause_ctx, session::feedback::Callbacks callbacks,
                   session::SessionLogger& log, d20::Timeouts& timeouts,
                   const d20::EVSupportedAppProtocols& offered_protocols,

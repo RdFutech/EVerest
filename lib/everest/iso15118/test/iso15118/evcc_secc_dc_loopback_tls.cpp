@@ -96,8 +96,8 @@ d20::DcTransferLimits make_secc_dc_limits() {
     return limits;
 }
 
-d20::EvseSetupConfig make_secc_setup() {
-    d20::EvseSetupConfig setup;
+session::EvseSetupConfig make_secc_setup() {
+    session::EvseSetupConfig setup;
     setup.evse_id = "DE*PNX*E12345*1";
     setup.supported_energy_services = {dt::ServiceCategory::DC, dt::ServiceCategory::DC_BPT};
     setup.authorization_services = {dt::Authorization::EIM};
@@ -144,13 +144,13 @@ template <typename Predicate> bool wait_for(Predicate&& predicate, std::chrono::
 // feedback callbacks), exactly like TbdController.
 class SeccSslHarness {
 public:
-    SeccSslHarness(config::SSLConfig ssl, session::feedback::Callbacks callbacks_, d20::EvseSetupConfig setup) :
+    SeccSslHarness(config::SSLConfig ssl, session::feedback::Callbacks callbacks_, session::EvseSetupConfig setup) :
         ssl_config(std::move(ssl)), callbacks(std::move(callbacks_)), evse_setup(std::move(setup)) {
     }
 
     void loop() {
         auto connection = std::make_unique<io::ConnectionSSL>(poll_manager, "lo", ssl_config);
-        session = std::make_unique<Session>(std::move(connection), d20::SessionConfig(evse_setup), callbacks, pause_ctx,
+        session = std::make_unique<Session>(std::move(connection), session::SessionConfig(evse_setup), callbacks, pause_ctx,
                                             d2_pause_ctx);
 
         auto next_event = get_current_time_point();
@@ -198,7 +198,7 @@ private:
     io::PollManager poll_manager;
     config::SSLConfig ssl_config;
     session::feedback::Callbacks callbacks;
-    d20::EvseSetupConfig evse_setup;
+    session::EvseSetupConfig evse_setup;
     std::unique_ptr<Session> session;
     std::optional<d20::PauseContext> pause_ctx{std::nullopt};
     std::optional<d2::PauseContext> d2_pause_ctx{std::nullopt};

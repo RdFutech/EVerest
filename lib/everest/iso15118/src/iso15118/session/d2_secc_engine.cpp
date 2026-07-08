@@ -19,7 +19,7 @@ namespace m2dt = message_2::datatypes;
 namespace m20dt = message_20::datatypes;
 
 // Builds the SECC-side ISO 15118-2 config from the generic d20 EvseSetupConfig-derived SessionConfig.
-d2::SessionConfig make_d2_config(const d20::SessionConfig& config) {
+d2::SessionConfig make_d2_config(const session::SessionConfig& config) {
     d2::SessionConfig out;
     out.evse_id = config.evse_id;
 
@@ -77,7 +77,7 @@ d2::SessionConfig make_d2_config(const d20::SessionConfig& config) {
 
 } // namespace
 
-D2SeccEngine::D2SeccEngine(io::StreamOutputView output_view, const d20::SessionConfig& config,
+D2SeccEngine::D2SeccEngine(io::StreamOutputView output_view, const session::SessionConfig& config,
                            std::optional<d2::PauseContext>& pause_ctx, session::feedback::Callbacks callbacks,
                            session::SessionLogger& log, d20::Timeouts& timeouts) :
     message_exchange(output_view),

@@ -55,8 +55,8 @@ d20::DcTransferLimits make_secc_dc_limits() {
     return limits;
 }
 
-d20::EvseSetupConfig make_secc_setup() {
-    d20::EvseSetupConfig setup;
+session::EvseSetupConfig make_secc_setup() {
+    session::EvseSetupConfig setup;
     setup.evse_id = "DE*PNX*E12345*1";
     setup.supported_energy_services = {dt::ServiceCategory::DC, dt::ServiceCategory::DC_BPT};
     setup.authorization_services = {dt::Authorization::EIM};

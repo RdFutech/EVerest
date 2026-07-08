@@ -6,12 +6,12 @@
 
 #include <everest/util/fsm/fsm.hpp>
 
-#include <iso15118/d20/config.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/timeout.hpp>
 #include <iso15118/din/context.hpp>
 #include <iso15118/din/states.hpp>
 
+#include <iso15118/session/config.hpp>
 #include <iso15118/session/feedback.hpp>
 #include <iso15118/session/logger.hpp>
 #include <iso15118/session/secc_engine.hpp>
@@ -22,7 +22,7 @@ namespace iso15118 {
 // SECC counterpart of DinEvEngine and mirrors D20SeccEngine (DC only, plaintext, EIM).
 class DinSeccEngine : public SeccEngine {
 public:
-    DinSeccEngine(io::StreamOutputView output_view, const d20::SessionConfig& config,
+    DinSeccEngine(io::StreamOutputView output_view, const session::SessionConfig& config,
                   session::feedback::Callbacks callbacks, session::SessionLogger& log, d20::Timeouts& timeouts);
 
     void on_packet(io::v2gtp::PayloadType, const io::StreamInputView&) override;

@@ -18,7 +18,7 @@ namespace {
 
 // Maps the (d20) SECC session config into the DIN-specific SECC config. message_20 physical quantities
 // are RationalNumbers; DIN uses plain doubles.
-din::SessionConfig make_din_config(const d20::SessionConfig& config) {
+din::SessionConfig make_din_config(const session::SessionConfig& config) {
     namespace dt20 = message_20::datatypes;
 
     din::SessionConfig cfg;
@@ -51,7 +51,7 @@ din::SessionConfig make_din_config(const d20::SessionConfig& config) {
 
 } // namespace
 
-DinSeccEngine::DinSeccEngine(io::StreamOutputView output_view, const d20::SessionConfig& config,
+DinSeccEngine::DinSeccEngine(io::StreamOutputView output_view, const session::SessionConfig& config,
                              session::feedback::Callbacks callbacks, session::SessionLogger& log,
                              d20::Timeouts& timeouts) :
     message_exchange(output_view),

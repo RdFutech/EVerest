@@ -10,13 +10,13 @@
 
 #include "config.hpp"
 #include <iso15118/d2/config.hpp>
-#include <iso15118/d20/config.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/limits.hpp>
 #include <iso15118/io/poll_manager.hpp>
 #include <iso15118/io/sdp_server.hpp>
 #include <iso15118/io/time.hpp>
 #include <iso15118/message/common_types.hpp>
+#include <iso15118/session/config.hpp>
 #include <iso15118/session/feedback.hpp>
 #include <iso15118/session/iso.hpp>
 
@@ -31,7 +31,7 @@ struct TbdConfig {
 
 class TbdController {
 public:
-    TbdController(TbdConfig, session::feedback::Callbacks, d20::EvseSetupConfig);
+    TbdController(TbdConfig, session::feedback::Callbacks, session::EvseSetupConfig);
     ~TbdController();
 
     void loop();
@@ -68,7 +68,7 @@ private:
     const TbdConfig config;
     const session::feedback::Callbacks callbacks;
 
-    d20::EvseSetupConfig evse_setup;
+    session::EvseSetupConfig evse_setup;
 
     std::string interface_name;
 

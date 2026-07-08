@@ -12,7 +12,7 @@
 
 namespace iso15118 {
 
-D20SeccEngine::D20SeccEngine(io::StreamOutputView output_view, d20::SessionConfig config,
+D20SeccEngine::D20SeccEngine(io::StreamOutputView output_view, session::SessionConfig config,
                              std::optional<d20::PauseContext>& pause_ctx, session::feedback::Callbacks callbacks,
                              session::SessionLogger& log, d20::Timeouts& timeouts,
                              const d20::EVSupportedAppProtocols& offered_protocols,

@@ -10,10 +10,10 @@
 #include <iso15118/d2/context.hpp>
 #include <iso15118/d2/states.hpp>
 
-#include <iso15118/d20/config.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/timeout.hpp>
 
+#include <iso15118/session/config.hpp>
 #include <iso15118/session/feedback.hpp>
 #include <iso15118/session/logger.hpp>
 #include <iso15118/session/secc_engine.hpp>
@@ -25,7 +25,7 @@ namespace iso15118 {
 // reused d20 ones.
 class D2SeccEngine : public SeccEngine {
 public:
-    D2SeccEngine(io::StreamOutputView output_view, const d20::SessionConfig& config,
+    D2SeccEngine(io::StreamOutputView output_view, const session::SessionConfig& config,
                  std::optional<d2::PauseContext>& pause_ctx, session::feedback::Callbacks callbacks,
                  session::SessionLogger& log, d20::Timeouts& timeouts);
 

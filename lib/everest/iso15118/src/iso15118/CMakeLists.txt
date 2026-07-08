@@ -70,7 +70,6 @@ target_sources(iso15118
         d20/control_event_queue.cpp
         d20/session.cpp
         d20/timeout.cpp
-        d20/config.cpp
 
         d20/ev/context.cpp
         d20/ev/control_event_queue.cpp

@@ -8,7 +8,6 @@
 #include <iso15118/config.hpp>
 
 #include <iso15118/d2/config.hpp>
-#include <iso15118/d20/config.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/control_event_queue.hpp>
 #include <iso15118/d20/ev_information.hpp>
@@ -24,6 +23,7 @@
 #include <iso15118/message/supported_app_protocol.hpp>
 #include <iso15118/message/type.hpp>
 
+#include <iso15118/session/config.hpp>
 #include <iso15118/session/feedback.hpp>
 #include <iso15118/session/logger.hpp>
 #include <iso15118/session/protocol.hpp>
@@ -42,7 +42,7 @@ struct SessionState {
 // and then delegates the negotiated protocol generation to a swappable SeccEngine.
 class Session {
 public:
-    Session(std::unique_ptr<io::IConnection>, d20::SessionConfig, const session::feedback::Callbacks&,
+    Session(std::unique_ptr<io::IConnection>, session::SessionConfig, const session::feedback::Callbacks&,
             std::optional<d20::PauseContext>&, std::optional<d2::PauseContext>&);
     ~Session();
 
@@ -66,7 +66,7 @@ private:
     std::unique_ptr<io::IConnection> connection;
     session::SessionLogger log;
 
-    d20::SessionConfig config;
+    session::SessionConfig config;
     session::feedback::Callbacks callbacks;
     session::Feedback feedback;
 
