@@ -51,7 +51,7 @@ void forward_ev_limits(const message_2::ChargeParameterDiscoveryRequest& req, bo
         limits.current = static_cast<float>(dt::from_physical_value(p.ev_maximum_current_limit));
         limits.power = p.ev_maximum_power_limit.has_value()
                            ? static_cast<float>(dt::from_physical_value(p.ev_maximum_power_limit.value()))
-                           : NAN;
+                           : limits.voltage * limits.current;
         feedback.dc_max_limits(limits);
     } else if (req.ac_ev_charge_parameter.has_value()) {
         const auto& p = req.ac_ev_charge_parameter.value();

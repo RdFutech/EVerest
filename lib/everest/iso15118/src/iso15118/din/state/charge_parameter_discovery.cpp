@@ -93,8 +93,9 @@ Result ChargeParameterDiscovery::feed(Event ev) {
             session::feedback::DcMaximumLimits limits{};
             limits.voltage = static_cast<float>(p.ev_maximum_voltage_limit);
             limits.current = static_cast<float>(p.ev_maximum_current_limit);
-            limits.power = p.ev_maximum_power_limit.has_value() ? static_cast<float>(p.ev_maximum_power_limit.value())
-                                                                : NAN;
+            limits.power = p.ev_maximum_power_limit.has_value()
+                               ? static_cast<float>(p.ev_maximum_power_limit.value())
+                               : limits.voltage * limits.current;
             m_ctx.feedback.dc_max_limits(limits);
         }
 
