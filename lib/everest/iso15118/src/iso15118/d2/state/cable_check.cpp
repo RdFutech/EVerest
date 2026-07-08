@@ -3,6 +3,7 @@
 #include <iso15118/d2/state/cable_check.hpp>
 
 #include <iso15118/d2/state/pre_charge.hpp>
+#include <iso15118/d2/state/session_stop.hpp>
 
 #include <iso15118/detail/d2/state/cable_check.hpp>
 #include <iso15118/detail/helper.hpp>
@@ -54,11 +55,21 @@ Result CableCheck::feed(Event ev) {
         return {};
     }
 
+    // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
+    }
+
     const auto variant = m_ctx.pull_request();
 
     const auto req = variant->get_if<message_2::CableCheckRequest>();
     if (req == nullptr) {
         m_ctx.log("expected CableCheckReq! But code type id: %d", variant->get_type());
+        message_2::CableCheckResponse res;
+        res.header.session_id = m_ctx.get_session_id();
+        res.response_code = dt::ResponseCode::FAILED_SequenceError;
+        res.evse_processing = dt::EVSEProcessing::Finished;
+        m_ctx.respond(res);
         m_ctx.session_stopped = true;
         return {};
     }

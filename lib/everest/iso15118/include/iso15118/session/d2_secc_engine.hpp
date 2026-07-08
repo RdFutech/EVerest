@@ -26,7 +26,8 @@ namespace iso15118 {
 class D2SeccEngine : public SeccEngine {
 public:
     D2SeccEngine(io::StreamOutputView output_view, const d20::SessionConfig& config,
-                 session::feedback::Callbacks callbacks, session::SessionLogger& log, d20::Timeouts& timeouts);
+                 std::optional<d2::PauseContext>& pause_ctx, session::feedback::Callbacks callbacks,
+                 session::SessionLogger& log, d20::Timeouts& timeouts);
 
     void on_packet(io::v2gtp::PayloadType, const io::StreamInputView&) override;
     void on_control_event(const d20::ControlEvent&) override;
@@ -43,7 +44,6 @@ public:
 private:
     d2::MessageExchange message_exchange;
     std::optional<d20::ControlEvent> active_control_event{std::nullopt};
-    std::optional<d2::PauseContext> pause_ctx{std::nullopt};
     d2::Context ctx;
     fsm::v2::FSM<d2::StateBase> fsm;
 };

@@ -3,6 +3,10 @@
 #include <iso15118/d2/state/pre_charge.hpp>
 
 #include <iso15118/d2/state/power_delivery.hpp>
+#include <iso15118/d2/state/session_stop.hpp>
+
+#include <iso15118/message/common_types.hpp>
+#include <iso15118/message/dc_charge_loop.hpp>
 
 #include <iso15118/detail/d2/state/pre_charge.hpp>
 #include <iso15118/detail/d2/state/state_helper.hpp>
@@ -12,6 +16,8 @@ namespace iso15118::d2::state {
 
 namespace {
 constexpr uint32_t TIMEOUT_PRE_CHARGE_MS = 50000;
+
+namespace m20dt = message_20::datatypes;
 } // namespace
 
 message_2::PreChargeResponse handle_request([[maybe_unused]] const message_2::PreChargeRequest& req,
@@ -55,6 +61,11 @@ Result PreCharge::feed(Event ev) {
         return {};
     }
 
+    // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
+    }
+
     // The pre-charge loop ends when the EV converges and sends PowerDeliveryReq; hand it to the
     // PowerDelivery state (transition without consuming; the engine re-feeds it).
     if (m_ctx.peek_request_type() != message_2::Type::PreChargeReq) {
@@ -70,9 +81,14 @@ Result PreCharge::feed(Event ev) {
         pre_charge_initiated = true;
     }
 
-    // Report the EV pre-charge target to the module so the power supply can follow it.
-    m_ctx.feedback.dc_pre_charge_target_voltage(
-        static_cast<float>(dt::from_physical_value(req.ev_target_voltage)));
+    // Report both the EV pre-charge target voltage and current so the power supply can follow the EV
+    // (without the current the supply would stay at 0 A). Uses the dc_charge_loop_req scheduled-mode path.
+    {
+        m20dt::Scheduled_DC_CLReqControlMode mode{};
+        mode.target_voltage = m20dt::from_float(static_cast<float>(dt::from_physical_value(req.ev_target_voltage)));
+        mode.target_current = m20dt::from_float(static_cast<float>(dt::from_physical_value(req.ev_target_current)));
+        m_ctx.feedback.dc_charge_loop_req(session::feedback::DcReqControlMode{mode});
+    }
 
     const auto res = handle_request(req, m_ctx.get_session_id(), m_ctx.present_voltage);
     m_ctx.respond(res);

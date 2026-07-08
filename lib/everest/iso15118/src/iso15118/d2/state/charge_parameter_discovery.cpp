@@ -3,9 +3,14 @@
 #include <iso15118/d2/state/charge_parameter_discovery.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 #include <iso15118/d2/state/cable_check.hpp>
 #include <iso15118/d2/state/power_delivery.hpp>
+#include <iso15118/d2/state/session_stop.hpp>
+
+#include <iso15118/message/ac_charge_parameter_discovery.hpp>
+#include <iso15118/message/common_types.hpp>
 
 #include <iso15118/detail/d2/state/charge_parameter_discovery.hpp>
 #include <iso15118/detail/d2/state/state_helper.hpp>
@@ -29,6 +34,38 @@ dt::SAScheduleList build_sa_schedule_list(const d2::SessionConfig& config, bool 
 }
 
 namespace {
+
+namespace m20dt = message_20::datatypes;
+
+// Forward the EV's advertised maxima to the module so the power supply is provisioned for the actual EV
+// limits instead of the SECC defaults (EvseV2G iso_server.cpp:390-403 DC / 320-346 AC).
+void forward_ev_limits(const message_2::ChargeParameterDiscoveryRequest& req, bool is_dc,
+                       const session::Feedback& feedback) {
+    if (is_dc) {
+        if (not req.dc_ev_charge_parameter.has_value()) {
+            return;
+        }
+        const auto& p = req.dc_ev_charge_parameter.value();
+        session::feedback::DcMaximumLimits limits{};
+        limits.voltage = static_cast<float>(dt::from_physical_value(p.ev_maximum_voltage_limit));
+        limits.current = static_cast<float>(dt::from_physical_value(p.ev_maximum_current_limit));
+        limits.power = p.ev_maximum_power_limit.has_value()
+                           ? static_cast<float>(dt::from_physical_value(p.ev_maximum_power_limit.value()))
+                           : NAN;
+        feedback.dc_max_limits(limits);
+    } else if (req.ac_ev_charge_parameter.has_value()) {
+        const auto& p = req.ac_ev_charge_parameter.value();
+        // The ISO-2 AC EV limits are voltage/current; the module's AC feedback carries charge power, so
+        // forward the derived max/min charge power (the EVSE-side V/I clamp still governs the setpoint).
+        const auto max_v = dt::from_physical_value(p.ev_max_voltage);
+        const auto max_i = dt::from_physical_value(p.ev_max_current);
+        const auto min_i = dt::from_physical_value(p.ev_min_current);
+        m20dt::AC_CPDReqEnergyTransferMode mode{};
+        mode.max_charge_power = m20dt::from_float(static_cast<float>(max_v * max_i));
+        mode.min_charge_power = m20dt::from_float(static_cast<float>(max_v * min_i));
+        feedback.ac_limits(mode);
+    }
+}
 
 void fill_dc(message_2::ChargeParameterDiscoveryResponse& res, const d2::SessionConfig& config) {
     auto& dc = res.dc_evse_charge_parameter.emplace();
@@ -100,16 +137,28 @@ Result ChargeParameterDiscovery::feed(Event ev) {
         return {};
     }
 
+    // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
+    }
+
     const auto variant = m_ctx.pull_request();
 
     const auto req = variant->get_if<message_2::ChargeParameterDiscoveryRequest>();
     if (req == nullptr) {
         m_ctx.log("expected ChargeParameterDiscoveryReq! But code type id: %d", variant->get_type());
+        message_2::ChargeParameterDiscoveryResponse res;
+        res.header.session_id = m_ctx.get_session_id();
+        res.response_code = dt::ResponseCode::FAILED_SequenceError;
+        res.evse_processing = dt::EVSEProcessing::Finished;
+        m_ctx.respond(res);
         m_ctx.session_stopped = true;
         return {};
     }
 
     m_ctx.dc_charging = is_dc_mode(req->requested_energy_transfer_mode);
+
+    forward_ev_limits(*req, m_ctx.dc_charging, m_ctx.feedback);
 
     const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.session_config);
     m_ctx.respond(res);

@@ -169,6 +169,15 @@ void ISO15118_chargerImpl::init() {
 }
 
 void ISO15118_chargerImpl::ready() {
+    // enforce_tls_1_3 pins the server to TLS 1.3, but ISO 15118-2 mandates TLS 1.2. With both enabled
+    // every ISO 15118-2 client would silently fail the handshake while ISO 15118-2 is still advertised at
+    // SAP, so refuse to start. Mirrors the Ev15118 module guard.
+    if (mod->config.enforce_tls_1_3 and mod->config.supported_ISO15118_2) {
+        EVLOG_error << "Evse15118D20: enforce_tls_1_3 and supported_ISO15118_2 are both set, but ISO 15118-2 "
+                       "requires TLS 1.2; disable one of them. The SECC will not start";
+        return;
+    }
+
     // Priority-ordered list of protocol generations the SECC offers in the SupportedAppProtocol handshake.
     // ISO 15118-20 is always highest priority (preserving the historic default behaviour), followed by
     // ISO 15118-2 and then DIN SPEC 70121 when enabled via config.

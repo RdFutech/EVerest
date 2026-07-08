@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "config.hpp"
+#include <iso15118/d2/config.hpp>
 #include <iso15118/d20/config.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/limits.hpp>
@@ -72,6 +73,8 @@ private:
     std::string interface_name;
 
     std::optional<d20::PauseContext> pause_ctx{std::nullopt};
+    // ISO 15118-2 pause context, owned here so it outlives the per-session D2SeccEngine (mirrors pause_ctx).
+    std::optional<d2::PauseContext> d2_pause_ctx{std::nullopt};
 
     static constexpr uint32_t V2G_COMMUNICATION_SETUP_TIMEOUT_MS{18000};
     std::optional<Timeout> communication_setup_timeout;

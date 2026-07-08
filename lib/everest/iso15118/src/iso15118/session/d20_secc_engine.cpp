@@ -34,7 +34,7 @@ void D20SeccEngine::on_packet(io::v2gtp::PayloadType payload_type, const io::Str
     const auto request_msg_type = ctx.peek_request_type();
     ctx.feedback.v2g_message(request_msg_type);
 
-    [[maybe_unused]] const auto res = fsm.feed(d20::Event::V2GTP_MESSAGE);
+    drive_request(fsm, message_exchange, d20::Event::V2GTP_MESSAGE);
 }
 
 void D20SeccEngine::on_control_event(const d20::ControlEvent& event) {

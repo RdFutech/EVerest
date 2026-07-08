@@ -35,6 +35,17 @@ din::SessionConfig make_din_config(const d20::SessionConfig& config) {
     cfg.evse_minimum_voltage_limit = dt20::from_RationalNumber(dc.voltage.min);
     cfg.evse_peak_current_ripple = 1.0;
 
+    // Fall back to sane maxima when the config carries zero/unset DC limits (mirrors make_d2_config).
+    if (not cfg.evse_maximum_power_limit.has_value() or cfg.evse_maximum_power_limit.value() <= 0.0) {
+        cfg.evse_maximum_power_limit = 150000.0;
+    }
+    if (cfg.evse_maximum_current_limit <= 0.0) {
+        cfg.evse_maximum_current_limit = 300.0;
+    }
+    if (cfg.evse_maximum_voltage_limit <= 0.0) {
+        cfg.evse_maximum_voltage_limit = 900.0;
+    }
+
     return cfg;
 }
 
@@ -52,16 +63,7 @@ void DinSeccEngine::on_packet(io::v2gtp::PayloadType, const io::StreamInputView&
     // DIN dispatch is by protocol context; the payload type is not needed to decode.
     message_exchange.set_request(std::make_unique<message_din::Variant>(view));
 
-    auto res = fsm.feed(din::Event::V2GTP_MESSAGE);
-
-    // A resting state may defer a branch message (e.g. PreCharge -> PowerDelivery) by transitioning
-    // without pulling the request or producing a response; let the state it transitioned to handle the
-    // still-pending request. Guarded against runaway loops.
-    for (int guard = 0; guard < 4 and res.transitioned() and message_exchange.has_request() and
-                        not message_exchange.has_response();
-         ++guard) {
-        res = fsm.feed(din::Event::V2GTP_MESSAGE);
-    }
+    drive_request(fsm, message_exchange, din::Event::V2GTP_MESSAGE);
 }
 
 void DinSeccEngine::on_control_event(const d20::ControlEvent& event) {

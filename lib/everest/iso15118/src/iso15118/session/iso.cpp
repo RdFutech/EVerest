@@ -113,13 +113,15 @@ static size_t setup_response_header(uint8_t* buffer, iso15118::io::v2gtp::Payloa
 }
 
 Session::Session(std::unique_ptr<io::IConnection> connection_, d20::SessionConfig session_config,
-                 const session::feedback::Callbacks& callbacks_, std::optional<d20::PauseContext>& pause_ctx_) :
+                 const session::feedback::Callbacks& callbacks_, std::optional<d20::PauseContext>& pause_ctx_,
+                 std::optional<d2::PauseContext>& d2_pause_ctx_) :
     connection(std::move(connection_)),
     log(this),
     config(std::move(session_config)),
     callbacks(callbacks_),
     feedback(callbacks_),
-    pause_ctx(pause_ctx_) {
+    pause_ctx(pause_ctx_),
+    d2_pause_ctx(d2_pause_ctx_) {
 
     next_session_event = offset_time_point_by_ms(get_current_time_point(), SESSION_IDLE_TIMEOUT_MS);
     connection->set_event_callback([this](io::ConnectionEvent event) { this->handle_connection_event(event); });
@@ -330,7 +332,7 @@ std::unique_ptr<SeccEngine> Session::create_engine(ProtocolId protocol_id) {
     case ProtocolId::ISO15118_2: {
         const io::StreamOutputView view{response_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,
                                         sizeof(response_buffer) - io::SdpPacket::V2GTP_HEADER_SIZE};
-        return std::make_unique<D2SeccEngine>(view, config, callbacks, log, timeouts);
+        return std::make_unique<D2SeccEngine>(view, config, d2_pause_ctx, callbacks, log, timeouts);
     }
     case ProtocolId::DIN70121: {
         const io::StreamOutputView view{response_buffer + io::SdpPacket::V2GTP_HEADER_SIZE,

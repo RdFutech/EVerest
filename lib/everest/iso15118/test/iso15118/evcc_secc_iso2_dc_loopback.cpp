@@ -109,6 +109,8 @@ struct Recorder {
     std::atomic<bool> ev_dc_power_on{false};
     std::atomic<bool> ev_charge_loop_started{false};
     std::atomic<bool> ev_selected_protocol_iso2_dc{false};
+    std::atomic<bool> secc_dc_max_limits_seen{false};
+    std::atomic<bool> secc_loop_target_current_seen{false};
 
     void record_ev(const std::string& entry) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -175,6 +177,20 @@ SCENARIO("EVCC and SECC complete a full ISO 15118-2 DC session over an in-proces
         auto* secc = secc_ptr.load();
         if (secc) {
             secc->send_control_event(d20::PresentVoltageCurrent{target, 0.0f});
+        }
+    };
+    // The SECC forwards the EV's advertised maxima at ChargeParameterDiscovery and the target V/I during
+    // the charge loop (the fixes for the SIL 500V fallback and the 0 A charge-loop setpoint).
+    secc_callbacks.dc_max_limits = [&](const session::feedback::DcMaximumLimits&) {
+        rec.secc_dc_max_limits_seen.store(true);
+    };
+    secc_callbacks.dc_charge_loop_req = [&](const session::feedback::DcChargeLoopReq& req) {
+        if (const auto* mode = std::get_if<session::feedback::DcReqControlMode>(&req)) {
+            if (const auto* scheduled = std::get_if<dt::Scheduled_DC_CLReqControlMode>(mode)) {
+                if (message_20::datatypes::from_RationalNumber(scheduled->target_current) > 0.0) {
+                    rec.secc_loop_target_current_seen.store(true);
+                }
+            }
         }
     };
 
@@ -279,6 +295,10 @@ SCENARIO("EVCC and SECC complete a full ISO 15118-2 DC session over an in-proces
     REQUIRE(rec.secc_has_signal(session::feedback::Signal::CHARGE_LOOP_STARTED));
     REQUIRE(rec.secc_has_signal(session::feedback::Signal::CHARGE_LOOP_FINISHED));
     REQUIRE(rec.secc_has_signal(session::feedback::Signal::DC_OPEN_CONTACTOR));
+
+    // The SECC forwarded the EV maxima (ChargeParameterDiscovery) and a non-zero target current (loop).
+    REQUIRE(rec.secc_dc_max_limits_seen.load());
+    REQUIRE(rec.secc_loop_target_current_seen.load());
 
     // --- Teardown ---
     ev.shutdown();

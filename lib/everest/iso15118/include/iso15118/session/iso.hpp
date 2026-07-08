@@ -7,6 +7,7 @@
 
 #include <iso15118/config.hpp>
 
+#include <iso15118/d2/config.hpp>
 #include <iso15118/d20/config.hpp>
 #include <iso15118/d20/control_event.hpp>
 #include <iso15118/d20/control_event_queue.hpp>
@@ -42,7 +43,7 @@ struct SessionState {
 class Session {
 public:
     Session(std::unique_ptr<io::IConnection>, d20::SessionConfig, const session::feedback::Callbacks&,
-            std::optional<d20::PauseContext>&);
+            std::optional<d20::PauseContext>&, std::optional<d2::PauseContext>&);
     ~Session();
 
     TimePoint const& poll();
@@ -83,6 +84,9 @@ private:
     d20::Timeouts timeouts;
 
     std::optional<d20::PauseContext>& pause_ctx;
+    // d2 pause context, owned by the controller so it survives the engine teardown on pause (mirrors the
+    // d20 pause_ctx); a returning EV re-joins the retained ISO-2 session with OK_OldSessionJoined.
+    std::optional<d2::PauseContext>& d2_pause_ctx;
 
     // Vehicle certificate hash captured on connection OPEN, handed to the engine on creation.
     std::optional<io::sha512_hash_t> vehicle_cert_hash{std::nullopt};

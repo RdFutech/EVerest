@@ -3,6 +3,7 @@
 #include <iso15118/d2/state/service_detail.hpp>
 
 #include <iso15118/d2/state/payment_service_selection.hpp>
+#include <iso15118/d2/state/session_stop.hpp>
 
 #include <iso15118/detail/d2/state/service_detail.hpp>
 #include <iso15118/detail/helper.hpp>
@@ -26,6 +27,11 @@ void ServiceDetail::enter() {
 Result ServiceDetail::feed(Event ev) {
     if (ev != Event::V2GTP_MESSAGE) {
         return {};
+    }
+
+    // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
     }
 
     // ServiceDetail is optional: loop on ServiceDetailReq, otherwise hand the pending request to the

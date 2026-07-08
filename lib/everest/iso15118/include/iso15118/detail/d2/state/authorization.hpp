@@ -10,6 +10,7 @@ namespace iso15118::d2::state {
 namespace dt = message_2::datatypes;
 
 message_2::AuthorizationResponse handle_request(const message_2::AuthorizationRequest& req,
-                                                const dt::SessionId& session_id, bool authorized, bool timeout_reached);
+                                                const dt::SessionId& session_id, bool authorized, bool timeout_reached,
+                                                bool rejected = false);
 
 } // namespace iso15118::d2::state

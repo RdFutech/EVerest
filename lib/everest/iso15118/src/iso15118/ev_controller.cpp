@@ -247,6 +247,10 @@ void EvController::arm_session(const PendingStart& start) {
         logf_warning("TLS requested while DIN SPEC 70121 is offered; DIN is plaintext-only per spec");
     }
 
+    // Record the security of this attempt so a paused session persists the real transport (and resumes
+    // over it) for both the SDP and the direct-connect path.
+    sdp_security = security;
+
     if (config.enable_sdp) {
         try {
             sdp_client = std::make_unique<io::SdpClient>(config.interface_name);
@@ -258,7 +262,6 @@ void EvController::arm_session(const PendingStart& start) {
         }
         poll_manager.register_fd(sdp_client->get_fd(), [this]() { this->handle_sdp_input(); });
 
-        sdp_security = security;
         const auto now = get_current_time_point();
         sdp_next_send = now; // send the first request immediately
         sdp_deadline = offset_time_point_by_ms(now, d20::ev::COMMUNICATION_SETUP_TIMEOUT_MS);

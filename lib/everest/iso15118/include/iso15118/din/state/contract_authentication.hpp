@@ -15,6 +15,8 @@ struct ContractAuthentication : public StateBase {
 
 private:
     bool auth_requested{false};
+    // "pending" (no AuthorizationResponse control event yet) vs "rejected" (AuthorizationResponse{false}).
+    bool auth_response_received{false};
 };
 
 } // namespace iso15118::din::state

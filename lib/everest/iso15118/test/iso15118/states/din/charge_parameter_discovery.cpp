@@ -37,6 +37,25 @@ SCENARIO("DIN SECC ChargeParameterDiscovery state handling") {
             REQUIRE(res.dc_evse_charge_parameter->dc_evse_status.evse_status_code ==
                     dt::DcEvseStatusCode::EVSE_Ready);
         }
+        THEN("A single-tuple SAScheduleList is advertised (mandatory when Finished)") {
+            REQUIRE(res.sa_schedule_list.has_value());
+            REQUIRE(res.sa_schedule_list->size() == 1);
+            REQUIRE(res.sa_schedule_list->front().sa_schedule_tuple_id == 1);
+            REQUIRE(res.sa_schedule_list->front().pmax_schedule.size() == 1);
+            // 360 kW exceeds the DIN PMax short range and is capped at SHRT_MAX.
+            REQUIRE(res.sa_schedule_list->front().pmax_schedule.front().p_max == 32767);
+        }
+    }
+
+    GIVEN("A DC_extended request, processing ongoing (no schedule yet)") {
+        message_din::ChargeParameterDiscoveryRequest req;
+        req.header.session_id = session;
+        req.ev_requested_energy_transfer_type = dt::EnergyTransferMode::DC_extended;
+
+        const auto res = din::state::handle_request(req, make_config(), false, session);
+        THEN("No SAScheduleList while Ongoing") {
+            REQUIRE_FALSE(res.sa_schedule_list.has_value());
+        }
     }
 
     GIVEN("A DC_extended request, processing ongoing") {

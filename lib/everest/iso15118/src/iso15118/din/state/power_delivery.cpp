@@ -3,6 +3,7 @@
 #include <iso15118/din/state/power_delivery.hpp>
 
 #include <iso15118/din/state/current_demand.hpp>
+#include <iso15118/din/state/session_stop.hpp>
 #include <iso15118/din/state/welding_detection.hpp>
 
 #include <iso15118/detail/din/state/power_delivery.hpp>
@@ -34,6 +35,11 @@ void PowerDelivery::enter() {
 Result PowerDelivery::feed(Event ev) {
     if (ev != Event::V2GTP_MESSAGE) {
         return {};
+    }
+
+    // An EV aborting sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_din::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
     }
 
     const auto variant = m_ctx.pull_request();

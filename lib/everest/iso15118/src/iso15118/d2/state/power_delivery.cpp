@@ -2,6 +2,9 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #include <iso15118/d2/state/power_delivery.hpp>
 
+#include <algorithm>
+
+#include <iso15118/d2/state/charge_parameter_discovery.hpp>
 #include <iso15118/d2/state/charging_status.hpp>
 #include <iso15118/d2/state/current_demand.hpp>
 #include <iso15118/d2/state/session_stop.hpp>
@@ -17,21 +20,56 @@ namespace {
 constexpr uint32_t CONTACTOR_TIMEOUT_MS = 3000;
 } // namespace
 
+bool charging_profile_within_limits(const dt::ChargingProfile& profile, const dt::SAScheduleList& sa_schedule_list,
+                                    uint8_t advertised_sa_schedule_tuple_id) {
+    // Locate the advertised tuple the EV echoed; fall back to the first tuple if none matches.
+    const dt::SAScheduleTuple* tuple = nullptr;
+    for (const auto& candidate : sa_schedule_list) {
+        if (candidate.sa_schedule_tuple_id == advertised_sa_schedule_tuple_id) {
+            tuple = &candidate;
+            break;
+        }
+    }
+    if (tuple == nullptr and not sa_schedule_list.empty()) {
+        tuple = &sa_schedule_list.front();
+    }
+    if (tuple == nullptr or tuple->pmax_schedule.empty()) {
+        // Without an advertised schedule there is nothing to validate against.
+        return true;
+    }
+
+    // Conservative [V2G2-224/225] check: no ProfileEntry may exceed the largest advertised PMax.
+    double max_pmax = 0.0;
+    for (const auto& entry : tuple->pmax_schedule) {
+        max_pmax = std::max(max_pmax, dt::from_physical_value(entry.p_max));
+    }
+    for (const auto& entry : profile.profile_entry) {
+        if (dt::from_physical_value(entry.max_power) > max_pmax) {
+            return false;
+        }
+    }
+    return true;
+}
+
 message_2::PowerDeliveryResponse handle_request(const message_2::PowerDeliveryRequest& req,
                                                 const dt::SessionId& session_id, bool is_dc,
-                                                uint8_t advertised_sa_schedule_tuple_id, bool cable_check_done) {
+                                                uint8_t advertised_sa_schedule_tuple_id, bool cable_check_done,
+                                                bool charger_stop, const dt::SAScheduleList& sa_schedule_list) {
     message_2::PowerDeliveryResponse res;
     res.header.session_id = session_id;
 
+    const auto notification = charger_stop ? dt::EVSENotification::StopCharging : dt::EVSENotification::None;
     const auto set_status = [&]() {
         if (is_dc) {
             auto& status = res.dc_evse_status.emplace();
-            status.notification = dt::EVSENotification::None;
+            status.notification = notification;
             status.notification_max_delay = 0;
             status.isolation_status = cable_check_done ? dt::IsolationLevel::Valid : dt::IsolationLevel::Invalid;
-            status.status_code = dt::DC_EVSEStatusCode::EVSE_Ready;
+            status.status_code =
+                charger_stop ? dt::DC_EVSEStatusCode::EVSE_Shutdown : dt::DC_EVSEStatusCode::EVSE_Ready;
         } else {
             res.ac_evse_status = make_ac_evse_status();
+            res.ac_evse_status->notification = notification;
         }
     };
     set_status();
@@ -42,10 +80,19 @@ message_2::PowerDeliveryResponse handle_request(const message_2::PowerDeliveryRe
         return res;
     }
 
-    // AC PowerDelivery(Start) requires a ChargingProfile.
-    if (not is_dc and req.charge_progress == dt::ChargeProgress::Start and not req.charging_profile.has_value()) {
-        res.response_code = dt::ResponseCode::FAILED_ChargingProfileInvalid;
-        return res;
+    if (req.charge_progress == dt::ChargeProgress::Start) {
+        // AC PowerDelivery(Start) requires a ChargingProfile.
+        if (not is_dc and not req.charging_profile.has_value()) {
+            res.response_code = dt::ResponseCode::FAILED_ChargingProfileInvalid;
+            return res;
+        }
+        // A provided ChargingProfile must stay within the advertised PMax [V2G2-224/225] (AC and DC).
+        if (req.charging_profile.has_value() and
+            not charging_profile_within_limits(req.charging_profile.value(), sa_schedule_list,
+                                               advertised_sa_schedule_tuple_id)) {
+            res.response_code = dt::ResponseCode::FAILED_ChargingProfileInvalid;
+            return res;
+        }
     }
 
     res.response_code = dt::ResponseCode::OK;
@@ -61,11 +108,15 @@ Result PowerDelivery::feed(Event ev) {
         if (const auto* control = m_ctx.get_control_event<d20::PresentVoltageCurrent>()) {
             m_ctx.present_voltage = control->voltage;
             m_ctx.present_current = control->current;
+        } else if (const auto* stop = m_ctx.get_control_event<d20::StopCharging>();
+                   stop and static_cast<bool>(*stop)) {
+            m_ctx.charger_stop_requested = true;
         } else if (const auto* closed = m_ctx.get_control_event<d20::ClosedContactor>();
                    closed and static_cast<bool>(*closed) and saved_ac_start_req.has_value()) {
             m_ctx.stop_timeout(d20::TimeoutType::CONTACTOR);
             const auto res = handle_request(saved_ac_start_req.value(), m_ctx.get_session_id(), false,
-                                            m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done);
+                                            m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done,
+                                            m_ctx.charger_stop_requested, m_ctx.sa_schedule_list);
             saved_ac_start_req.reset();
             m_ctx.respond(res);
             if (res.response_code >= dt::ResponseCode::FAILED) {
@@ -95,11 +146,20 @@ Result PowerDelivery::feed(Event ev) {
         return {};
     }
 
+    // An EV aborting sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
+    }
+
     const auto variant = m_ctx.pull_request();
 
     const auto req = variant->get_if<message_2::PowerDeliveryRequest>();
     if (req == nullptr) {
         m_ctx.log("expected PowerDeliveryReq! But code type id: %d", variant->get_type());
+        message_2::PowerDeliveryResponse res;
+        res.header.session_id = m_ctx.get_session_id();
+        res.response_code = dt::ResponseCode::FAILED_SequenceError;
+        m_ctx.respond(res);
         m_ctx.session_stopped = true;
         return {};
     }
@@ -117,8 +177,9 @@ Result PowerDelivery::feed(Event ev) {
             return {};
         }
 
-        const auto res = handle_request(*req, m_ctx.get_session_id(), true, m_ctx.sa_schedule_tuple_id,
-                                        m_ctx.cable_check_done);
+        const auto res =
+            handle_request(*req, m_ctx.get_session_id(), true, m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done,
+                           m_ctx.charger_stop_requested, m_ctx.sa_schedule_list);
         m_ctx.respond(res);
         if (res.response_code >= dt::ResponseCode::FAILED) {
             m_ctx.session_stopped = true;
@@ -127,11 +188,24 @@ Result PowerDelivery::feed(Event ev) {
         return m_ctx.create_state<CurrentDemand>();
     }
 
-    // Stop (or Renegotiate handled as stop for EIM).
+    // Renegotiate: acknowledge and return to ChargeParameterDiscovery (EvseV2G iso_server.cpp:1596).
+    if (req->charge_progress == dt::ChargeProgress::Renegotiate) {
+        const auto res =
+            handle_request(*req, m_ctx.get_session_id(), is_dc, m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done,
+                           m_ctx.charger_stop_requested, m_ctx.sa_schedule_list);
+        m_ctx.respond(res);
+        if (res.response_code >= dt::ResponseCode::FAILED) {
+            m_ctx.session_stopped = true;
+            return {};
+        }
+        return m_ctx.create_state<ChargeParameterDiscovery>();
+    }
+
+    // Stop.
     m_ctx.feedback.signal(session::feedback::Signal::CHARGE_LOOP_FINISHED);
 
-    const auto res =
-        handle_request(*req, m_ctx.get_session_id(), is_dc, m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done);
+    const auto res = handle_request(*req, m_ctx.get_session_id(), is_dc, m_ctx.sa_schedule_tuple_id,
+                                    m_ctx.cable_check_done, m_ctx.charger_stop_requested, m_ctx.sa_schedule_list);
     m_ctx.respond(res);
     if (res.response_code >= dt::ResponseCode::FAILED) {
         m_ctx.session_stopped = true;

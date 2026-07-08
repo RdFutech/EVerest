@@ -33,4 +33,12 @@ SCENARIO("ISO 15118-2 SECC Authorization (EIM) handling") {
             REQUIRE(res.response_code == dt::ResponseCode::FAILED);
         }
     }
+
+    GIVEN("Authorization rejected") {
+        const auto res = d2::state::handle_request(req, id, false, false, true);
+        THEN("FAILED and Finished (not Ongoing forever)") {
+            REQUIRE(res.response_code == dt::ResponseCode::FAILED);
+            REQUIRE(res.evse_processing == dt::EVSEProcessing::Finished);
+        }
+    }
 }

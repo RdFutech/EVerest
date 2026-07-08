@@ -150,7 +150,8 @@ public:
 
     void loop() {
         auto connection = std::make_unique<io::ConnectionSSL>(poll_manager, "lo", ssl_config);
-        session = std::make_unique<Session>(std::move(connection), d20::SessionConfig(evse_setup), callbacks, pause_ctx);
+        session = std::make_unique<Session>(std::move(connection), d20::SessionConfig(evse_setup), callbacks, pause_ctx,
+                                            d2_pause_ctx);
 
         auto next_event = get_current_time_point();
         bool shutdown_signaled = false;
@@ -200,6 +201,7 @@ private:
     d20::EvseSetupConfig evse_setup;
     std::unique_ptr<Session> session;
     std::optional<d20::PauseContext> pause_ctx{std::nullopt};
+    std::optional<d2::PauseContext> d2_pause_ctx{std::nullopt};
     std::atomic_bool shutdown_active{false};
 };
 

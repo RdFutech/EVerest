@@ -25,4 +25,12 @@ SCENARIO("DIN SECC ContractAuthentication state handling") {
             REQUIRE(res.evse_processing == dt::EvseProcessing::Finished);
         }
     }
+
+    GIVEN("Authorization rejected") {
+        const auto res = din::state::handle_request(false, session, true);
+        THEN("FAILED and Finished (not Ongoing forever)") {
+            REQUIRE(res.response_code == dt::ResponseCode::FAILED);
+            REQUIRE(res.evse_processing == dt::EvseProcessing::Finished);
+        }
+    }
 }

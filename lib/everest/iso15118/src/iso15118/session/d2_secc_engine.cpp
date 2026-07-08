@@ -78,8 +78,8 @@ d2::SessionConfig make_d2_config(const d20::SessionConfig& config) {
 } // namespace
 
 D2SeccEngine::D2SeccEngine(io::StreamOutputView output_view, const d20::SessionConfig& config,
-                           session::feedback::Callbacks callbacks, session::SessionLogger& log,
-                           d20::Timeouts& timeouts) :
+                           std::optional<d2::PauseContext>& pause_ctx, session::feedback::Callbacks callbacks,
+                           session::SessionLogger& log, d20::Timeouts& timeouts) :
     message_exchange(output_view),
     ctx(std::move(callbacks), log, make_d2_config(config), pause_ctx, active_control_event, message_exchange, timeouts),
     fsm(ctx.create_state<d2::state::SessionSetup>()) {
@@ -89,16 +89,7 @@ void D2SeccEngine::on_packet(io::v2gtp::PayloadType, const io::StreamInputView& 
     // All ISO 15118-2 messages share the single SAP payload type; disambiguation happens at decode.
     message_exchange.set_request(std::make_unique<message_2::Variant>(view));
 
-    // A state may transition without consuming the request (its own message ended a loop and a
-    // different message type arrived); in that case re-feed so the new state handles it. Bounded to
-    // avoid any accidental ping-pong.
-    for (int guard = 0; guard < 16; ++guard) {
-        const auto res = fsm.feed(d2::Event::V2GTP_MESSAGE);
-        if (res.transitioned() and message_exchange.has_request() and not is_finished()) {
-            continue;
-        }
-        break;
-    }
+    drive_request(fsm, message_exchange, d2::Event::V2GTP_MESSAGE);
 }
 
 void D2SeccEngine::on_control_event(const d20::ControlEvent& event) {

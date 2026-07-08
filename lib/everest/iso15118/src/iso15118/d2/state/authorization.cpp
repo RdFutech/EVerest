@@ -3,6 +3,7 @@
 #include <iso15118/d2/state/authorization.hpp>
 
 #include <iso15118/d2/state/charge_parameter_discovery.hpp>
+#include <iso15118/d2/state/session_stop.hpp>
 
 #include <iso15118/detail/d2/state/authorization.hpp>
 #include <iso15118/detail/helper.hpp>
@@ -14,12 +15,13 @@ constexpr uint32_t TIMEOUT_EIM_ONGOING_MS = 60000;
 } // namespace
 
 message_2::AuthorizationResponse handle_request([[maybe_unused]] const message_2::AuthorizationRequest& req,
-                                                const dt::SessionId& session_id, bool authorized,
-                                                bool timeout_reached) {
+                                                const dt::SessionId& session_id, bool authorized, bool timeout_reached,
+                                                bool rejected) {
     message_2::AuthorizationResponse res;
     res.header.session_id = session_id;
 
-    if (timeout_reached) {
+    if (timeout_reached or rejected) {
+        // A rejected authorization must not spin Ongoing forever (EvseV2G din_server.cpp:482-489).
         res.response_code = dt::ResponseCode::FAILED;
         res.evse_processing = dt::EVSEProcessing::Finished;
         return res;
@@ -38,6 +40,7 @@ Result Authorization::feed(Event ev) {
     if (ev == Event::CONTROL_MESSAGE) {
         if (const auto* control = m_ctx.get_control_event<d20::AuthorizationResponse>()) {
             m_ctx.authorized = static_cast<bool>(*control);
+            auth_response_received = true;
         }
         return {};
     }
@@ -54,11 +57,21 @@ Result Authorization::feed(Event ev) {
         return {};
     }
 
+    // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
+    }
+
     const auto variant = m_ctx.pull_request();
 
     const auto req = variant->get_if<message_2::AuthorizationRequest>();
     if (req == nullptr) {
         m_ctx.log("expected AuthorizationReq! But code type id: %d", variant->get_type());
+        message_2::AuthorizationResponse res;
+        res.header.session_id = m_ctx.get_session_id();
+        res.response_code = dt::ResponseCode::FAILED_SequenceError;
+        res.evse_processing = dt::EVSEProcessing::Finished;
+        m_ctx.respond(res);
         m_ctx.session_stopped = true;
         return {};
     }
@@ -69,7 +82,9 @@ Result Authorization::feed(Event ev) {
         first_req_msg = false;
     }
 
-    const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.authorized, timeout_ongoing_reached);
+    const bool rejected = auth_response_received and not m_ctx.authorized;
+    const auto res =
+        handle_request(*req, m_ctx.get_session_id(), m_ctx.authorized, timeout_ongoing_reached, rejected);
     m_ctx.respond(res);
 
     if (res.response_code >= dt::ResponseCode::FAILED) {

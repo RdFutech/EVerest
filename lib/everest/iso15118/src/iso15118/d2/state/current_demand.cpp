@@ -4,6 +4,9 @@
 
 #include <iso15118/d2/state/power_delivery.hpp>
 
+#include <iso15118/message/common_types.hpp>
+#include <iso15118/message/dc_charge_loop.hpp>
+
 #include <iso15118/detail/d2/state/current_demand.hpp>
 #include <iso15118/detail/helper.hpp>
 
@@ -12,6 +15,32 @@ namespace iso15118::d2::state {
 using dt::from_physical_value;
 using dt::to_physical_value;
 using dt::Unit;
+
+namespace {
+
+namespace m20dt = message_20::datatypes;
+
+// Forward the EV setpoint (target V/I) and any per-loop maxima so the DC power supply follows the EV.
+// Reuses the d20 dc_charge_loop_req path (Scheduled_DC_CLReqControlMode -> publish_dc_ev_target_voltage_current
+// / publish_dc_ev_maximum_limits), mirroring EvseV2G iso_server.cpp:467-471.
+void forward_ev_setpoint(const message_2::CurrentDemandRequest& req, const session::Feedback& feedback) {
+    m20dt::Scheduled_DC_CLReqControlMode mode{};
+    mode.target_voltage = m20dt::from_float(static_cast<float>(from_physical_value(req.ev_target_voltage)));
+    mode.target_current = m20dt::from_float(static_cast<float>(from_physical_value(req.ev_target_current)));
+
+    // The module publishes the maxima only when all three are present, so set them as a unit.
+    if (req.ev_maximum_voltage_limit.has_value() and req.ev_maximum_current_limit.has_value() and
+        req.ev_maximum_power_limit.has_value()) {
+        mode.max_voltage = m20dt::from_float(static_cast<float>(from_physical_value(*req.ev_maximum_voltage_limit)));
+        mode.max_charge_current =
+            m20dt::from_float(static_cast<float>(from_physical_value(*req.ev_maximum_current_limit)));
+        mode.max_charge_power = m20dt::from_float(static_cast<float>(from_physical_value(*req.ev_maximum_power_limit)));
+    }
+
+    feedback.dc_charge_loop_req(session::feedback::DcReqControlMode{mode});
+}
+
+} // namespace
 
 message_2::CurrentDemandResponse handle_request(const message_2::CurrentDemandRequest& req,
                                                 const dt::SessionId& session_id, const d2::SessionConfig& config,
@@ -78,6 +107,8 @@ Result CurrentDemand::feed(Event ev) {
         m_ctx.feedback.signal(session::feedback::Signal::CHARGE_LOOP_STARTED);
         first_response = false;
     }
+
+    forward_ev_setpoint(req, m_ctx.feedback);
 
     const auto res = handle_request(req, m_ctx.get_session_id(), m_ctx.session_config, m_ctx.present_voltage,
                                     m_ctx.present_current, m_ctx.sa_schedule_tuple_id, m_ctx.charger_stop_requested);

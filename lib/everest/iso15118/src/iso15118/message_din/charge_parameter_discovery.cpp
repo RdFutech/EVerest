@@ -106,19 +106,78 @@ template <> void convert(const ChargeParameterDiscoveryRequest& in, struct din_C
     }
 }
 
+static void convert(const struct din_SAScheduleListType& in, datatypes::SAScheduleList& out) {
+    for (uint16_t t = 0; t < in.SAScheduleTuple.arrayLen and t < din_SAScheduleTupleType_5_ARRAY_SIZE; ++t) {
+        const auto& in_tuple = in.SAScheduleTuple.array[t];
+        auto& out_tuple = out.emplace_back();
+        out_tuple.sa_schedule_tuple_id = in_tuple.SAScheduleTupleID;
+        out_tuple.pmax_schedule_id = in_tuple.PMaxSchedule.PMaxScheduleID;
+        for (uint16_t e = 0; e < in_tuple.PMaxSchedule.PMaxScheduleEntry.arrayLen and
+                             e < din_PMaxScheduleEntryType_5_ARRAY_SIZE;
+             ++e) {
+            const auto& in_entry = in_tuple.PMaxSchedule.PMaxScheduleEntry.array[e];
+            auto& out_entry = out_tuple.pmax_schedule.emplace_back();
+            out_entry.start = in_entry.RelativeTimeInterval.start;
+            out_entry.duration = in_entry.RelativeTimeInterval.duration;
+            out_entry.p_max = in_entry.PMax;
+        }
+    }
+}
+
+static void convert(const datatypes::SAScheduleList& in, struct din_SAScheduleListType& out) {
+    init_din_SAScheduleListType(&out);
+    uint16_t tuple_count = 0;
+    for (const auto& in_tuple : in) {
+        if (tuple_count >= din_SAScheduleTupleType_5_ARRAY_SIZE) {
+            break;
+        }
+        auto& out_tuple = out.SAScheduleTuple.array[tuple_count];
+        init_din_SAScheduleTupleType(&out_tuple);
+        out_tuple.SAScheduleTupleID = in_tuple.sa_schedule_tuple_id;
+        out_tuple.PMaxSchedule.PMaxScheduleID = in_tuple.pmax_schedule_id;
+        // [V2G-DC-554] SalesTariff shall not be used in DIN 70121.
+        out_tuple.SalesTariff_isUsed = 0;
+
+        uint16_t entry_count = 0;
+        for (const auto& in_entry : in_tuple.pmax_schedule) {
+            if (entry_count >= din_PMaxScheduleEntryType_5_ARRAY_SIZE) {
+                break;
+            }
+            auto& out_entry = out_tuple.PMaxSchedule.PMaxScheduleEntry.array[entry_count];
+            init_din_PMaxScheduleEntryType(&out_entry);
+            out_entry.PMax = in_entry.p_max;
+            out_entry.RelativeTimeInterval.start = in_entry.start;
+            out_entry.RelativeTimeInterval.duration = in_entry.duration;
+            out_entry.RelativeTimeInterval.duration_isUsed = 1; // Must be used in DIN
+            CB_SET_USED(out_entry.RelativeTimeInterval);
+            out_entry.TimeInterval_isUsed = 0;
+            ++entry_count;
+        }
+        out_tuple.PMaxSchedule.PMaxScheduleEntry.arrayLen = entry_count;
+        ++tuple_count;
+    }
+    out.SAScheduleTuple.arrayLen = tuple_count;
+}
+
 template <> void convert(const struct din_ChargeParameterDiscoveryResType& in, ChargeParameterDiscoveryResponse& out) {
     cb_convert_enum(in.ResponseCode, out.response_code);
     cb_convert_enum(in.EVSEProcessing, out.evse_processing);
+    if (in.SAScheduleList_isUsed) {
+        convert(in.SAScheduleList, out.sa_schedule_list.emplace());
+    }
     if (in.DC_EVSEChargeParameter_isUsed) {
         convert(in.DC_EVSEChargeParameter, out.dc_evse_charge_parameter.emplace());
     }
-    // SAScheduleList is decoded tolerantly and intentionally ignored here
 }
 
 template <> void convert(const ChargeParameterDiscoveryResponse& in, struct din_ChargeParameterDiscoveryResType& out) {
     init_din_ChargeParameterDiscoveryResType(&out);
     cb_convert_enum(in.response_code, out.ResponseCode);
     cb_convert_enum(in.evse_processing, out.EVSEProcessing);
+    if (in.sa_schedule_list) {
+        convert(in.sa_schedule_list.value(), out.SAScheduleList);
+        CB_SET_USED(out.SAScheduleList);
+    }
     if (in.dc_evse_charge_parameter) {
         convert(in.dc_evse_charge_parameter.value(), out.DC_EVSEChargeParameter);
         CB_SET_USED(out.DC_EVSEChargeParameter);

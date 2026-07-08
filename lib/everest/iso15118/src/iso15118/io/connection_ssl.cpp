@@ -25,6 +25,7 @@
 #include <iso15118/detail/io/helper_ssl.hpp>
 #include <iso15118/detail/io/socket_helper.hpp>
 #include <iso15118/io/sdp_server.hpp>
+#include <iso15118/io/tls_ciphers.hpp>
 
 namespace std {
 template <> class default_delete<SSL> {
@@ -90,7 +91,7 @@ auto x509_name_oneline(const X509_NAME* a, char* buf, int size) {
 
 // I found no get or callback function for the supported_versions extension, so I wrote my own parser.
 bool is_tls_1_3(const uint8_t* data, std::size_t remaining) {
-    if (data == nullptr) {
+    if (data == nullptr || remaining < 1) {
         return false;
     }
 
@@ -219,10 +220,6 @@ int private_key_callback(char* buf, int size, [[maybe_unused]] int rwflag, void*
 }
 
 SSL_CTX* init_ssl(const config::SSLConfig& ssl_config) {
-
-    // Note: openssl does not provide support for ECDH-ECDSA-AES128-SHA256 anymore
-    static constexpr auto TLS1_2_CIPHERSUITES = "ECDHE-ECDSA-AES128-SHA256";
-    static constexpr auto TLS1_3_CIPHERSUITES = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256";
 
     const SSL_METHOD* method = TLS_server_method();
     const auto ctx = SSL_CTX_new(method);

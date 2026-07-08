@@ -47,4 +47,24 @@ public:
     virtual void request_shutdown() = 0;
 };
 
+namespace detail {
+// Upper bound on the number of successive state transitions triggered by a single decoded request.
+constexpr int SECC_REFEED_BOUND = 8;
+} // namespace detail
+
+// Feed a decoded request into the FSM and re-feed it while a resting state defers the still-pending
+// request to the state it transitioned to (peek-and-divert without consuming, e.g. PreCharge ->
+// PowerDelivery or any resting state -> SessionStop). Shared by the d2, din and d20 SECC engines. The
+// loop exits as soon as a response has been staged (the safe exit condition) and is bounded to guard
+// against an accidental transition ping-pong.
+template <typename Fsm, typename Exchange, typename EventType>
+void drive_request(Fsm& fsm, Exchange& exchange, EventType message_event) {
+    auto res = fsm.feed(message_event);
+    for (int guard = 0; guard < detail::SECC_REFEED_BOUND and res.transitioned() and exchange.has_request() and
+                        not exchange.has_response();
+         ++guard) {
+        res = fsm.feed(message_event);
+    }
+}
+
 } // namespace iso15118

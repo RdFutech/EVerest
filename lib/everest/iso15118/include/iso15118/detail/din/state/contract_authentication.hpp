@@ -10,6 +10,7 @@ namespace dt = message_din::datatypes;
 
 // EIM: respond EVSEProcessing=Ongoing until authorized, then Finished (din_server.cpp
 // handle_din_contract_authentication).
-message_din::ContractAuthenticationResponse handle_request(bool authorized, const dt::SessionId& session_id);
+message_din::ContractAuthenticationResponse handle_request(bool authorized, const dt::SessionId& session_id,
+                                                           bool rejected = false);
 
 } // namespace iso15118::din::state

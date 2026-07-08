@@ -3,6 +3,7 @@
 #include <iso15118/din/state/service_discovery.hpp>
 
 #include <iso15118/din/state/service_payment_selection.hpp>
+#include <iso15118/din/state/session_stop.hpp>
 
 #include <iso15118/detail/din/state/service_discovery.hpp>
 #include <iso15118/detail/din/state/state_helper.hpp>
@@ -37,6 +38,11 @@ void ServiceDiscovery::enter() {
 Result ServiceDiscovery::feed(Event ev) {
     if (ev != Event::V2GTP_MESSAGE) {
         return {};
+    }
+
+    // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_din::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
     }
 
     const auto variant = m_ctx.pull_request();

@@ -23,6 +23,7 @@ target_sources(iso15118
 
         session/feedback.cpp
         session/ev_feedback.cpp
+        session/protocol.cpp
         session/iso.cpp
         session/ev.cpp
         session/ev_sap.cpp

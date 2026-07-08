@@ -157,10 +157,13 @@ public:
     // Runtime quantities driven by control events during the session.
     bool authorized{false};
     bool cable_check_done{false};
+    bool charger_stop_requested{false};
     float present_voltage{0.0f};
     float present_current{0.0f};
 
     bool session_stopped{false};
+    // DIN signals a pause only via a later re-join, so the SECC never sets session_paused (kept for the
+    // shared engine's is_finished()/is_paused() interface).
     bool session_paused{false};
 
 private:

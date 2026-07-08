@@ -16,6 +16,9 @@ struct Authorization : public StateBase {
 private:
     bool first_req_msg{true};
     bool timeout_ongoing_reached{false};
+    // The module distinguishes "pending" (no AuthorizationResponse control event yet) from "rejected"
+    // (an AuthorizationResponse{false} arrived) - mirrors the d20 SECC AuthStatus tri-state.
+    bool auth_response_received{false};
 };
 
 } // namespace iso15118::d2::state

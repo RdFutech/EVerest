@@ -29,4 +29,15 @@ SCENARIO("DIN SECC CurrentDemand state handling") {
             REQUIRE(res.evse_current_limit_achieved == false);
         }
     }
+
+    GIVEN("A charger-initiated stop") {
+        message_din::CurrentDemandRequest req;
+        req.header.session_id = session;
+
+        const auto res = din::state::handle_request(req, config, 400.0f, 125.0f, session, true);
+        THEN("EVSENotification StopCharging and EVSE_Shutdown are signalled") {
+            REQUIRE(res.dc_evse_status.evse_notification == dt::EvseNotification::StopCharging);
+            REQUIRE(res.dc_evse_status.evse_status_code == dt::DcEvseStatusCode::EVSE_Shutdown);
+        }
+    }
 }

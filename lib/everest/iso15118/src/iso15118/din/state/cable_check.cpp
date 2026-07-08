@@ -3,6 +3,7 @@
 #include <iso15118/din/state/cable_check.hpp>
 
 #include <iso15118/din/state/pre_charge.hpp>
+#include <iso15118/din/state/session_stop.hpp>
 
 #include <iso15118/detail/din/state/cable_check.hpp>
 #include <iso15118/detail/din/state/state_helper.hpp>
@@ -45,6 +46,11 @@ Result CableCheck::feed(Event ev) {
 
     if (ev != Event::V2GTP_MESSAGE) {
         return {};
+    }
+
+    // An EV aborting sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
+    if (m_ctx.peek_request_type() == message_din::Type::SessionStopReq) {
+        return m_ctx.create_state<SessionStop>();
     }
 
     const auto variant = m_ctx.pull_request();

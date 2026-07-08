@@ -12,6 +12,7 @@ endfunction()
 
 create_states_iso2_test_target(session_setup)
 create_states_iso2_test_target(service_discovery)
+create_states_iso2_test_target(service_detail)
 create_states_iso2_test_target(payment_service_selection)
 create_states_iso2_test_target(authorization)
 create_states_iso2_test_target(charge_parameter_discovery)
