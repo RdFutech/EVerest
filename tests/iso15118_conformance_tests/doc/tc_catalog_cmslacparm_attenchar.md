@@ -388,3 +388,105 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none. Uses PIXIT-like `par_SECC_attenuationDeviation`.
 - **SIL feasibility**: NEEDS-two-run-attenuation-compare — injection itself is FEASIBLE (rig `profile_db` is per-sound: run 1 at 25 dB, run 2 at 35 dB to emulate +10 dB attenuator), and replug is supported. Gap is orchestration: two full SLAC runs across an unplug/replug, capturing both `CM_ATTEN_CHAR.IND` lists and asserting mean(run2) - mean(run1) ~= par_SECC_attenuationDeviation. No existing multi-run compare primitive.
 - **Status**: TODO
+
+---
+
+# Appendix — ISO 15118-5 Annex B.1.1 "SECC control parts — AC specific control parts"
+
+Condensed from *SIST EN ISO 15118-5:2019* Annex B (normative) "Control part
+specification", §B.1.1 (printed pp.167–172). Annex B is the **TTCN-3 control
+part**: unlike the §8.3 description tables and the Annex C testcase bodies, it is
+the top-level *execution schedule* that says **which SECC test cases run, and
+under which PICS/PIXIT conditions**, when the SUT is an AC charger
+(`PICS_CMN_CMN_ChargingMode := aC`).
+
+Two AC control modules are defined; each is a `control { ... }` block of guarded
+`execute(TC_...())` statements:
+
+- `module AC_SECC_SLAC_Control` — the **good-case / positive** schedule.
+- `module AC_SECC_SLAC_Error_Control` — the **error/negative** schedule, split
+  into three PICS-gated test groups.
+
+> **Note on scope (important):** B.1.1 as printed is the *control part* — the
+> per-TC PICS/PIXIT selection logic reproduced below. It does **not** contain
+> the CP duty-cycle / EIM *behavior-function bodies* (`f_SECC_AC_TB_VTB_*`);
+> those live in the `TestBehavior_SECC_*` modules, which are **not** in the
+> extracted pages (same gap noted for the CMN TB bodies above). What B.1.1
+> authoritatively pins is the applicability gating each AC TC must honour, which
+> drives the AC SUT profile / PICS record — so it is captured here for the TC
+> implementer.
+
+## `AC_SECC_SLAC_Control` (good case)
+
+| Test case(s) | Guard condition (PICS/PIXIT) |
+|---|---|
+| `CmSlacParm_001`, `_002`, `_003` | unconditional |
+| `AC_CmSlacParm_001` | `InitialDutyCyle==dc5 && IdentificationMode==eIM && EIMDone==afterPlugin` |
+| `AC_CmSlacParm_003` | `InitialDutyCyle==dc100 && IdentificationMode==eIM && EIMDone==afterPlugin` |
+| `AC_CmSlacParm_004` | `IdentificationMode==eIM && EIMDone==beforePlugin` |
+| `CmSlacParm_008`, `_009` | unconditional |
+| `AttenuationCharacterization_001`, `_002`, `_003`, `_020` | unconditional |
+| `CmValidate_001`, `_002` | `CmValidate==cmValidate` |
+| `CmValidate_011`, `_012` | `CmValidate==cmValidate && ArchitectureValidationNotRequired` |
+| `CmSlacMatch_001`, `_003` | `CmValidate==none_` |
+| `CmSlacMatch_002`, `_004` | `CmValidate==cmValidate` |
+| `PLCLinkStatus_001` | `not PIXIT_CMN_CMN_CmAmpMap` |
+| `PLCLinkStatus_003`, `_004` | unconditional |
+| `AC_PLCLinkStatus_001` | `InitialDutyCyle==dc5 && IdentificationMode==eIM && EIMDone==duringSlac` |
+| `AC_PLCLinkStatus_002` | `Pause && CombinedTesting && PIXIT_WakeUp > PICS_WakeUp` |
+| `AC_PLCLinkStatus_003` | `Pause && CombinedTesting && PIXIT_WakeUp < PICS_WakeUp` |
+| `AC_PLCLinkStatus_008` | `not Pause && CombinedTesting` |
+| `AC_PLCLinkStatus_009` | `InitialDutyCyle==dc100 && IdentificationMode==eIM && EIMDone==duringSlac` |
+| `AC_PLCLinkStatus_010` | `Pause && CombinedTesting && PIXIT_WakeUp > PICS_WakeUp` |
+| `AC_PLCLinkStatus_012` | `Pause && CombinedTesting && PICS_WakeUp < par_SECC_T_step_X1 && PIXIT_WakeUp > PICS_WakeUp` |
+| `CmAmpMap_001`, `_006` | `InitiateCmAmpMap && PIXIT_CmAmpMap` |
+| `CmAmpMap_002`, `_007`, `_008` | `not InitiateCmAmpMap && PIXIT_CmAmpMap` |
+
+## `AC_SECC_SLAC_Error_Control` (negative), gated by three PICS groups
+
+**Test Group 1 — `if (PICS_CMN_CMN_SlacTimeouts)`:**
+- `CmSlacParm_004` (unconditional)
+- `AC_CmSlacParm_002` — guard `InitialDutyCyle==dc5 && IdentificationMode==eIM`
+- `AttenuationCharacterization_005`, `_012`
+- `CmValidate_003` (`CmValidate==cmValidate`)
+- `CmSlacMatch_005` (`CmValidate==none_`), `CmSlacMatch_006` (`CmValidate==cmValidate`)
+- `CmAmpMap_003` (`not InitiateCmAmpMap && PIXIT_CmAmpMap`)
+
+**Test Group 2 — `if (PICS_CMN_CMN_InvalidSlacDataFieldsAndMessages)`:**
+- `CmSlacParm_005`, `_006`
+- `AttenuationCharacterization_005..011`, `_013..018`
+- `CmValidate_004..010` (all `CmValidate==cmValidate`, except `_010` `==none_`)
+- `CmSlacMatch` odd `007..021` (`CmValidate==none_`); even `008..022` (`==cmValidate`)
+- `CmAmpMap_004` (`not InitiateCmAmpMap && PIXIT_CmAmpMap`), `_005` (`InitiateCmAmpMap && PIXIT_CmAmpMap`)
+
+**Test Group 3 — `if (PICS_CMN_CMN_InvalidStatesAndDutyCycles)`:**
+- `CmSlacParm_007`
+- `AttenuationCharacterization_019`
+- `CmValidate_013` (`CmValidate==cmValidate`)
+- `CmSlacMatch_023` (`CmValidate==none_`), `_024` (`==cmValidate`)
+- `PLCLinkStatus_002`, `_005` (unconditional)
+- `AC_PLCLinkStatus_004` — `Pause && CombinedTesting && PIXIT_WakeUp > PICS_WakeUp`
+- `AC_PLCLinkStatus_005` — `InitialDutyCyle==dc5`
+- `AC_PLCLinkStatus_006` — `InitialDutyCyle==dc5 && ConnectionLossHandling==optionA && IdentificationMode==eIM && EIMDone==afterPlugin`
+- `AC_PLCLinkStatus_007` — `InitialDutyCyle==dc5 && ConnectionLossHandling==optionB && IdentificationMode==eIM && EIMDone==afterPlugin`
+- `AC_PLCLinkStatus_011` — `InitialDutyCyle==dc100`
+
+## Takeaways for the AC SUT profile / TC implementer
+
+- The four `AC_CmSlacParm` TCs split on **`PIXIT_SECC_AC_InitialDutyCyle`**
+  (`dc5` vs `dc100`) and **`PICS_SECC_CMN_EIMDone`** (`afterPlugin`,
+  `beforePlugin`, `duringSlac`). The EVerest AC SUT here declares
+  `IdentificationMode := eIM` and, with `ac_hlc_use_5percent: true`, the
+  `dc5` initial-duty profile — i.e. `AC_CmSlacParm_001` (afterPlugin) and
+  `AC_CmSlacParm_002` (the 5%-fallback / oscillator-shutdown timeout TC) are the
+  primary in-profile AC CmSlacParm cases; `_003` needs a `dc100` profile and
+  `_004` needs `EIMDone := beforePlugin`.
+- `EIMDone := afterPlugin` is satisfied natively by the SUT's DummyTokenProvider
+  (it publishes the token on `SessionStarted`, i.e. right after plug-in).
+  `beforePlugin` (AC_CmSlacParm_004) and precisely-timed `duringSlac`
+  (AC_PLCLinkStatus_001/009) require injecting the authorization at a controlled
+  moment, which the current rig does not expose (see the EIM-timing note in the
+  harness/report).
+- Everything under `Pause`/`CombinedTesting` (AC_PLCLinkStatus_002/003/004/008/
+  010/012) additionally needs a full V2G session + SessionStop(Pause) + BCB
+  toggle / +12 V monitoring, which is beyond the SLAC-only rig.

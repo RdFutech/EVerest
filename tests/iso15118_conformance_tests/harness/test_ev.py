@@ -78,6 +78,23 @@ class ConformanceTestEv:
         self.slac_states = []
         self.session_events = []
 
+        # Timestamped control-pilot history: an append-only log of SUT-driven CP
+        # changes, used by the AC TCs to measure duty-cycle sequences over time
+        # (T_step_EF, 5%/nominal/X1 transitions, 5%-fallback counting). Each
+        # entry is a 4-tuple (t_monotonic, kind, value, prev):
+        #   kind "duty":  value = new cp_pwm_duty_cycle (%), prev = previous duty
+        #                 (only appended when the duty actually CHANGES);
+        #   kind "event": value = bsp_event state string (e.g. "F"), prev = None.
+        # CP-state semantics as the cb_tandem_sim CP-wire model exposes them on
+        # the EV side (see applications/cb_tandem_sim/src/bsp_bridge.cpp):
+        #   duty == 100  -> X1 (static +12V, no PWM / oscillator "off");
+        #   duty ~= 5    -> X2 5% HLC digital signal;
+        #   8 <= duty <= 97 -> X2 nominal PWM;
+        #   duty == 0    -> CP State E or F step. Only cp_state_F additionally
+        #                   emits a bsp_event "F"; cp_state_E is observable ONLY
+        #                   as duty 0 (the sim publishes no EV bsp_event for E).
+        self.cp_history = []
+
         # Timing measurements recorded during the test, harvested by the
         # conformance-metadata fixture in conftest.py. Each entry is the dict
         # shape the report generator consumes (see suite README contract).
@@ -116,9 +133,14 @@ class ConformanceTestEv:
     def setup_subscriptions(self):
         self.probe.subscribe_variable(self._ev_bsp, "bsp_measurement",
                                       self._on_bsp_measurement)
+        self.probe.subscribe_variable(self._ev_bsp, "bsp_event",
+                                      self._on_bsp_event)
         self.probe.subscribe_variable(self._slac, "state", self._on_slac_state)
         self.probe.subscribe_variable(self._evse_manager, "session_event",
                                       self._on_session_event)
+
+    # Duty deltas below this (%) are treated as float noise, not a real change.
+    _DUTY_EPS = 0.01
 
     def _on_bsp_measurement(self, msg):
         try:
@@ -127,7 +149,22 @@ class ConformanceTestEv:
             duty = None
         if duty is not None:
             with self._lock:
+                prev = self._duty
+                if prev is None or abs(duty - prev) > self._DUTY_EPS:
+                    self.cp_history.append(
+                        (time.monotonic(), "duty", duty, prev))
                 self._duty = duty
+
+    def _on_bsp_event(self, msg):
+        # var type is /board_support_common#/BspEvent -> {"event": "<A..F>"}.
+        try:
+            event = msg.get("event")
+        except AttributeError:
+            event = msg if isinstance(msg, str) else None
+        if event is not None:
+            with self._lock:
+                self.cp_history.append((time.monotonic(), "event", event, None))
+            logger.info("EV-side CP bsp_event -> %s", event)
 
     def _on_slac_state(self, msg):
         # var type is a plain string enum (UNMATCHED/MATCHING/MATCHED)
@@ -170,16 +207,87 @@ class ConformanceTestEv:
             f"SECC slac state '{state}' not reached within {timeout_s}s; "
             f"observed {self.slac_states}")
 
-    async def _wait_for_duty(self, target=5.0, tol=1.5, timeout_s=15.0):
+    def clear_cp_history(self):
+        """Discard the accumulated CP history (and the last-seen duty used for
+        change detection). Call at the start of an AC observation window so the
+        subsequent duty_periods()/wait_for_* only see fresh SUT-driven CP
+        activity."""
+        with self._lock:
+            self.cp_history = []
+            self._duty = None
+
+    def duty_periods(self):
+        """Derived list of (duty_value, t_start, t_end) periods from the CP
+        history, one per distinct duty level, in order. t_end is the monotonic
+        time of the next duty change; the final (ongoing) period has t_end=None.
+
+        Lets a test measure a period's length (e.g. a duty==0 CP E/F step must
+        last T_step_EF = 4..8 s) and count 5%-fallback sequences (AC_CmSlacParm
+        _002: number of 5% duty periods limited to 2, then oscillator shutdown =
+        a final duty 100% (X1) or 0). bsp_event entries are ignored here; use
+        wait_for_cp_event()/cp_history for those."""
+        with self._lock:
+            duty_log = [(t, v) for (t, kind, v, _prev) in self.cp_history
+                        if kind == "duty"]
+        periods = []
+        for i, (t, v) in enumerate(duty_log):
+            t_end = duty_log[i + 1][0] if i + 1 < len(duty_log) else None
+            periods.append((v, t, t_end))
+        return periods
+
+    async def wait_for_duty(self, target_pct, tol=1.5, timeout_s=15.0):
+        """Wait until the SUT-driven CP PWM duty is within +/-tol of target_pct.
+        Returns the observed duty. Public generalization of _wait_for_duty:
+        target 5 (X2 5%), 100 (X1), 0 (E/F step); for the nominal RANGE use
+        wait_for_nominal_duty()."""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             d = self.duty
-            if d is not None and abs(d - target) <= tol:
+            if d is not None and abs(d - target_pct) <= tol:
                 return d
             await asyncio.sleep(0.1)
         raise TimeoutError(
-            f"CP PWM duty ~{target}% not observed within {timeout_s}s "
-            f"(last={self.duty})")
+            f"CP PWM duty ~{target_pct}% (tol {tol}) not observed within "
+            f"{timeout_s}s (last={self.duty})")
+
+    async def wait_for_nominal_duty(self, timeout_s=15.0, lo=8.0, hi=97.0):
+        """Wait until the SUT applies a NOMINAL CP PWM duty, i.e. in the IEC
+        61851 nominal range [lo, hi] (default 8..97 %), which excludes the 5%
+        HLC signal and 100% X1. Returns the observed duty."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            d = self.duty
+            if d is not None and lo <= d <= hi:
+                return d
+            await asyncio.sleep(0.1)
+        raise TimeoutError(
+            f"nominal CP PWM duty in [{lo},{hi}]% not observed within "
+            f"{timeout_s}s (last={self.duty})")
+
+    async def wait_for_cp_event(self, state, timeout_s=15.0):
+        """Wait for a SUT-driven CP bsp_event equal to ``state`` (e.g. "F").
+        Returns the monotonic time it was observed.
+
+        NOTE: the cb_tandem_sim CP-wire model only emits an EV-side bsp_event
+        for cp_state_F; a CP State E step is observable only as a duty==0 period
+        (use wait_for_duty(0)/duty_periods()), not as an event."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._lock:
+                for (t, kind, value, _prev) in self.cp_history:
+                    if kind == "event" and value == state:
+                        return t
+            await asyncio.sleep(0.1)
+        with self._lock:
+            seen = [v for (_t, kind, v, _p) in self.cp_history
+                    if kind == "event"]
+        raise TimeoutError(
+            f"CP bsp_event '{state}' not observed within {timeout_s}s "
+            f"(events seen: {seen})")
+
+    async def _wait_for_duty(self, target=5.0, tol=1.5, timeout_s=15.0):
+        # Backward-compatible thin wrapper over wait_for_duty (used by plug_in).
+        return await self.wait_for_duty(target, tol=tol, timeout_s=timeout_s)
 
     # -- low level frame TX ------------------------------------------------
     def _dst(self):

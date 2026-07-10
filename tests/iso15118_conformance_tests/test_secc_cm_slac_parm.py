@@ -229,62 +229,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_009():
 
 
 # ---------------------------------------------------------------------------
-# §8.3.1.2 AC-specific CmSlacParm test cases.
-# These require an AC HLC SUT config (this suite runs DC,
-# config-test-conformance-dc.yaml, so SUT_PICS["charging_mode"] == "DC") plus
-# SUT-side observables the rig does not expose (CP E/F transition detection,
-# nominal/5 %/100 % duty detection, EIM authorization hooks, fallback-sequence
-# counting, oscillator-shutdown detection). They are therefore NOT APPLICABLE
-# here. The runtime skip_unless("charging_mode", "AC") gate keeps them as proper
-# NOT RUN rows (no EVerest boot: they do not request conformance_ev).
-# NOTE: these become implementable once an AC HLC SUT config and the AC CP-E/F /
-# duty-detection observables are added to the rig.
+# §8.3.1.2 AC-specific CmSlacParm test cases (TC_SECC_AC_VTB_CmSlacParm_001..004)
+# live in test_secc_ac_cm_slac_parm.py, which runs against the AC SUT config
+# (config-test-conformance-ac.yaml). They are intentionally NOT stubbed here so
+# each TC row appears exactly once in the conformance report.
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_cm_slac_parm_001():
-    """TC_SECC_AC_VTB_CmSlacParm_001.
-
-    Test objective: Test System executes GoodCase procedure, indicates the
-    initial CP State B, waits for 5 % duty cycle and executes successful EIM
-    process. Test System then checks that a nominal duty cycle can be detected
-    after SUT changes CP State to E or F for T_step_EF. Furthermore a successful
-    SLAC matching process shall be performed afterwards.
-    """
-    pics.skip_unless("charging_mode", "AC")
-
-
-async def test_tc_secc_ac_vtb_cm_slac_parm_002():
-    """TC_SECC_AC_VTB_CmSlacParm_002.
-
-    Test objective: Test System executes GoodCase procedure, indicates the
-    initial CP State B transition and waits for 5 % duty cycle fallback if the
-    TT_EVSE_SLAC_init timer has expired and no CM_SLAC_PARM.REQ messages was
-    sent before. Test System then counts the number of fallback sequences. Test
-    System then checks that a 5 % duty cycle can be detected after SUT changes
-    CP State to E or F for T_step_EF and whether this sequence is limited to 2
-    retries by the SUT. When the repetition limit is reached, the Test System
-    checks if the SUT is initiating a oscillator shutdown.
-    """
-    pics.skip_unless("charging_mode", "AC")
-
-
-async def test_tc_secc_ac_vtb_cm_slac_parm_003():
-    """TC_SECC_AC_VTB_CmSlacParm_003.
-
-    Test objective: Test System executes GoodCase procedure, indicates the
-    initial CP State B waits for 100 % duty cycle and executes successful EIM
-    process. Test System then checks that a nominal duty cycle can be detected
-    after SUT changes CP State to E or F for T_step_EF. Furthermore a successful
-    SLAC matching process shall be performed afterwards.
-    """
-    pics.skip_unless("charging_mode", "AC")
-
-
-async def test_tc_secc_ac_vtb_cm_slac_parm_004():
-    """TC_SECC_AC_VTB_CmSlacParm_004.
-
-    Test objective: Test System executes successful EIM process before plug-in,
-    the GoodCase procedure and indicates the initial CP State B. Test System
-    then checks that a nominal duty cycle can be detected. Furthermore a
-    successful SLAC matching process shall be performed afterwards.
-    """
-    pics.skip_unless("charging_mode", "AC")

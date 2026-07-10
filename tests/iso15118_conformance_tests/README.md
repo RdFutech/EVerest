@@ -311,11 +311,13 @@ steps, expected results, applicability) live in `doc/tc_catalog_*.md`:
 
 | Group (§) | File | Coverage |
 |---|---|---|
-| CmSlacParm (§8.3.1) | `test_secc_cm_slac_parm.py` | CMN 001-007 pass; 008/009 N/A (`par_SECC_waitForPlugin` unsupported); AC 001-004 N/A (DC SUT) |
+| CmSlacParm (§8.3.1) | `test_secc_cm_slac_parm.py` | CMN 001-007 pass; 008/009 N/A (`par_SECC_waitForPlugin` unsupported); AC TCs in `test_secc_ac_cm_slac_parm.py` |
 | AttenuationCharacterization (§8.3.2) | `test_secc_atten_char.py` | 001-020 all pass (020 is SIL-only: uses the sim's runtime attenuation control as RF-attenuator stand-in) |
 | CmValidate (§8.3.3) | `test_secc_cm_validate.py` | 010 pass (SECC correctly answers `CM_VALIDATE.CNF result=0x03` as a no-validation SUT); 001-009/011-013 N/A (`PIXIT CmValidate := none_`) |
 | CmSlacMatch (§8.3.4) | `test_secc_cm_slac_match.py` | odd 001-023 (no-validation variants) all pass; even 002-024 N/A (with-validation variants) |
-| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py` | CMN 001-005 pass (incl. 5-parallel-sessions and NMK link-loss); AC 001-012 N/A (DC SUT); DC 001-007 NOT IMPLEMENTED (need the V2G-session test layer, planned with the -4 work) |
+| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py` | CMN 001-005 pass (incl. 5-parallel-sessions and NMK link-loss); AC TCs in `test_secc_ac_plc_link_status.py`; DC 001-007 NOT IMPLEMENTED (need the V2G-session test layer, planned with the -4 work) |
+| AC CmSlacParm (§8.3.1.2) | `test_secc_ac_cm_slac_parm.py` | runs against `config-test-conformance-ac.yaml`; 001/002 xfail = genuine deviations (no EIM->E/F->nominal fallback; no 2-retry limit / oscillator shutdown in the AC 5% error routine); 003 N/A (dc100); 004 NOT IMPLEMENTED (EIM-before-plugin timing) |
+| AC PLCLinkStatus (§8.3.5.2) | `test_secc_ac_plc_link_status.py` | 005/006 pass (NMK connection loss -> CP E/F for T_step_EF, Option A); 007/011 N/A; 001/009 NOT IMPLEMENTED (EIM timing); rest NOT IMPLEMENTED (V2G-session layer) |
 | CmAmpMap (§8.3.6) | `test_secc_cm_amp_map.py` | 001-008 N/A (`PIXIT CmAmpMap = false`; 001/008 additionally need RF/carrier measurement equipment) |
 
 Notable conformance notes discovered by this suite:

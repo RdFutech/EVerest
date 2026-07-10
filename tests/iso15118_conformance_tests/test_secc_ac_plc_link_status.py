@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Pionix GmbH and Contributors to EVerest
+"""
+ISO 15118-5 SECC conformance tests, section 8.3.5.2 -- AC-specific PLCLinkStatus.
+
+Test System is the pytest process; the SUT is a full EVerest AC charger
+(config-test-conformance-ac.yaml). See conftest.py for the environment / probe /
+PLC-link fixtures.
+
+These TCs observe the SUT-driven AC control pilot (5% / nominal / X1 / E-F,
+T_step_EF) via the CP-history APIs on the ConformanceTestEv. CP-wire semantics
+(cb_tandem_sim bsp_bridge): duty==100 -> X1 (oscillator off); duty~=5 -> X2 5%
+HLC; 8<=duty<=97 -> X2 nominal PWM; duty==0 -> CP State E/F step (only F emits a
+bsp_event "F").
+
+Implementability on this rig (ISO 15118-5 Annex B.1.1 AC control part):
+  * AC_PLCLinkStatus_005, _006 : connection-loss -> CP E/F cycle (Option A).
+    IMPLEMENTED -- link-down is driven via a mismatching NMK (set_key) and the
+    resulting CP E/F step is observed on the CP history.
+  * AC_PLCLinkStatus_001, _009 : EIMDone := duringSlac. NOT IMPLEMENTED (rig
+    exposes no probe-provided EIM token timing; only afterPlugin is native).
+  * AC_PLCLinkStatus_007 : ConnectionLossHandling := optionB. NOT APPLICABLE --
+    this SUT implements Option A (CP E/F step) for AC connection loss.
+  * AC_PLCLinkStatus_011 : dc100 profile. NOT APPLICABLE -- this SUT is a dc5
+    profile (ac_hlc_use_5percent=true).
+  * AC_PLCLinkStatus_002, _003, _004, _008, _010, _012 : require the V2G-session
+    test layer (SessionStop pause/terminate, SDP, BCB toggle, +12 V monitoring).
+    NOT IMPLEMENTED.
+"""
+
+import asyncio
+import logging
+import os
+import time
+
+import pytest
+
+from everest.testing.core_utils.common import Requirement
+
+from harness.slac_messages import Defs
+from harness.pics import Timers, skip_not_applicable, skip_not_implemented
+
+logger = logging.getLogger(__name__)
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.xdist_group(name="iso15118_5_slac_conformance"),
+    pytest.mark.everest_core_config("config-test-conformance-ac.yaml"),
+    pytest.mark.probe_module(connections={
+        "ev_bsp": [Requirement("ev_bsp", "main")],
+        "slac": [Requirement("slac", "main")],
+        "evse_manager": [Requirement("connector_1", "evse")],
+    }),
+]
+
+RUN_ID = bytes([0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18])
+
+# Pure ISO 15118-3 Annex A budgets (seconds).
+TT_MATCH_JOIN_S = Timers.TT_MATCH_JOIN_MS / 1000.0    # 12.0 s
+T_STEP_EF_MIN_S = Timers.T_STEP_EF_MIN_MS / 1000.0    # 4.0 s
+T_STEP_EF_MAX_S = Timers.T_STEP_EF_MAX_MS / 1000.0    # 8.0 s
+
+# SIL margin: on-wire budgets plus MQTT/stack propagation (SLAC link-status poll
+# -> EvseManager error routine -> CP wire). Applied to assertion windows only.
+SIL_TIMING_MARGIN_S = 1.0
+# The MatchedState link-status poll interval the SUT is configured with
+# (EvseSlac link_status.poll_in_matched_state_ms default = 1000 ms): the SUT
+# needs up to one poll to notice the link is down before starting the routine.
+POLL_IN_MATCHED_S = 1.0
+# Window to observe the SUT-driven CP E/F step after a connection loss: link-down
+# detection (poll) + the error routine reaching the E/F step, plus SIL margin.
+CONN_LOSS_EF_WINDOW_S = POLL_IN_MATCHED_S + 6.0 + SIL_TIMING_MARGIN_S
+
+
+def _random_nmk(exclude: bytes) -> bytes:
+    """A random 16-byte NMK distinct from ``exclude``."""
+    while True:
+        nmk = os.urandom(Defs.NMK_LEN)
+        if nmk != bytes(exclude):
+            return nmk
+
+
+async def _wait_until_left_matched(ev, timeout_s):
+    """Poll the SECC slac state until it is no longer MATCHED. Returns the
+    elapsed seconds. Assumes the state is MATCHED when called."""
+    t0 = time.monotonic()
+    deadline = t0 + timeout_s
+    while time.monotonic() < deadline:
+        if ev.slac_state() != "MATCHED":
+            return time.monotonic() - t0
+        await asyncio.sleep(0.05)
+    raise TimeoutError(
+        f"SECC did not leave MATCHED within {timeout_s}s "
+        f"(history {ev.slac_states})")
+
+
+async def _connection_loss_ef_cycle(ev):
+    """Shared body for AC_PLCLinkStatus_005/_006: bring up a matched AVLN, then
+    force a connection loss by programming a mismatching NMK, and assert the SUT
+    runs the AC error routine -- CP E/F step for T_step_EF, then back to X1/X2 --
+    and leaves the logical network."""
+    res = await ev.good_case(up_to="matched", run_id=RUN_ID)
+    await ev.wait_for_slac_state(
+        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
+    matched_nmk = res["match_cnf"].nmk
+
+    # Fresh CP-history window: only the connection-loss activity from here on.
+    ev.clear_cp_history()
+
+    # Initiate the connection loss: program a DIFFERENT random NMK on the EV
+    # modem so the two modems no longer share the AVLN key -> the HPGP link
+    # drops. The SUT's MatchedState link-status poll detects it and requests the
+    # error routine.
+    new_nmk = _random_nmk(exclude=matched_nmk)
+    await ev.set_key(nmk=new_nmk)
+
+    # The SUT applies CP State E or F for T_step_EF (observed as a duty==0 step,
+    # F emitting a bsp_event) and then switches to X1 or X2 afterwards.
+    await ev.wait_for_cp_event("F", timeout_s=CONN_LOSS_EF_WINDOW_S)
+    left_s = await _wait_until_left_matched(
+        ev, timeout_s=CONN_LOSS_EF_WINDOW_S)
+    logger.info("SECC left MATCHED %.3fs after connection loss", left_s)
+
+    # Wait for the E/F (duty 0) step to complete and the SUT to return to a CP
+    # X1 (duty 100) or X2 (5%/nominal) duty afterwards -- i.e. any non-zero duty
+    # observed AFTER the duty==0 step.
+    return_deadline = time.monotonic() + \
+        T_STEP_EF_MAX_S + POLL_IN_MATCHED_S + SIL_TIMING_MARGIN_S
+    while time.monotonic() < return_deadline:
+        if any(abs(v) < 0.5 and t1 is not None
+               for (v, t0, t1) in ev.duty_periods()):
+            break  # the duty==0 (E/F) step has ended and a later duty followed
+        await asyncio.sleep(0.1)
+
+    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
+                  if abs(v) < 0.5 and t1 is not None]
+    assert ef_periods, "no CP E/F (duty 0) step observed after connection loss"
+    ev.record_measurement("T_step_EF on connection loss (AC)", ef_periods[0],
+                          budget_name=None)
+    assert T_STEP_EF_MIN_S - SIL_TIMING_MARGIN_S <= ef_periods[0] \
+        <= T_STEP_EF_MAX_S + SIL_TIMING_MARGIN_S, \
+        (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
+         f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
+    final_duty = ev.duty
+    assert final_duty is not None and abs(final_duty) > 0.5, \
+        f"SUT did not return to CP X1/X2 after the E/F step (duty {final_duty})"
+
+    # Restore the previous (matched) NMK on the Test System side.
+    await ev.set_key(nmk=matched_nmk)
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_005 / _006 -- connection-loss CP E/F cycle
+# ---------------------------------------------------------------------------
+async def test_tc_secc_ac_vtb_plc_link_status_005(conformance_ev):
+    """TC_SECC_AC_VTB_PLCLinkStatus_005.
+
+    Test objective: Test System executes GoodCase procedure (5 % duty cycle),
+    indicates the key at the local PLC node and then checks that the data link
+    connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT performs a CP State X2 to X1 to E/F
+    transition. Furthermore Test System checks that the SUT applies CP State E or
+    F for T_step_EF and will switch to CP State X1 or X2 afterwards.
+    """
+    await _connection_loss_ef_cycle(conformance_ev)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_006(conformance_ev):
+    """TC_SECC_AC_VTB_PLCLinkStatus_006.
+
+    Test objective: Test System executes GoodCase procedure (Nominal duty
+    cycle), indicates the key at the local PLC node and then checks that the data
+    link connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT performs a CP State X2 to X1 to E/F
+    transition. Furthermore Test System checks that the SUT applys CP State E or
+    F for T_step_EF and will switch to CP State X1 or X2 afterwards (Option A).
+    """
+    await _connection_loss_ef_cycle(conformance_ev)
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_001 / _009 -- EIMDone := duringSlac
+# ---------------------------------------------------------------------------
+_EIM_TIMING = ("requires probe-provided EIM token timing (DummyTokenProvider "
+               "authorizes only at session start = afterPlugin)")
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_001():
+    """TC_SECC_AC_VTB_PLCLinkStatus_001.
+
+    Test objective: Test System executes GoodCase procedure, initiates an EIM
+    authorization during the SLAC process, indicates the key at the local PLC
+    node and then checks that the data link connection is established within
+    'TT_match_join'. Test System then checks if the SUT has changed from 5 %
+    initial duty cycle to a nominal duty cycle during the matching process by
+    detecting X2(5 %) to X1(100 %) to X2(nominal) transition after successful
+    EIM process during the matching process.
+    """
+    skip_not_implemented(_EIM_TIMING)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_009():
+    """TC_SECC_AC_VTB_PLCLinkStatus_009.
+
+    Test objective: Test System executes GoodCase procedure, initiates an EIM
+    authorization during the SLAC process, indicates the key at the local PLC
+    node and then checks that the data link connection is established within
+    'TT_match_join'. Test System then checks if the SUT has changed from 100 %
+    initial duty cycle to a nominal duty cycle during the matching process by
+    detecting X1(100 %) to X2(nominal) transition after successful EIM process
+    during the matching process.
+    """
+    skip_not_implemented(_EIM_TIMING)
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_007 -- ConnectionLossHandling := optionB (N/A)
+# ---------------------------------------------------------------------------
+async def test_tc_secc_ac_vtb_plc_link_status_007():
+    """TC_SECC_AC_VTB_PLCLinkStatus_007.
+
+    Test objective: Test System executes GoodCase procedure (Nominal duty
+    cycle), indicates the key at the local PLC node and then checks that the data
+    link connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT stays in CP State X2 and will process the
+    start of a new matching process (Option B).
+    """
+    skip_not_applicable(
+        "requires PIXIT_SECC_AC_ConnectionLossHandling := optionB; this SUT "
+        "implements Option A (CP E/F step) for AC connection loss, see "
+        "TC_SECC_AC_VTB_PLCLinkStatus_005/_006")
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_011 -- dc100 profile (N/A)
+# ---------------------------------------------------------------------------
+async def test_tc_secc_ac_vtb_plc_link_status_011():
+    """TC_SECC_AC_VTB_PLCLinkStatus_011.
+
+    Test objective: Test System executes GoodCase procedure (100 % duty cycle),
+    indicates the key at the local PLC node and then checks that the data link
+    connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT performs a CP State X1 to E/F transition.
+    Furthermore Test System checks that the SUT applies CP State E or F for
+    T_step_EF and will switch to CP State X1 or X2 afterwards.
+    """
+    skip_not_applicable(
+        "requires PIXIT_SECC_AC_InitialDutyCyle := dc100; this SUT is a dc5 "
+        "profile (ac_hlc_use_5percent=true) and never applies a 100% initial "
+        "duty cycle")
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_002/_003/_004/_008/_010/_012 -- V2G-session layer
+# ---------------------------------------------------------------------------
+_V2G_LAYER = ("requires the V2G-session test layer (planned with the ISO 15118-4 "
+              "test work)")
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_002():
+    """TC_SECC_AC_VTB_PLCLinkStatus_002.
+
+    Test objective: Test System executes GoodCase procedure and initiates a
+    paused V2G communication session by sending a SessionStopReq message with the
+    current SessionID, ChargingSession 'Pause' and all additional mandatory
+    parameters. After 'PICS_CMN_CMN_WakeUp' Test System resumes the previously
+    paused session by initiating a BCB toggle and waits for successful data link
+    detection triggered by the SUT. Test System checks that the SUT shall not
+    turn off the +12 V supply during the sleeping phase. Furthermore Test System
+    checks the wake-up process (BCB toggle detection) and the successful data
+    link detection within 'par_T_conn_resume'.
+    """
+    skip_not_implemented(_V2G_LAYER)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_003():
+    """TC_SECC_AC_VTB_PLCLinkStatus_003.
+
+    Test objective: Test System executes GoodCase procedure and initiates a
+    paused V2G communication session by sending a SessionStopReq message with the
+    current SessionID, ChargingSession 'Pause' and all additional mandatory
+    parameters. After 'PIXIT_CMN_CMN_WakeUp' the SUT resumes the previously
+    paused session by initiating a B1/B2 transition. Test System checks that the
+    SUT shall not turn off the +12 V supply during the sleeping phase.
+    Furthermore Test System checks the wake-up process (initiating a B1/B2
+    transition) and the successful data link detection within 'par_T_conn_resume'
+    and the processing of the SDP procedure (SUT is ready for Binding process).
+    """
+    skip_not_implemented(_V2G_LAYER)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_004():
+    """TC_SECC_AC_VTB_PLCLinkStatus_004.
+
+    Test objective: Test System executes GoodCase procedure and initiates a
+    paused V2G communication session by sending a SessionStopReq message with the
+    current SessionID, ChargingSession 'Pause' and all additional mandatory
+    parameters. After 'PICS_CMN_CMN_WakeUp' Test System resumes the previously
+    paused session by initiating a BCB toggle and waits for failed link detection
+    (new logical network parameter was set from the Test System before). Test
+    System checks that the SUT shall not turn off the +12 V supply during the
+    sleeping phase. Furthermore Test System checks that the SUT applys CP State E
+    or F for T_step_EF and will process the start of a new matching process.
+    """
+    skip_not_implemented(_V2G_LAYER)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_008():
+    """TC_SECC_AC_VTB_PLCLinkStatus_008.
+
+    Test objective: Test System executes GoodCase procedure and initiates a
+    terminated V2G communication session by sending a SessionStopReq message with
+    the current SessionID, ChargingSession 'Terminate' and all additional
+    mandatory parameters and waits for a SessionStopRes message with the current
+    SessionID and all additional mandatory parameters. Furthermore Test System
+    checks if the SUT terminates the TCP connection after. Test System then
+    checks that the SUT leaves the logical network after 'TP_match_leave' by
+    using the CM_NW_STATS message sequence.
+    """
+    skip_not_implemented(_V2G_LAYER)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_010():
+    """TC_SECC_AC_VTB_PLCLinkStatus_010.
+
+    Test objective: Test System executes GoodCase procedure and initiates a
+    paused V2G communication session by sending a SessionStopReq message with the
+    current SessionID, ChargingSession 'Pause' and all additional mandatory
+    parameters. After 'PICS_CMN_CMN_WakeUp' Test System resumes the previously
+    paused session by initiating a BCB toggle. Test System checks that the SUT
+    shall not turn off the +12 V supply during the sleeping phase. Furthermore
+    Test System checks the wake-up process (BCB toggle detection), the B1/B2
+    transition by the oscillator and the processing of the SDP procedure (SUT is
+    ready for Binding process).
+    """
+    skip_not_implemented(_V2G_LAYER)
+
+
+async def test_tc_secc_ac_vtb_plc_link_status_012():
+    """TC_SECC_AC_VTB_PLCLinkStatus_012.
+
+    Test objective: Test System executes GoodCase procedure and initiates a
+    paused V2G communication session by sending a SessionStopReq message with the
+    current SessionID, ChargingSession 'Pause' and all additional mandatory
+    parameters. After 'PICS_CMN_CMN_WakeUp' < 'par_SECC_T_step_X1' Test System
+    resumes the previously paused session by initiating a BCB toggle. Test System
+    checks that the SUT shall not turn off the +12 V supply during the sleeping
+    phase. Furthermore Test System checks the wake-up process (BCB toggle
+    detection) and the B1/B2 transition by the oscillator. As a result of
+    'PICS_CMN_CMN_WakeUp' < 'par_SECC_T_step_X1', SUT shall signal B1/B2
+    transition earlier than 'par_SECC_T_step_X1' within B1.
+    """
+    skip_not_implemented(_V2G_LAYER)

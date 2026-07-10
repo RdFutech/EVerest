@@ -45,7 +45,14 @@ from harness.test_ev import ConformanceTestEv
 
 logger = logging.getLogger(__name__)
 
+# The suite runs against two SUT configs, selected per test MODULE via a
+# pytest.mark.everest_core_config(...) marker (everest-testing's core_config
+# fixture honours the closest marker, so each TC file picks its own): the DC
+# charger for the CMN/DC test cases and the AC charger for the AC-specific TCs
+# (TC_SECC_AC_VTB_*). Both are reported in sut_info.json.
 CONFORMANCE_CONFIG = "config-test-conformance-dc.yaml"
+AC_CONFORMANCE_CONFIG = "config-test-conformance-ac.yaml"
+CONFORMANCE_CONFIGS = [CONFORMANCE_CONFIG, AC_CONFORMANCE_CONFIG]
 # ISO HLC stacks the SECC SLAC integration is exercised against (see
 # IsoImplementationStrategy / the iso_implementation fixture parametrization).
 ISO_STACKS = ["d20", "v2g"]
@@ -191,13 +198,17 @@ class IsoImplementationStrategy(EverestConfigAdjustmentStrategy):
         module = cfg["active_modules"]["iso15118_charger"]
         security = {"security": [{"module_id": "evse_security",
                                   "implementation_id": "main"}]}
+        # DIN SPEC 70121 is DC-only; never offer it on an AC SUT config
+        # (config-test-conformance-ac.yaml). ISO 15118-2 covers AC and DC.
+        is_ac = (cfg["active_modules"]["connector_1"]["config_module"]
+                 .get("charge_mode") == "AC")
         if self.implementation == "d20":
             module["module"] = "Evse15118D20"
             module["config_module"] = {
                 "device": EVSE_IFACE,
                 "tls_negotiation_strategy": "ENFORCE_NO_TLS",
                 "enforce_tls_1_3": False,
-                "supported_DIN70121": True,
+                "supported_DIN70121": not is_ac,
                 "supported_ISO15118_2": True,
             }
         else:  # v2g
@@ -390,7 +401,8 @@ def _write_sut_info(request):
             "branch": branch,
             "dirty": dirty,
         },
-        "config": CONFORMANCE_CONFIG,
+        "config": "%s + %s (AC TCs)" % (CONFORMANCE_CONFIG,
+                                        AC_CONFORMANCE_CONFIG),
         "iso_stacks_tested": list(ISO_STACKS),
         "environment": {
             "mode": "SIL (cb_tandem_sim)",

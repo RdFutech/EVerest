@@ -1,0 +1,170 @@
+settings:
+  telemetry_enabled: false
+active_modules:
+  # ---------------------------------------------------------------------------
+  # ISO 15118-5 SLAC conformance test SUT (AC charger, HLC enabled).
+  #
+  # AC counterpart of config-test-conformance-dc.yaml, used by the AC-specific
+  # test cases of the pytest suite under tests/iso15118_conformance_tests/
+  # (TC_SECC_AC_VTB_CmSlacParm_001..004, TC_SECC_AC_VTB_PLCLinkStatus_001..012).
+  # Those TCs set PICS_CMN_CMN_ChargingMode := aC and observe the SUT-driven AC
+  # control-pilot duty-cycle / E-F sequences (5%/nominal/X1, T_step_EF), which
+  # only an AC EvseManager produces. The name intentionally starts with
+  # "config-test-" so tests/conftest.py auto-scan skips it.
+  #
+  # Differences vs. the DC SUT config:
+  #   - connector_1 EvseManager runs charge_mode: AC (ac_hlc_enabled +
+  #     ac_hlc_use_5percent so the SECC does HLC over AC with the 5% pilot);
+  #   - the DC-only power path (powersupply_DC + imd connections and the
+  #     powersupply_dc / iso_monitor modules) is dropped -- EvseManager declares
+  #     both requirements with min_connections: 0, so this is valid;
+  #   - the slac module uses ac_mode_five_percent: true -- for AC the ISO 15118-3
+  #     matching-retry / 5%-fallback routine IS conformant (and AC_CmSlacParm_002
+  #     explicitly tests that the retry count is limited to 2).
+  #
+  # Companion background tool "cb_tandem_sim" provides the same TAP pair
+  # (cb_plc / cb_plc_ev), virtual modem and board-support MQTT APIs as for the
+  # DC config; see config-test-conformance-dc.yaml for the full description.
+  # ---------------------------------------------------------------------------
+  connector_1:
+    config_module:
+      ac_enforce_hlc: false  # conformance: allow the standard EIM fallback to basic charging (AC_CmSlacParm_001)
+      ac_hlc_enabled: true
+      ac_hlc_use_5percent: true
+      ac_nominal_voltage: 230
+      charge_mode: AC
+      connector_id: 1
+      ev_receipt_required: false
+      evse_id: DE*PNX*E12345*1
+      has_ventilation: true
+      payment_enable_contract: false
+      payment_enable_eim: true
+      session_logging: true
+      # own path: /tmp/everest-logs may be owned by root from non-test runs
+      session_logging_path: /tmp/everest-conformance-logs
+      session_logging_xml: false
+      switch_3ph1ph_delay_s: 5
+      switch_3ph1ph_cp_state: X1
+    connections:
+      bsp:
+        - implementation_id: main
+          module_id: cb_bsp
+      hlc:
+        - implementation_id: charger
+          module_id: iso15118_charger
+      slac:
+        - implementation_id: main
+          module_id: slac
+    module: EvseManager
+    telemetry:
+      id: 1
+  cb_bsp:
+    connections: {}
+    config_module:
+      cfg_heartbeat_interval_ms: 500
+    module: evse_board_support_API
+  ev_bsp:
+    connections: {}
+    config_module:
+      cfg_heartbeat_interval_ms: 500
+    module: ev_board_support_API
+  slac:
+    module: EvseSlac
+    config_implementation:
+      main:
+        device: cb_plc
+        # ISO 15118-3 mandates TT_EVSE_SLAC_init >= 20 s (Annex A:
+        # par_TT_EVSE_SLAC_init_min = 20.0 s); the EvseSlac manifest rejects
+        # anything below that. 20 s is the compliant minimum and is kept as
+        # short as possible because the SLAC-init-timeout conformance TCs dwell
+        # past this timer. Must stay in sync with SUT_TT_EVSE_SLAC_INIT_MS in
+        # harness/pics.py.
+        slac_init_timeout_ms: 20000
+        # Wait for the HPGP logical-network link (LINK_STATUS Vendor MME) to
+        # come up before signalling d_link_ready. cb_tandem_sim's virtual modem
+        # reports the link up once both sides share the same NMK. Also makes the
+        # SECC retransmit CM_SLAC_MATCH.CNF on a repeated MATCH.REQ while waiting.
+        link_status_detection: true
+        # AC conformance SUT: the ISO 15118-3 AC matching-retry / 5% duty-cycle
+        # fallback routine IS spec-compliant behaviour for AC (unlike DC, where
+        # config-test-conformance-dc.yaml pins ac_mode_five_percent: false).
+        # AC_CmSlacParm_002 verifies the SUT limits the 5% fallback to 2 retries
+        # and then performs an oscillator shutdown, so the routine must be on.
+        ac_mode_five_percent: true
+        reset_instead_of_fail: false
+  iso15118_charger:
+    # NOTE: at test runtime the conftest IsoImplementationStrategy REWRITES this
+    # module (module/config_module/connections) to parametrize over Evse15118D20
+    # ("d20") and EvseV2G ("v2g"); for AC it disables supported_DIN70121 (DIN
+    # SPEC 70121 is DC-only). The values below are the base used only by a
+    # standalone boot of this config (no strategy applied) -- AC uses ISO 15118-2.
+    module: Evse15118D20
+    config_module:
+      device: cb_plc
+      tls_negotiation_strategy: ENFORCE_NO_TLS
+      enforce_tls_1_3: false
+      supported_DIN70121: false
+      supported_ISO15118_2: true
+    connections:
+      security:
+        - module_id: evse_security
+          implementation_id: main
+  evse_security:
+    module: EvseSecurity
+    config_module:
+      private_key_password: "123456"
+  auth:
+    config_module:
+      connection_timeout: 60
+      prioritize_authorization_over_stopping_transaction: true
+      selection_algorithm: FindFirst
+      ignore_connector_faults: true
+    connections:
+      evse_manager:
+        - implementation_id: evse
+          module_id: connector_1
+      token_provider:
+        - implementation_id: main
+          module_id: token_provider
+      token_validator:
+        - implementation_id: main
+          module_id: token_validator
+    module: Auth
+  token_provider:
+    config_implementation:
+      main:
+        timeout: 10
+        token: DEADBEEF
+    connections:
+      evse:
+        - implementation_id: evse
+          module_id: connector_1
+    module: DummyTokenProvider
+  token_validator:
+    config_implementation:
+      main:
+        sleep: 0.25
+        validation_reason: Token seems valid
+        validation_result: Accepted
+    connections: {}
+    module: DummyTokenValidator
+  energy_manager:
+    config_module:
+      switch_3ph1ph_while_charging_mode: Never
+      schedule_interval_duration: 60
+      schedule_total_duration: 10
+      debug: false
+    connections:
+      energy_trunk:
+        - implementation_id: energy_grid
+          module_id: grid_connection_point
+    module: EnergyManager
+  grid_connection_point:
+    config_module:
+      fuse_limit_A: 16
+      phase_count: 3
+    connections:
+      energy_consumer:
+        - implementation_id: energy_grid
+          module_id: connector_1
+    module: EnergyNode

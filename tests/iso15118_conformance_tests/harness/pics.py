@@ -25,8 +25,13 @@ import pytest
 # value is what THIS SUT declares (not the standard default). The `requires()`
 # helper below gates conditional TCs against these entries.
 SUT_PICS = {
-    # PICS_CMN_CMN_ChargingMode: charging mode of the SUT. This is a DC config
-    # (config-test-conformance-dc.yaml), so the AC-only TCs are N/A.
+    # PICS_CMN_CMN_ChargingMode: charging mode of the SUT. This SUT_PICS record
+    # describes the DC config (config-test-conformance-dc.yaml); the OLD AC test
+    # stubs in test_secc_cm_slac_parm.py / test_secc_plc_link_status.py stay
+    # gated N/A against this "DC" value. The dedicated AC test files (added with
+    # the AC groundwork) instead run against config-test-conformance-ac.yaml via
+    # their own pytest.mark.everest_core_config(...) marker and do NOT consult
+    # this charging_mode gate.
     "charging_mode": "DC",
     # PIXIT_SECC_CMN_CmValidate: SUT CM_VALIDATE handling. EvseSlac does NOT
     # implement CM_VALIDATE, so the value is "none_" (vs. "cmValidate").
