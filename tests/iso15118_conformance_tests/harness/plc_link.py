@@ -63,12 +63,18 @@ class PlcLink:
             self.evse_mac = frame.src_mac
         return frame
 
-    def expect(self, mm_type: int, timeout_s: float, predicate=None):
+    def expect(self, mm_type: int, timeout_s: float, predicate=None,
+               dst_mac: bytes = None):
         """Wait for a frame with the given mmtype (and optional predicate).
 
         Returns (ParsedFrame, rx_monotonic_time). Non-matching frames are
         buffered/logged and skipped. Raises TimeoutError on timeout.
+
+        ``dst_mac`` (optional): only accept frames addressed to this MAC or to
+        the broadcast MAC. Used to demux several parallel virtual EV sessions
+        that share one socket (each has its own spoofed source MAC).
         """
+        want_dst = bytes(dst_mac) if dst_mac is not None else None
         deadline = time.monotonic() + timeout_s
         while True:
             remaining = deadline - time.monotonic()
@@ -96,6 +102,11 @@ class PlcLink:
             if frame.mmtype != mm_type:
                 logger.debug("skip frame 0x%04X while waiting for 0x%04X",
                              frame.mmtype, mm_type)
+                continue
+            if want_dst is not None and frame.dst_mac not in (
+                    want_dst, Defs.BROADCAST_MAC):
+                logger.debug("frame 0x%04X dst %s != %s, skipping",
+                             frame.mmtype, frame.dst_mac.hex(), want_dst.hex())
                 continue
             if predicate is not None and not predicate(frame):
                 logger.debug("frame 0x%04X failed predicate, skipping",

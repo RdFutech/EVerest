@@ -15,6 +15,7 @@ nothing from it.
 
 import asyncio
 import logging
+import os
 import threading
 import time
 
@@ -34,6 +35,30 @@ from .slac_messages import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_RUN_ID = bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+
+# cb_tandem_sim runtime attenuation control topic (SIL-only). The sim's
+# bsp_bridge subscribes to this unprefixed topic and forwards the integer dB
+# value to the virtual PLC modem. See applications/cb_tandem_sim.
+SIM_CTL_ATTENUATION_TOPIC = "cb_tandem_sim/ctl/attenuation_db"
+
+
+def set_sim_attenuation(db: int):
+    """SIL-only: set the cb_tandem_sim virtual PLC attenuation base at runtime.
+
+    Publishes the plain-integer dB value (0..255) on SIM_CTL_ATTENUATION_TOPIC
+    via a short-lived paho client, using MQTT_SERVER_ADDRESS/MQTT_SERVER_PORT
+    from the environment (defaults 127.0.0.1:1883, like conftest). The sim
+    clamps the range and updates the base attenuation used to synthesize
+    CM_ATTEN_PROFILE.IND. Used by AttenChar_020.
+    """
+    import paho.mqtt.publish as publish
+
+    host = os.environ.get("MQTT_SERVER_ADDRESS", "127.0.0.1")
+    port = int(os.environ.get("MQTT_SERVER_PORT", "1883"))
+    publish.single(SIM_CTL_ATTENUATION_TOPIC, payload=str(int(db)),
+                   hostname=host, port=port)
+    logger.info("set sim attenuation base -> %d dB (topic %s)", int(db),
+                SIM_CTL_ATTENUATION_TOPIC)
 
 
 class ConformanceTestEv:
@@ -67,6 +92,7 @@ class ConformanceTestEv:
         "TT_match_response": Defs.TT_MATCH_RESPONSE_MS,
         "TT_EV_atten_results": Defs.TT_EV_ATTEN_RESULTS_MS,
         "TT_EVSE_match_MNBC": Defs.TT_EVSE_MATCH_MNBC_MS,
+        "TT_match_join": Defs.TT_MATCH_JOIN_MS,
     }
 
     def record_measurement(self, name, value_s, budget_name=None):
@@ -159,13 +185,19 @@ class ConformanceTestEv:
     def _dst(self):
         return self.link.evse_mac if self.link.evse_mac else Defs.BROADCAST_MAC
 
-    def _send(self, msg):
-        frame = build_frame(self._dst(), self.mac, msg.MMTYPE, msg.pack())
+    def _src_mac(self, session=None):
+        """Source MAC to send from: a VirtualEvSession's spoofed MAC, or this
+        EV's own MAC when session is None."""
+        return session.mac if session is not None else self.mac
+
+    def _send(self, msg, session=None):
+        frame = build_frame(self._dst(), self._src_mac(session), msg.MMTYPE,
+                            msg.pack())
         self.link.send(frame)
 
-    async def _expect(self, mm_type, timeout_s, predicate=None):
+    async def _expect(self, mm_type, timeout_s, predicate=None, dst_mac=None):
         return await asyncio.to_thread(self.link.expect, mm_type, timeout_s,
-                                       predicate)
+                                       predicate, dst_mac)
 
     # -- pre-conditions / behaviours --------------------------------------
     async def plug_in(self, cp_state: str = "B", duty_timeout_s: float = 30.0,
@@ -201,21 +233,32 @@ class ConformanceTestEv:
         finally:
             self.link.drain()
 
+    async def set_cp_state(self, state: str):
+        """Public passthrough to the ev_bsp ``set_cp_state`` command (states
+        A..E). Lets a test drop the control pilot to a given state mid-sequence
+        (e.g. CP A to unplug), independently of plug_in()/unplug()."""
+        await self.probe.call_command(self._ev_bsp, "set_cp_state",
+                                      {"cp_state": state})
+
     async def slac_parm(self, run_id=DEFAULT_RUN_ID, application_type=0,
                         security_type=0, wait=True,
-                        timeout_s=1.0, **overrides):
+                        timeout_s=1.0, session=None, **overrides):
         """f_SECC_CMN_PR_CmSlacParm_001: send CM_SLAC_PARM.REQ, optionally
-        wait for CM_SLAC_PARM.CNF. Returns (CmSlacParmCnf|None, latency_s)."""
+        wait for CM_SLAC_PARM.CNF. Returns (CmSlacParmCnf|None, latency_s).
+
+        Pass ``session`` (a VirtualEvSession) to send from a spoofed EV MAC and
+        demux the CNF addressed back to it (parallel-session tests)."""
         req = CmSlacParmReq(application_type=application_type,
                             security_type=security_type, run_id=run_id,
                             **overrides)
         t0 = time.monotonic()
-        self._send(req)
+        self._send(req, session=session)
         if not wait:
             return None, None
         frame, rx = await self._expect(
             CmSlacParmCnf.MMTYPE, timeout_s,
-            predicate=lambda f: f.decode().run_id == run_id)
+            predicate=lambda f: f.decode().run_id == run_id,
+            dst_mac=self._src_mac(session) if session is not None else None)
         latency = rx - t0
         self.record_measurement("CM_SLAC_PARM.CNF response time", latency,
                                 "TT_match_response")
@@ -225,53 +268,63 @@ class ConformanceTestEv:
                               num_sounds=Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS,
                               timeout=Defs.CM_SLAC_PARM_CNF_TIMEOUT,
                               resp_type=Defs.CM_SLAC_PARM_CNF_RESP_TYPE,
-                              **overrides):
+                              session=None, **overrides):
+        src_mac = self._src_mac(session)
+        overrides.setdefault("forwarding_sta", src_mac)
         msg = CmStartAttenCharInd(num_sounds=num_sounds, timeout=timeout,
-                                  resp_type=resp_type,
-                                  forwarding_sta=self.mac, run_id=run_id,
+                                  resp_type=resp_type, run_id=run_id,
                                   **overrides)
-        self._send(msg)
+        self._send(msg, session=session)
 
     async def mnbc_sound(self, run_id=DEFAULT_RUN_ID, remaining_sound_count=0,
-                        inject_profile=False, profile_db=25, **overrides):
+                        inject_profile=False, profile_db=25, session=None,
+                        **overrides):
+        src_mac = self._src_mac(session)
         msg = CmMnbcSoundInd(remaining_sound_count=remaining_sound_count,
                              run_id=run_id, **overrides)
-        self._send(msg)
+        self._send(msg, session=session)
         if inject_profile:
             # SIL-only: synthesize the CM_ATTEN_PROFILE.IND toward the EVSE
             # (normally produced by the sim's virtual modem).
-            prof = CmAttenProfileInd(pev_mac=self.mac,
+            prof = CmAttenProfileInd(pev_mac=src_mac,
                                      num_groups=Defs.AAG_LIST_LEN,
                                      aag=bytes([profile_db]) * Defs.AAG_LIST_LEN)
-            self._send(prof)
+            self._send(prof, session=session)
 
-    async def atten_char_rsp(self, run_id=DEFAULT_RUN_ID, **overrides):
-        msg = CmAttenCharRsp(source_address=self.mac, run_id=run_id,
-                             result=Defs.CM_ATTEN_CHAR_RSP_RESULT, **overrides)
-        self._send(msg)
+    async def atten_char_rsp(self, run_id=DEFAULT_RUN_ID, session=None,
+                             **overrides):
+        overrides.setdefault("source_address", self._src_mac(session))
+        overrides.setdefault("result", Defs.CM_ATTEN_CHAR_RSP_RESULT)
+        msg = CmAttenCharRsp(run_id=run_id, **overrides)
+        self._send(msg, session=session)
 
     async def sounding(self, run_id=DEFAULT_RUN_ID,
                       n_start_atten=Defs.C_EV_START_ATTEN_CHAR_INDS,
                       n_sounds=Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS,
                       inject_profiles=False, profile_db=25,
-                      atten_char_timeout_s=3.0):
+                      atten_char_timeout_s=3.0, session=None):
         """f_SECC_CMN_PR_AttenuationCharacterization_001: 3x START_ATTEN_CHAR
         + N x MNBC_SOUND (decrementing countdown), then wait for the SECC's
-        CM_ATTEN_CHAR.IND. Returns (CmAttenCharInd, latency_s)."""
+        CM_ATTEN_CHAR.IND. Returns (CmAttenCharInd, latency_s).
+
+        Pass ``session`` (a VirtualEvSession) to run the sounding from a
+        spoofed EV MAC and demux the CM_ATTEN_CHAR.IND addressed to it."""
         interval = Defs.TP_EV_BATCH_MSG_INTERVAL_MS / 1000.0
         t0 = time.monotonic()
         for _ in range(n_start_atten):
-            await self.start_atten_char(run_id=run_id, num_sounds=n_sounds)
+            await self.start_atten_char(run_id=run_id, num_sounds=n_sounds,
+                                        session=session)
             await asyncio.sleep(interval)
         for i in range(n_sounds):
             remaining = n_sounds - 1 - i
             await self.mnbc_sound(run_id=run_id, remaining_sound_count=remaining,
                                   inject_profile=inject_profiles,
-                                  profile_db=profile_db)
+                                  profile_db=profile_db, session=session)
             await asyncio.sleep(interval)
         frame, rx = await self._expect(
             CmAttenCharInd.MMTYPE, atten_char_timeout_s,
-            predicate=lambda f: f.decode().run_id == run_id)
+            predicate=lambda f: f.decode().run_id == run_id,
+            dst_mac=self._src_mac(session) if session is not None else None)
         latency = rx - t0
         # The tests assert this latency against TT_EV_atten_results (+SIL
         # margin); report the pure -3 timer as the budget.
@@ -280,23 +333,27 @@ class ConformanceTestEv:
         return frame.decode(), latency
 
     async def slac_match(self, run_id=DEFAULT_RUN_ID, wait=True,
-                        timeout_s=1.0, **overrides):
+                        timeout_s=1.0, session=None, **overrides):
         """f_SECC_CMN_PR_CmSlacMatch: send CM_SLAC_MATCH.REQ, optionally wait
-        for CM_SLAC_MATCH.CNF. Returns (CmSlacMatchCnf|None, latency_s)."""
+        for CM_SLAC_MATCH.CNF. Returns (CmSlacMatchCnf|None, latency_s).
+
+        Pass ``session`` (a VirtualEvSession) to match from a spoofed EV MAC."""
+        src_mac = self._src_mac(session)
         evse_mac = overrides.pop("evse_mac", self.link.evse_mac)
         assert evse_mac is not None, (
             "EVSE MAC unknown: no EVSE frame observed yet to learn it from")
-        req = CmSlacMatchReq(pev_id=b"\x00" * Defs.STATION_ID_LEN,
-                             pev_mac=self.mac,
-                             evse_id=b"\x00" * Defs.STATION_ID_LEN,
-                             evse_mac=evse_mac, run_id=run_id, **overrides)
+        overrides.setdefault("pev_mac", src_mac)
+        overrides.setdefault("pev_id", b"\x00" * Defs.STATION_ID_LEN)
+        overrides.setdefault("evse_id", b"\x00" * Defs.STATION_ID_LEN)
+        req = CmSlacMatchReq(evse_mac=evse_mac, run_id=run_id, **overrides)
         t0 = time.monotonic()
-        self._send(req)
+        self._send(req, session=session)
         if not wait:
             return None, None
         frame, rx = await self._expect(
             CmSlacMatchCnf.MMTYPE, timeout_s,
-            predicate=lambda f: f.decode().run_id == run_id)
+            predicate=lambda f: f.decode().run_id == run_id,
+            dst_mac=src_mac if session is not None else None)
         latency = rx - t0
         self.record_measurement("CM_SLAC_MATCH.CNF response time", latency,
                                 "TT_match_response")
@@ -361,3 +418,76 @@ class ConformanceTestEv:
         if match_cnf is not None:
             result["set_key_cnf"] = await self.set_key(nmk=match_cnf.nmk)
         return result
+
+    # -- multi-EV spoofing --------------------------------------------------
+    def session(self, mac: bytes, run_id=DEFAULT_RUN_ID):
+        """Create a VirtualEvSession sharing this EV's PlcLink but with its own
+        source MAC and run_id. Convenience factory for the parallel-session
+        tests (PLCLinkStatus_CMN_004)."""
+        return VirtualEvSession(self, mac, run_id)
+
+
+class VirtualEvSession:
+    """A spoofed EV identity (own source MAC + run_id) sharing the main
+    ConformanceTestEv's single PlcLink socket.
+
+    Used to drive several independent SLAC processes in parallel over one
+    virtual PLC wire (PLCLinkStatus_CMN_004). Its send helpers delegate to the
+    parent ConformanceTestEv with ``session=self`` (so all frames carry this
+    session's MAC/run_id), and its ``expect`` demuxes frames addressed to this
+    session's MAC and matching its run_id.
+
+    Usage::
+
+        s = ev.session(mac=b"\\x02\\x00\\x5e\\x00\\x00\\x01", run_id=run_id_1)
+        await s.slac_parm()
+        await s.sounding()
+        cnf, _ = await s.slac_match()
+        # or observe any frame addressed to this session's MAC:
+        frame, rx = await s.expect(CmAttenCharInd.MMTYPE, 3.0)
+    """
+
+    def __init__(self, ev: "ConformanceTestEv", mac: bytes,
+                 run_id=DEFAULT_RUN_ID):
+        self._ev = ev
+        self.mac = bytes(mac)
+        self.run_id = bytes(run_id)
+
+    async def slac_parm(self, wait=True, timeout_s=1.0, **overrides):
+        return await self._ev.slac_parm(run_id=self.run_id, wait=wait,
+                                        timeout_s=timeout_s, session=self,
+                                        **overrides)
+
+    async def start_atten_char(self, **overrides):
+        return await self._ev.start_atten_char(run_id=self.run_id,
+                                               session=self, **overrides)
+
+    async def mnbc_sound(self, **overrides):
+        return await self._ev.mnbc_sound(run_id=self.run_id, session=self,
+                                         **overrides)
+
+    async def sounding(self, **overrides):
+        return await self._ev.sounding(run_id=self.run_id, session=self,
+                                       **overrides)
+
+    async def atten_char_rsp(self, **overrides):
+        return await self._ev.atten_char_rsp(run_id=self.run_id, session=self,
+                                             **overrides)
+
+    async def slac_match(self, wait=True, timeout_s=1.0, **overrides):
+        return await self._ev.slac_match(run_id=self.run_id, wait=wait,
+                                         timeout_s=timeout_s, session=self,
+                                         **overrides)
+
+    async def expect(self, mm_type, timeout_s, predicate=None):
+        """Wait for a frame of ``mm_type`` addressed to this session's MAC (or
+        broadcast) whose payload run_id matches this session. Returns
+        (ParsedFrame, rx_monotonic_time); raises TimeoutError on timeout."""
+        def _match(frame):
+            decoded = frame.decode()
+            if decoded is not None and hasattr(decoded, "run_id"):
+                if bytes(decoded.run_id) != self.run_id:
+                    return False
+            return predicate(frame) if predicate is not None else True
+        return await asyncio.to_thread(self._ev.link.expect, mm_type,
+                                       timeout_s, _match, self.mac)

@@ -3,6 +3,7 @@
 #include <cb_tandem_sim/bsp_bridge.hpp>
 
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 #include <everest/io/event/fd_event_handler.hpp>
@@ -20,6 +21,10 @@ namespace API_GENERIC = everest::lib::API::V1_0::types::generic;
 using everest::lib::API::deserialize;
 
 namespace {
+
+// SIL-only runtime attenuation control topic (unprefixed; the conformance suite
+// publishes a plain integer dB value here, see harness set_sim_attenuation).
+constexpr const char* attenuation_ctl_topic = "cb_tandem_sim/ctl/attenuation_db";
 
 // Returns the remainder of topic after prefix, or empty if topic does not start with prefix.
 std::string var_after(std::string_view topic, std::string const& prefix) {
@@ -93,6 +98,11 @@ void bsp_bridge::on_mqtt_connect() {
             dispatch_ev(var, std::string(payload));
         }
     });
+    // SIL-only runtime attenuation control (RF attenuator stand-in for -5).
+    m_mqtt.subscribe(attenuation_ctl_topic,
+                     [this](auto&, auto const&, auto const& payload, auto, auto const&) {
+                         on_attenuation_ctl(std::string(payload));
+                     });
 
     m_connected = true;
     // Announce the initial state, like a freshly connected board support would.
@@ -109,6 +119,20 @@ void bsp_bridge::on_sync_timer() {
     // Re-announce capabilities on every tick: a fresh EVerest instance (one per test)
     // must not wait long for them after subscribing.
     publish_evse_capabilities();
+}
+
+void bsp_bridge::on_attenuation_ctl(std::string const& payload) {
+    int db = 0;
+    try {
+        db = std::stoi(payload);
+    } catch (std::exception const& e) {
+        std::cerr << "[BSP/CTL] bad attenuation payload '" << payload << "': " << e.what() << std::endl;
+        return;
+    }
+    std::cout << "[BSP/CTL] attenuation_db=" << db << std::endl;
+    if (m_config.on_attenuation_db) {
+        m_config.on_attenuation_db(db);
+    }
 }
 
 // --------------------------------------------------------------------------------------------

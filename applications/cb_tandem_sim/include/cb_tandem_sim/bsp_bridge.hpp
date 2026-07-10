@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include <everest/io/event/fd_event_register_interface.hpp>
@@ -24,6 +25,10 @@ struct bsp_bridge_config {
     std::uint16_t mqtt_port;
     std::string evse_module_id; // e.g. cb_bsp
     std::string ev_module_id;   // e.g. ev_bsp
+    // Runtime control hook: invoked with the integer dB value received on the
+    // attenuation control topic (see bsp_bridge.cpp). Wired to
+    // plc_modem::set_attenuation_db in main.cpp. May be empty (no-op).
+    std::function<void(int)> on_attenuation_db;
 };
 
 /**
@@ -64,6 +69,10 @@ private:
 
     void dispatch_evse(std::string const& var, std::string const& payload);
     void dispatch_ev(std::string const& var, std::string const& payload);
+
+    // Runtime attenuation control topic handler (SIL-only): parse the plain
+    // integer payload and forward it to m_config.on_attenuation_db.
+    void on_attenuation_ctl(std::string const& payload);
 
     // EVSE side publishers (m2e).
     void publish_evse_event(API_EVSE_BSP::Event event);

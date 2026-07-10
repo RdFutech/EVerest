@@ -304,19 +304,34 @@ at it).
 ## Test case naming and current coverage
 
 Test case IDs follow ISO 15118-5:2018 §8.3 naming
-(`TC_SECC_CMN_VTB_<Procedure>_<NNN>`; "VTB" = SECC-under-test / "Vehicle Test
-Bench" test cases; "CMN" = common). Currently implemented:
+(`TC_SECC_<CMN|AC|DC>_VTB_<Procedure>_<NNN>`; "VTB" = SECC-under-test /
+"Vehicle Test Bench" test cases). The **complete §8.3 SECC test-case space
+(102 TCs) is represented** — the authoritative per-TC catalogs (objective,
+steps, expected results, applicability) live in `doc/tc_catalog_*.md`:
 
-| Test case ID | File | Status | Notes |
-|---|---|---|---|
-| `TC_SECC_CMN_VTB_CmSlacParm_001` | `test_secc_cm_slac_parm.py` | pass | GoodCase, CP state B before `CM_SLAC_PARM.REQ` |
-| `TC_SECC_CMN_VTB_CmSlacParm_002` | `test_secc_cm_slac_parm.py` | pass | as `_001` but CP state C before the REQ |
-| `TC_SECC_CMN_VTB_CmSlacParm_003` | `test_secc_cm_slac_parm.py` | pass | as `_001` but CP state D before the REQ |
-| `TC_SECC_CMN_VTB_AttenuationCharacterization_001` | `test_secc_atten_char.py` | pass | 3x `CM_START_ATTEN_CHAR.IND` + 10x `CM_MNBC_SOUND.IND`, checks `CM_ATTEN_CHAR.IND` |
-| `TC_SECC_CMN_VTB_AttenuationCharacterization_004` | `test_secc_atten_char.py` | pass | retry-on-no-RSP: SECC repeats `CM_ATTEN_CHAR.IND` at most `C_EV_match_retry` (2) times |
-| `TC_SECC_CMN_VTB_CmSlacMatch_001` | `test_secc_cm_slac_match.py` | pass | GoodCase without SLAC validation, checks `CM_SLAC_MATCH.CNF` (NID/NMK, MACs) |
-| `TC_SECC_CMN_VTB_CmSlacMatch_003` | `test_secc_cm_slac_match.py` | pass | `CM_SLAC_MATCH.CNF` retransmission on repeated REQ. Requires `link_status_detection: true` in the SUT config: the SECC only retransmits while parked in `WaitForLinkState` (link not yet up). With link detection **off** the SECC goes straight to `MatchedState`, which ignores repeated REQs -- a known deviation, so this test needs the link simulation enabled |
-| `TC_SECC_CMN_VTB_CmSlacMatch_005` | `test_secc_cm_slac_match.py` | pass | no `CM_SLAC_MATCH.CNF` after `TT_EVSE_match_session` (10 s) expiry; long-running test |
+| Group (§) | File | Coverage |
+|---|---|---|
+| CmSlacParm (§8.3.1) | `test_secc_cm_slac_parm.py` | CMN 001-007 pass; 008/009 N/A (`par_SECC_waitForPlugin` unsupported); AC 001-004 N/A (DC SUT) |
+| AttenuationCharacterization (§8.3.2) | `test_secc_atten_char.py` | 001-020 all pass (020 is SIL-only: uses the sim's runtime attenuation control as RF-attenuator stand-in) |
+| CmValidate (§8.3.3) | `test_secc_cm_validate.py` | 010 pass (SECC correctly answers `CM_VALIDATE.CNF result=0x03` as a no-validation SUT); 001-009/011-013 N/A (`PIXIT CmValidate := none_`) |
+| CmSlacMatch (§8.3.4) | `test_secc_cm_slac_match.py` | odd 001-023 (no-validation variants) all pass; even 002-024 N/A (with-validation variants) |
+| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py` | CMN 001-005 pass (incl. 5-parallel-sessions and NMK link-loss); AC 001-012 N/A (DC SUT); DC 001-007 NOT IMPLEMENTED (need the V2G-session test layer, planned with the -4 work) |
+| CmAmpMap (§8.3.6) | `test_secc_cm_amp_map.py` | 001-008 N/A (`PIXIT CmAmpMap = false`; 001/008 additionally need RF/carrier measurement equipment) |
+
+Notable conformance notes discovered by this suite:
+
+- The **field-default** EvseSlac configuration deviates from ISO 15118-3 on
+  purpose (`reset_instead_of_fail: true`, matching retries also for DC): it
+  answers `CM_SLAC_PARM.REQ` after `TT_EVSE_SLAC_init` expiry. The
+  conformance SUT config pins the spec-compliant values (see the comments in
+  `config-test-conformance-dc.yaml`).
+- `CM_SLAC_MATCH.CNF` retransmission on a repeated REQ only happens with
+  `link_status_detection: true` (the SECC parks in `WaitForLinkState`); with
+  link detection off the SECC ignores repeated REQs — a deviation if such a
+  configuration is fielded.
+- N/A gating is driven by the SUT's PICS/PIXIT declaration in
+  `harness/pics.py`; runtime skips keep the TC rows visible as NOT RUN in the
+  conformance report.
 
 `test_codec_selftest.py` is not a conformance test case against the SUT; it
 validates the SLAC codec itself (struct sizes, pack/unpack roundtrips,

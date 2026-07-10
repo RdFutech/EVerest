@@ -49,6 +49,11 @@ public:
     bool register_events(everest::lib::io::event::fd_event_handler& handler) override;
     bool unregister_events(everest::lib::io::event::fd_event_handler& handler) override;
 
+    // Runtime attenuation control (SIL stand-in for the RF attenuator ISO 15118-5 assumes):
+    // update the base attenuation used to fill CM_ATTEN_PROFILE.IND. The value is clamped to
+    // 0..255 dB; a change is logged. Safe to call from the MQTT callback (single event loop).
+    void set_attenuation_db(int db);
+
 private:
     using buffer_t = std::vector<std::uint8_t>;
 

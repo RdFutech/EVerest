@@ -141,6 +141,25 @@ void plc_modem::handle_from_ev(buffer_t const& data) {
     }
 }
 
+void plc_modem::set_attenuation_db(int db) {
+    int clamped = db;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    if (clamped > 0xFF) {
+        clamped = 0xFF;
+    }
+    if (clamped != db) {
+        std::cout << "[PLC] attenuation control value " << db << " out of range, clamped to " << clamped
+                  << std::endl;
+    }
+    if (clamped != m_config.attenuation_db) {
+        std::cout << "[PLC] attenuation base " << m_config.attenuation_db << "dB -> " << clamped << "dB"
+                  << std::endl;
+        m_config.attenuation_db = clamped;
+    }
+}
+
 bool plc_modem::link_up() const {
     return m_evse_side.has_nmk && m_ev_side.has_nmk && m_evse_side.nmk == m_ev_side.nmk;
 }

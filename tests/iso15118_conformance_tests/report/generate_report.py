@@ -260,25 +260,32 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
             tc.objective = str(meta.get("objective")).strip()
 
         stack = _stack_of(test, meta)
-        if stack not in stacks_seen:
-            stacks_seen.append(stack)
+        # Stack-independent results (e.g. runtime PICS/PIXIT N/A skips are not
+        # parametrized over the ISO stacks) apply to every stack column instead
+        # of adding a bogus "?" column.
+        targets = [stack] if stack != "?" else list(STACK_ORDER)
+        for target in targets:
+            if target not in stacks_seen:
+                stacks_seen.append(target)
 
-        outcome = test.get("outcome", "failed")
-        reason, location, excerpt, truncated = _extract_failure(test)
-        result = StackResult(
-            stack=stack,
-            stack_label=STACK_LABELS.get(stack, stack),
-            outcome=outcome,
-            verdict=verdict_for_outcome(outcome),
-            duration_s=_phase_total_duration(test),
-            measurements=list(meta.get("measurements", []) or []),
-            deviation_note=str(meta.get("deviation_note", "") or "").strip(),
-            failure_reason=reason,
-            failure_location=location,
-            longrepr_excerpt=excerpt,
-            longrepr_truncated=truncated,
-        )
-        tc.stacks[stack] = result
+            outcome = test.get("outcome", "failed")
+            reason, location, excerpt, truncated = _extract_failure(test)
+            result = StackResult(
+                stack=target,
+                stack_label=STACK_LABELS.get(target, target),
+                outcome=outcome,
+                verdict=verdict_for_outcome(outcome),
+                duration_s=_phase_total_duration(test),
+                measurements=list(meta.get("measurements", []) or []),
+                deviation_note=str(meta.get("deviation_note", "") or "").strip(),
+                failure_reason=reason,
+                failure_location=location,
+                longrepr_excerpt=excerpt,
+                longrepr_truncated=truncated,
+            )
+            # Never overwrite a real per-stack result with a stack-independent one.
+            if target not in tc.stacks or stack != "?":
+                tc.stacks[target] = result
 
     # Stable, spec-ordered stack columns: known stacks first, extras appended.
     stacks = [s for s in STACK_ORDER if s in stacks_seen]

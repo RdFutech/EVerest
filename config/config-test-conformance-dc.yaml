@@ -72,12 +72,25 @@ active_modules:
     config_implementation:
       main:
         device: cb_plc
-        slac_init_timeout_ms: 10000
+        # ISO 15118-3 mandates TT_EVSE_SLAC_init >= 20 s (Annex A:
+        # par_TT_EVSE_SLAC_init_min = 20.0 s); the EvseSlac manifest rejects
+        # anything below that. 20 s is the compliant minimum and is kept as
+        # short as possible because the CmSlacParm_004/005/006 conformance TCs
+        # dwell past this timer. Must stay in sync with SUT_TT_EVSE_SLAC_INIT_MS
+        # in harness/pics.py.
+        slac_init_timeout_ms: 20000
         # Wait for the HPGP logical-network link (LINK_STATUS Vendor MME) to
         # come up before signalling d_link_ready. cb_tandem_sim's virtual modem
         # reports the link up once both sides share the same NMK. Also makes the
         # SECC retransmit CM_SLAC_MATCH.CNF on a repeated MATCH.REQ while waiting.
         link_status_detection: true
+        # Conformance SUT: spec-compliant failure behavior. The field-pragmatic
+        # defaults (reset_instead_of_fail=true; matching retries also for DC via
+        # ac_mode_five_percent=true) are documented in the EvseSlac manifest as
+        # deviating from ISO 15118-3 and make the SECC answer CM_SLAC_PARM.REQ
+        # after TT_EVSE_SLAC_init expiry, failing TC_SECC_CMN_VTB_CmSlacParm_004..006.
+        ac_mode_five_percent: false
+        reset_instead_of_fail: false
   iso15118_charger:
     module: Evse15118D20
     config_module:

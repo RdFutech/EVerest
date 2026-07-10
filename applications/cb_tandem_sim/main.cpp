@@ -122,13 +122,17 @@ int main(int argc, char* argv[]) {
     plc_cfg.attenuation_db = opts.attenuation_db;
     plc_cfg.attenuation_jitter = opts.attenuation_jitter;
 
+    cb_tandem_sim::plc_modem plc(plc_cfg);
+
     cb_tandem_sim::bsp_bridge_config bsp_cfg;
     bsp_cfg.mqtt_host = opts.mqtt_host;
     bsp_cfg.mqtt_port = opts.mqtt_port;
     bsp_cfg.evse_module_id = opts.evse_bsp_module;
     bsp_cfg.ev_module_id = opts.ev_bsp_module;
+    // Route runtime attenuation-control messages (SIL stand-in for the -5 RF
+    // attenuator) from the MQTT-owning bsp_bridge into the PLC modem.
+    bsp_cfg.on_attenuation_db = [&plc](int db) { plc.set_attenuation_db(db); };
 
-    cb_tandem_sim::plc_modem plc(plc_cfg);
     cb_tandem_sim::bsp_bridge bsp(bsp_cfg);
 
     ev_handler.register_event_handler(&plc);
