@@ -20,6 +20,10 @@ import threading
 import time
 
 from .plc_link import PlcLink
+from .v2g import (
+    SdpClient, V2gtpConnection, Iso2Session, iface_mac,
+    SECURITY_NO_TRANSPORT, TRANSPORT_TCP,
+)
 from .slac_messages import (
     Defs,
     CmSetKeyReq, CmSetKeyCnf,
@@ -64,7 +68,8 @@ def set_sim_attenuation(db: int):
 class ConformanceTestEv:
     """EV side of the SLAC conformance harness."""
 
-    def __init__(self, probe_module, link: PlcLink, connection_ids=None):
+    def __init__(self, probe_module, link: PlcLink, connection_ids=None,
+                 exi_codec=None, ev_iface="cb_plc_ev"):
         self.probe = probe_module
         self.link = link
         self.mac = link.src_mac
@@ -72,6 +77,15 @@ class ConformanceTestEv:
         self._ev_bsp = ids.get("ev_bsp", "ev_bsp")
         self._slac = ids.get("slac", "slac")
         self._evse_manager = ids.get("evse_manager", "evse_manager")
+
+        # V2G layer (ISO 15118-4): populated once SLAC has matched and the HPGP
+        # link is up. exi_codec is the exi_codec_bridge wrapper (may be None if
+        # the bridge is unavailable, in which case the -4 tests skip).
+        self._exi = exi_codec
+        self._ev_iface = ev_iface
+        self.sdp_response = None
+        self.v2g_conn = None
+        self.iso2 = None
 
         self._lock = threading.Lock()
         self._duty = None
@@ -110,6 +124,14 @@ class ConformanceTestEv:
         "TT_EV_atten_results": Defs.TT_EV_ATTEN_RESULTS_MS,
         "TT_EVSE_match_MNBC": Defs.TT_EVSE_MATCH_MNBC_MS,
         "TT_match_join": Defs.TT_MATCH_JOIN_MS,
+        # ISO 15118-2/-4 V2G timers (Annex A.1). Standard budget values only; the
+        # TCs fold their own SIL margin into their assertions but report the pure
+        # value against these budgets.
+        "V2G_SECC_Sequence_Timeout": 60000,
+        "V2G_SECC_CommunicationSetup_Timeout": 20000,
+        "CMN_TCP_Connection_Termination_Timeout": 5000,
+        # Per-message EVCC send timeout (par_V2G_EVCC_Msg_Timeout_*, 2.0 s typical).
+        "V2G_EVCC_Msg_Timeout": 2000,
     }
 
     def record_measurement(self, name, value_s, budget_name=None):
@@ -491,13 +513,86 @@ class ConformanceTestEv:
         self.record_measurement("CM_SET_KEY.CNF response time", rx - t0)
         return frame.decode()
 
+    # -- V2G layer primitives (ISO 15118-4: SDP -> TCP -> SAP -> SessionSetup) --
+    def has_v2g(self) -> bool:
+        """True if the exi_codec_bridge is available (else the -4 tests skip)."""
+        return self._exi is not None
+
+    async def sdp_discover(self, security=SECURITY_NO_TRANSPORT,
+                           transport=TRANSPORT_TCP, timeout_s=2.0, retries=3,
+                           **overrides):
+        """SDP-discover the SECC TCP endpoint on the EV interface. Returns the
+        SdpResponse (also stored on self.sdp_response). **overrides corrupt the
+        SDP request for negative SDP TCs (see SdpClient.discover)."""
+        client = SdpClient(self._ev_iface)
+        self.sdp_response = await asyncio.to_thread(
+            client.discover, security, transport, timeout_s, retries, **overrides)
+        logger.info("SDP response: %s", self.sdp_response)
+        return self.sdp_response
+
+    async def v2g_connect(self, timeout_s=5.0):
+        """Open the scoped TCP connection to the discovered SECC endpoint and
+        create the Iso2Session. Requires a prior sdp_discover()."""
+        assert self.sdp_response is not None, "call sdp_discover() first"
+        conn = V2gtpConnection(self.sdp_response.addr, self.sdp_response.port,
+                               self._ev_iface)
+        await asyncio.to_thread(conn.connect, timeout_s)
+        self.v2g_conn = conn
+        evcc_id = iface_mac(self._ev_iface)
+        self.iso2 = Iso2Session(conn, self._exi, evcc_id)
+        return conn
+
+    async def supported_app_protocol(self, protocols=None, timeout_s=5.0,
+                                     **overrides):
+        """Send supportedAppProtocolReq -> (decoded_res, latency_s). Records the
+        response latency against the per-message V2G budget."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.supported_app_protocol, protocols, timeout_s, **overrides)
+        self.record_measurement("supportedAppProtocolRes response time",
+                                latency, "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def session_setup(self, evcc_id=None, session_id=None, timeout_s=5.0,
+                            **overrides):
+        """Send SessionSetupReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.session_setup, evcc_id, session_id, timeout_s, **overrides)
+        self.record_measurement("SessionSetupRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def service_discovery(self, session_id=None, timeout_s=5.0,
+                                **overrides):
+        """Send ServiceDiscoveryReq -> (decoded_res, latency_s). Used out of
+        sequence (before SessionSetup) by SessionSetup_002."""
+        return await asyncio.to_thread(
+            self.iso2.service_discovery, session_id, timeout_s, **overrides)
+
+    async def v2g_wait_closed(self, timeout_s):
+        """Wait for the SECC to close the TCP connection; return the observed
+        latency (seconds). Records it against the TCP-termination budget."""
+        t0 = time.monotonic()
+        closed_at = await asyncio.to_thread(self.v2g_conn.wait_closed, timeout_s)
+        latency = closed_at - t0
+        self.record_measurement("TCP connection close after failure/timeout",
+                                latency, "CMN_TCP_Connection_Termination_Timeout")
+        return latency
+
+    def v2g_close(self):
+        """Tear down the V2G TCP connection (best effort)."""
+        if self.v2g_conn is not None:
+            self.v2g_conn.close()
+            self.v2g_conn = None
+        self.iso2 = None
+
     # -- composite good-case procedure ------------------------------------
     async def good_case(self, up_to: str, run_id=DEFAULT_RUN_ID,
                        cp_state="B"):
-        """Run the -5 GoodCase procedure up to a given phase.
+        """Run the GoodCase procedure up to a given phase.
 
-        Phases (cumulative): "state_b", "slac_parm", "atten_char", "matched".
-        Returns a dict of the artifacts produced along the way.
+        Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
+        "atten_char", "matched", then the -4 V2G phases "sdp", "connected",
+        "app_proto", "session". Returns a dict of the artifacts produced.
         """
         result = {}
         await self.plug_in(cp_state=cp_state)
@@ -525,6 +620,27 @@ class ConformanceTestEv:
         # leaves WaitForLinkState for MATCHED once the link is reported up.
         if match_cnf is not None:
             result["set_key_cnf"] = await self.set_key(nmk=match_cnf.nmk)
+        if up_to == "matched":
+            return result
+
+        # -- V2G phases (ISO 15118-4) --
+        result["sdp"] = await self.sdp_discover()
+        if up_to == "sdp":
+            return result
+
+        await self.v2g_connect()
+        if up_to == "connected":
+            return result
+
+        sap_res, sap_latency = await self.supported_app_protocol()
+        result["sap_res"] = sap_res
+        result["sap_latency"] = sap_latency
+        if up_to == "app_proto":
+            return result
+
+        ss_res, ss_latency = await self.session_setup()
+        result["session_res"] = ss_res
+        result["session_latency"] = ss_latency
         return result
 
     # -- multi-EV spoofing --------------------------------------------------

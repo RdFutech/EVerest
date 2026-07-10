@@ -42,6 +42,7 @@ import everest.testing.core_utils._configuration.everest_configuration_strategie
 
 from harness.plc_link import PlcLink
 from harness.test_ev import ConformanceTestEv
+from harness.exi import ExiCodec, resolve_bridge_binary
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +183,31 @@ def slac_environment():
 
 
 # ---------------------------------------------------------------------------
+# EXI codec bridge (ISO 15118-4 V2G message layer)
+# ---------------------------------------------------------------------------
+# A session-scoped exi_codec_bridge subprocess (applications/exi_codec_bridge):
+# the SAME cbexigen codec the SUT stacks use, so EXI bytes are byte-identical.
+# The ISO 15118-4 tests use this to build/parse SupportedAppProtocol and
+# SessionSetup messages. Missing binary => fixture yields None and the -4 tests
+# runtime-skip with an instructive message (they must not fail the SLAC suite).
+@pytest.fixture(scope="session")
+def exi_codec(request):
+    everest_prefix = request.config.getoption("--everest-prefix")
+    binary = resolve_bridge_binary(everest_prefix)
+    if binary is None:
+        logger.warning(
+            "exi_codec_bridge binary not found (build target exi_codec_bridge "
+            "or set EXI_CODEC_BRIDGE); ISO 15118-4 V2G tests will skip.")
+        yield None
+        return
+    codec = ExiCodec(binary)
+    try:
+        yield codec
+    finally:
+        codec.close()
+
+
+# ---------------------------------------------------------------------------
 # Dual ISO implementation parametrization (SECC HLC module swap)
 # ---------------------------------------------------------------------------
 class IsoImplementationStrategy(EverestConfigAdjustmentStrategy):
@@ -265,15 +291,17 @@ def everest_config_strategies(request, iso_implementation):
 # Probe module + PLC link + conformance EV
 # ---------------------------------------------------------------------------
 @pytest_asyncio.fixture
-async def conformance_ev(slac_environment, test_controller, everest_core: EverestCore):
+async def conformance_ev(slac_environment, test_controller, everest_core: EverestCore,
+                         exi_codec):
     """Boot the SUT, attach the ProbeModule and a raw PLC link, and hand back a
-    ConformanceTestEv positioned to drive SLAC. Tests own the (global) TAP
+    ConformanceTestEv positioned to drive SLAC (and, once matched, the ISO
+    15118-4 V2G layer via the exi_codec bridge). Tests own the (global) TAP
     devices, so they run strictly serially (single xdist_group)."""
     test_controller.start()
 
     probe = ProbeModule(everest_core.get_runtime_session())
     link = PlcLink(EV_IFACE)
-    ev = ConformanceTestEv(probe, link)
+    ev = ConformanceTestEv(probe, link, exi_codec=exi_codec, ev_iface=EV_IFACE)
     ev.setup_subscriptions()
 
     probe.start()
@@ -284,6 +312,10 @@ async def conformance_ev(slac_environment, test_controller, everest_core: Everes
 
     yield ev
 
+    try:
+        ev.v2g_close()
+    except Exception as exc:  # best-effort teardown
+        logger.info("teardown v2g_close failed: %s", exc)
     try:
         await ev.unplug()
     except Exception as exc:  # best-effort teardown

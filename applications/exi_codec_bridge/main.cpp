@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Pionix GmbH and Contributors to EVerest
+//
+// exi_codec_bridge -- a stdin/stdout JSON<->EXI helper for the ISO 15118-4
+// conformance test EV. It links the same cbexigen-generated codec the SUT
+// stacks use (cbv2g::iso2 + the app-handshake codec compiled into it), so the
+// bytes it produces/accepts are byte-identical to what EvseV2G / libiso15118
+// emit and accept. See tests/iso15118_conformance_tests/doc/design_v2g_test_ev.md.
+//
+// Protocol (line-delimited JSON, one object per line):
+//   request  on stdin:
+//     {"op":"encode","proto":"apphand","msg":{"supportedAppProtocolReq":{...}}}
+//     {"op":"encode","proto":"iso2","msg":{"Header":{...},"Body":{...}}}
+//     {"op":"decode","proto":"apphand","hex":"8000..."}
+//     {"op":"decode","proto":"iso2","hex":"8098..."}
+//     {"op":"ping"}
+//   response on stdout:
+//     {"ok":true,"hex":"8098..."}                              (encode)
+//     {"ok":true,"name":"...","msg":{...},"session_id":"..."}  (decode)
+//     {"ok":false,"error":"...","rc":-42}                      (either)
+//
+// A --selftest CLI mode roundtrips every Wave-2 message and exits 0/1.
+//
+// CRITICAL gotcha (design doc 2.3, risk 4): init_*_exiDocument() does NOT clear
+// the union _isUsed choice flags, so every exiDocument MUST be value-initialized
+// ("struct X doc{};") before filling fields and setting the one intended
+// _isUsed. Otherwise the encoder emits the wrong body element.
+
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include <cbv2g/app_handshake/appHand_Datatypes.h>
+#include <cbv2g/app_handshake/appHand_Decoder.h>
+#include <cbv2g/app_handshake/appHand_Encoder.h>
+#include <cbv2g/common/exi_bitstream.h>
+#include <cbv2g/common/exi_error_codes.h>
+#include <cbv2g/iso_2/iso2_msgDefDatatypes.h>
+#include <cbv2g/iso_2/iso2_msgDefDecoder.h>
+#include <cbv2g/iso_2/iso2_msgDefEncoder.h>
+
+using json = nlohmann::json;
+
+namespace {
+
+constexpr std::size_t EXI_BUFFER_SIZE = 4096;
+
+// -- hex helpers ------------------------------------------------------------
+std::string to_hex(const std::uint8_t* data, std::size_t len) {
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    out.reserve(len * 2);
+    for (std::size_t i = 0; i < len; ++i) {
+        out.push_back(digits[data[i] >> 4]);
+        out.push_back(digits[data[i] & 0x0F]);
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> from_hex(const std::string& hex) {
+    if (hex.size() % 2 != 0) {
+        throw std::runtime_error("hex string has odd length");
+    }
+    std::vector<std::uint8_t> out;
+    out.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        out.push_back(static_cast<std::uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+    }
+    return out;
+}
+
+// -- enum name maps ---------------------------------------------------------
+// ISO 15118-2 responseCodeType: string name (WITHOUT the "iso2_responseCodeType_"
+// prefix) <-> numeric value. Only the names the TCs assert against are strictly
+// required, but the full table keeps decode informative.
+const char* iso2_response_code_name(iso2_responseCodeType code) {
+    switch (code) {
+    case iso2_responseCodeType_OK: return "OK";
+    case iso2_responseCodeType_OK_NewSessionEstablished: return "OK_NewSessionEstablished";
+    case iso2_responseCodeType_OK_OldSessionJoined: return "OK_OldSessionJoined";
+    case iso2_responseCodeType_OK_CertificateExpiresSoon: return "OK_CertificateExpiresSoon";
+    case iso2_responseCodeType_FAILED: return "FAILED";
+    case iso2_responseCodeType_FAILED_SequenceError: return "FAILED_SequenceError";
+    case iso2_responseCodeType_FAILED_ServiceIDInvalid: return "FAILED_ServiceIDInvalid";
+    case iso2_responseCodeType_FAILED_UnknownSession: return "FAILED_UnknownSession";
+    case iso2_responseCodeType_FAILED_ServiceSelectionInvalid: return "FAILED_ServiceSelectionInvalid";
+    case iso2_responseCodeType_FAILED_PaymentSelectionInvalid: return "FAILED_PaymentSelectionInvalid";
+    case iso2_responseCodeType_FAILED_CertificateExpired: return "FAILED_CertificateExpired";
+    case iso2_responseCodeType_FAILED_SignatureError: return "FAILED_SignatureError";
+    case iso2_responseCodeType_FAILED_NoCertificateAvailable: return "FAILED_NoCertificateAvailable";
+    case iso2_responseCodeType_FAILED_CertChainError: return "FAILED_CertChainError";
+    case iso2_responseCodeType_FAILED_ChallengeInvalid: return "FAILED_ChallengeInvalid";
+    case iso2_responseCodeType_FAILED_ContractCanceled: return "FAILED_ContractCanceled";
+    case iso2_responseCodeType_FAILED_WrongChargeParameter: return "FAILED_WrongChargeParameter";
+    case iso2_responseCodeType_FAILED_PowerDeliveryNotApplied: return "FAILED_PowerDeliveryNotApplied";
+    case iso2_responseCodeType_FAILED_TariffSelectionInvalid: return "FAILED_TariffSelectionInvalid";
+    case iso2_responseCodeType_FAILED_ChargingProfileInvalid: return "FAILED_ChargingProfileInvalid";
+    case iso2_responseCodeType_FAILED_MeteringSignatureNotValid: return "FAILED_MeteringSignatureNotValid";
+    case iso2_responseCodeType_FAILED_NoChargeServiceSelected: return "FAILED_NoChargeServiceSelected";
+    case iso2_responseCodeType_FAILED_WrongEnergyTransferMode: return "FAILED_WrongEnergyTransferMode";
+    case iso2_responseCodeType_FAILED_ContactorError: return "FAILED_ContactorError";
+    case iso2_responseCodeType_FAILED_CertificateNotAllowedAtThisEVSE: return "FAILED_CertificateNotAllowedAtThisEVSE";
+    case iso2_responseCodeType_FAILED_CertificateRevoked: return "FAILED_CertificateRevoked";
+    }
+    return "UNKNOWN";
+}
+
+const char* apphand_response_code_name(appHand_responseCodeType code) {
+    switch (code) {
+    case appHand_responseCodeType_OK_SuccessfulNegotiation: return "OK_SuccessfulNegotiation";
+    case appHand_responseCodeType_OK_SuccessfulNegotiationWithMinorDeviation:
+        return "OK_SuccessfulNegotiationWithMinorDeviation";
+    case appHand_responseCodeType_Failed_NoNegotiation: return "Failed_NoNegotiation";
+    }
+    return "UNKNOWN";
+}
+
+// ===========================================================================
+// app-handshake (SupportedAppProtocol)
+// ===========================================================================
+json encode_apphand(const json& msg) {
+    appHand_exiDocument doc{}; // value-init: clears the union _isUsed flags
+
+    if (msg.contains("supportedAppProtocolReq")) {
+        const auto& req = msg.at("supportedAppProtocolReq");
+        init_appHand_supportedAppProtocolReq(&doc.supportedAppProtocolReq);
+        auto& ap = doc.supportedAppProtocolReq.AppProtocol;
+        const auto& protocols = req.at("AppProtocol");
+        if (protocols.size() > appHand_AppProtocolType_5_ARRAY_SIZE) {
+            throw std::runtime_error("AppProtocol list exceeds schema maximum (5)");
+        }
+        ap.arrayLen = static_cast<std::uint16_t>(protocols.size());
+        for (std::size_t i = 0; i < protocols.size(); ++i) {
+            const auto& p = protocols[i];
+            auto& out = ap.array[i];
+            const std::string ns = p.at("ProtocolNamespace").get<std::string>();
+            if (ns.size() > sizeof(out.ProtocolNamespace.characters)) {
+                throw std::runtime_error("ProtocolNamespace too long");
+            }
+            std::memcpy(out.ProtocolNamespace.characters, ns.data(), ns.size());
+            out.ProtocolNamespace.charactersLen = static_cast<std::uint16_t>(ns.size());
+            out.VersionNumberMajor = p.at("VersionNumberMajor").get<std::uint32_t>();
+            out.VersionNumberMinor = p.at("VersionNumberMinor").get<std::uint32_t>();
+            out.SchemaID = p.at("SchemaID").get<std::uint8_t>();
+            out.Priority = p.at("Priority").get<std::uint8_t>();
+        }
+        doc.supportedAppProtocolReq_isUsed = 1;
+    } else if (msg.contains("supportedAppProtocolRes")) {
+        const auto& res = msg.at("supportedAppProtocolRes");
+        doc.supportedAppProtocolRes.ResponseCode =
+            static_cast<appHand_responseCodeType>(res.at("ResponseCode").get<int>());
+        if (res.contains("SchemaID")) {
+            doc.supportedAppProtocolRes.SchemaID = res.at("SchemaID").get<std::uint8_t>();
+            doc.supportedAppProtocolRes.SchemaID_isUsed = 1;
+        }
+        doc.supportedAppProtocolRes_isUsed = 1;
+    } else {
+        throw std::runtime_error("apphand encode: no known message in 'msg'");
+    }
+
+    std::uint8_t buffer[EXI_BUFFER_SIZE];
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, buffer, sizeof(buffer), 0, nullptr);
+    const int rc = encode_appHand_exiDocument(&stream, &doc);
+    if (rc != EXI_ERROR__NO_ERROR) {
+        return json{{"ok", false}, {"error", "encode_appHand_exiDocument failed"}, {"rc", rc}};
+    }
+    return json{{"ok", true}, {"hex", to_hex(buffer, exi_bitstream_get_length(&stream))}};
+}
+
+json decode_apphand(const std::string& hex) {
+    auto bytes = from_hex(hex);
+    appHand_exiDocument doc{};
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, bytes.data(), bytes.size(), 0, nullptr);
+    const int rc = decode_appHand_exiDocument(&stream, &doc);
+    if (rc != EXI_ERROR__NO_ERROR) {
+        return json{{"ok", false}, {"error", "decode_appHand_exiDocument failed"}, {"rc", rc}};
+    }
+
+    json out{{"ok", true}, {"proto", "apphand"}};
+    if (doc.supportedAppProtocolReq_isUsed) {
+        json protocols = json::array();
+        const auto& ap = doc.supportedAppProtocolReq.AppProtocol;
+        for (std::uint16_t i = 0; i < ap.arrayLen; ++i) {
+            const auto& p = ap.array[i];
+            protocols.push_back({
+                {"ProtocolNamespace", std::string(p.ProtocolNamespace.characters, p.ProtocolNamespace.charactersLen)},
+                {"VersionNumberMajor", p.VersionNumberMajor},
+                {"VersionNumberMinor", p.VersionNumberMinor},
+                {"SchemaID", p.SchemaID},
+                {"Priority", p.Priority},
+            });
+        }
+        out["name"] = "supportedAppProtocolReq";
+        out["msg"] = {{"AppProtocol", protocols}};
+    } else if (doc.supportedAppProtocolRes_isUsed) {
+        const auto& res = doc.supportedAppProtocolRes;
+        json m{
+            {"ResponseCode", apphand_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+        };
+        if (res.SchemaID_isUsed) {
+            m["SchemaID"] = res.SchemaID;
+        }
+        out["name"] = "supportedAppProtocolRes";
+        out["msg"] = m;
+    } else {
+        out["ok"] = false;
+        out["error"] = "apphand decode: no known message present";
+    }
+    return out;
+}
+
+// ===========================================================================
+// ISO 15118-2 (Header + Body)
+// ===========================================================================
+void fill_iso2_header(const json& msg, iso2_MessageHeaderType& header) {
+    // SessionID: 8-byte hexBinary. Default: all-zero (SessionSetupReq convention).
+    std::vector<std::uint8_t> session_id(iso2_sessionIDType_BYTES_SIZE, 0);
+    if (msg.contains("Header") && msg.at("Header").contains("SessionID")) {
+        session_id = from_hex(msg.at("Header").at("SessionID").get<std::string>());
+    }
+    if (session_id.size() > sizeof(header.SessionID.bytes)) {
+        throw std::runtime_error("SessionID too long");
+    }
+    std::memcpy(header.SessionID.bytes, session_id.data(), session_id.size());
+    header.SessionID.bytesLen = static_cast<std::uint16_t>(session_id.size());
+}
+
+json encode_iso2(const json& msg) {
+    iso2_exiDocument doc{}; // value-init: clears the union _isUsed flags
+    fill_iso2_header(msg, doc.V2G_Message.Header);
+    auto& body = doc.V2G_Message.Body;
+    const auto& body_in = msg.at("Body");
+
+    if (body_in.contains("SessionSetupReq")) {
+        const auto& req = body_in.at("SessionSetupReq");
+        auto evcc = from_hex(req.at("EVCCID").get<std::string>());
+        if (evcc.size() > sizeof(body.SessionSetupReq.EVCCID.bytes)) {
+            throw std::runtime_error("EVCCID too long");
+        }
+        std::memcpy(body.SessionSetupReq.EVCCID.bytes, evcc.data(), evcc.size());
+        body.SessionSetupReq.EVCCID.bytesLen = static_cast<std::uint16_t>(evcc.size());
+        body.SessionSetupReq_isUsed = 1;
+    } else if (body_in.contains("ServiceDiscoveryReq")) {
+        // Optional ServiceScope / ServiceCategory left unused: a valid, minimal
+        // ServiceDiscoveryReq (used out-of-sequence by SessionSetup_002).
+        body.ServiceDiscoveryReq_isUsed = 1;
+    } else {
+        throw std::runtime_error("iso2 encode: no known Body message");
+    }
+
+    std::uint8_t buffer[EXI_BUFFER_SIZE];
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, buffer, sizeof(buffer), 0, nullptr);
+    const int rc = encode_iso2_exiDocument(&stream, &doc);
+    if (rc != EXI_ERROR__NO_ERROR) {
+        return json{{"ok", false}, {"error", "encode_iso2_exiDocument failed"}, {"rc", rc}};
+    }
+    return json{{"ok", true}, {"hex", to_hex(buffer, exi_bitstream_get_length(&stream))}};
+}
+
+json decode_iso2(const std::string& hex) {
+    auto bytes = from_hex(hex);
+    iso2_exiDocument doc{};
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, bytes.data(), bytes.size(), 0, nullptr);
+    const int rc = decode_iso2_exiDocument(&stream, &doc);
+    if (rc != EXI_ERROR__NO_ERROR) {
+        return json{{"ok", false}, {"error", "decode_iso2_exiDocument failed"}, {"rc", rc}};
+    }
+
+    const auto& header = doc.V2G_Message.Header;
+    json out{
+        {"ok", true},
+        {"proto", "iso2"},
+        {"session_id", to_hex(header.SessionID.bytes, header.SessionID.bytesLen)},
+    };
+    const auto& body = doc.V2G_Message.Body;
+
+    if (body.SessionSetupRes_isUsed) {
+        const auto& res = body.SessionSetupRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"EVSEID", std::string(res.EVSEID.characters, res.EVSEID.charactersLen)},
+        };
+        if (res.EVSETimeStamp_isUsed) {
+            m["EVSETimeStamp"] = res.EVSETimeStamp;
+        }
+        out["name"] = "SessionSetupRes";
+        out["msg"] = m;
+    } else if (body.SessionSetupReq_isUsed) {
+        out["name"] = "SessionSetupReq";
+        out["msg"] = {{"EVCCID", to_hex(body.SessionSetupReq.EVCCID.bytes, body.SessionSetupReq.EVCCID.bytesLen)}};
+    } else if (body.ServiceDiscoveryRes_isUsed) {
+        const auto& res = body.ServiceDiscoveryRes;
+        out["name"] = "ServiceDiscoveryRes";
+        out["msg"] = {
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+        };
+    } else if (body.ServiceDiscoveryReq_isUsed) {
+        out["name"] = "ServiceDiscoveryReq";
+        out["msg"] = json::object();
+    } else {
+        // Any other -2 body: report only the fact that it decoded (name unknown
+        // to this Wave-2 bridge). Extend as later waves add messages.
+        out["name"] = "unknown";
+        out["msg"] = json::object();
+    }
+    return out;
+}
+
+// ===========================================================================
+// request dispatch
+// ===========================================================================
+json handle_request(const json& req) {
+    const std::string op = req.value("op", "");
+    if (op == "ping") {
+        return json{{"ok", true}, {"pong", true}};
+    }
+    const std::string proto = req.value("proto", "");
+    if (op == "encode") {
+        const auto& msg = req.at("msg");
+        if (proto == "apphand") {
+            return encode_apphand(msg);
+        }
+        if (proto == "iso2") {
+            return encode_iso2(msg);
+        }
+        throw std::runtime_error("encode: unknown proto '" + proto + "'");
+    }
+    if (op == "decode") {
+        const std::string hex = req.at("hex").get<std::string>();
+        if (proto == "apphand") {
+            return decode_apphand(hex);
+        }
+        if (proto == "iso2") {
+            return decode_iso2(hex);
+        }
+        throw std::runtime_error("decode: unknown proto '" + proto + "'");
+    }
+    throw std::runtime_error("unknown op '" + op + "'");
+}
+
+// ===========================================================================
+// self-test: encode -> decode roundtrip of every Wave-2 message
+// ===========================================================================
+int run_selftest() {
+    struct Check {
+        const char* label;
+        json request;
+        std::function<bool(const json&)> verify;
+    };
+
+    const std::vector<Check> checks = {
+        {"supportedAppProtocolReq",
+         {{"op", "encode"}, {"proto", "apphand"},
+          {"msg", {{"supportedAppProtocolReq",
+                    {{"AppProtocol", json::array({{{"ProtocolNamespace", "urn:iso:15118:2:2013:MsgDef"},
+                                                   {"VersionNumberMajor", 2},
+                                                   {"VersionNumberMinor", 0},
+                                                   {"SchemaID", 1},
+                                                   {"Priority", 1}}})}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "supportedAppProtocolReq" &&
+                    dec["msg"]["AppProtocol"].size() == 1 &&
+                    dec["msg"]["AppProtocol"][0]["ProtocolNamespace"] == "urn:iso:15118:2:2013:MsgDef" &&
+                    dec["msg"]["AppProtocol"][0]["SchemaID"] == 1;
+         }},
+        {"SessionSetupReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0000000000000000"}}},
+                   {"Body", {{"SessionSetupReq", {{"EVCCID", "0a1b2c3d4e5f"}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "SessionSetupReq" &&
+                    dec["msg"]["EVCCID"] == "0a1b2c3d4e5f";
+         }},
+        {"ServiceDiscoveryReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"ServiceDiscoveryReq", json::object()}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "ServiceDiscoveryReq" &&
+                    dec.value("session_id", "") == "0102030405060708";
+         }},
+    };
+
+    bool all_ok = true;
+    for (const auto& check : checks) {
+        json enc = handle_request(check.request);
+        if (!enc.value("ok", false)) {
+            std::cerr << "selftest FAIL (" << check.label << "): encode: " << enc.dump() << std::endl;
+            all_ok = false;
+            continue;
+        }
+        const std::string proto = check.request.at("proto").get<std::string>();
+        json dec = handle_request({{"op", "decode"}, {"proto", proto}, {"hex", enc.at("hex")}});
+        if (!dec.value("ok", false) || !check.verify(dec)) {
+            std::cerr << "selftest FAIL (" << check.label << "): roundtrip: enc=" << enc.at("hex")
+                      << " dec=" << dec.dump() << std::endl;
+            all_ok = false;
+            continue;
+        }
+        std::cout << "selftest OK  (" << check.label << "): hex=" << enc.at("hex").get<std::string>() << std::endl;
+    }
+    return all_ok ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--selftest") {
+        return run_selftest();
+    }
+
+    // Long-lived request/response loop: one JSON object per input line, one JSON
+    // object per output line. Errors are reported in-band as {"ok":false,...}.
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) {
+            continue;
+        }
+        json response;
+        try {
+            response = handle_request(json::parse(line));
+        } catch (const std::exception& e) {
+            response = json{{"ok", false}, {"error", e.what()}};
+        }
+        std::cout << response.dump() << "\n";
+        std::cout.flush();
+    }
+    return 0;
+}

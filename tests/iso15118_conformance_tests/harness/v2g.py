@@ -1,0 +1,370 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright Pionix GmbH and Contributors to EVerest
+"""
+SDP / V2GTP / TCP layer for the ISO 15118-4 conformance test EV, hand-rolled in
+Python (design_v2g_test_ev.md section 3). Plain TCP only; TLS is a later phase.
+
+Three classes:
+  - SdpClient: IPv6 link-local SDP multicast discovery of the SECC TCP endpoint.
+  - V2gtpConnection: scoped TCP client that frames messages in the 8-byte V2GTP
+    header, with byte-level fault injection for negative TCs.
+  - Iso2Session: the -2 message driver -- SupportedAppProtocol handshake +
+    ISO-2 application messages via the exi_codec_bridge, with SessionID
+    bookkeeping and per-field override hooks.
+
+Wire details confirmed against libiso15118 (io/sdp*.hpp, sdp_client.cpp) and the
+cbv2g V2GTP constants (cbv2g/exi_v2gtp.h). All ISO-2 (and DIN) application
+messages, including the SupportedAppProtocol handshake, use V2GTP payload type
+0x8001.
+"""
+
+import logging
+import socket
+import struct
+import time
+
+logger = logging.getLogger(__name__)
+
+# -- V2GTP framing (exi_v2gtp.h) --------------------------------------------
+V2GTP_VERSION = 0x01
+V2GTP_INVERSE_VERSION = 0xFE
+V2GTP_HEADER_LENGTH = 8
+
+# Payload type IDs. All ISO-2/DIN V2G application messages (incl. the SAP
+# handshake) use SAP; SDP request/response have their own ids.
+PT_SAP = 0x8001
+PT_SDP_REQUEST = 0x9000
+PT_SDP_RESPONSE = 0x9001
+
+# -- SDP (io/sdp.hpp) --------------------------------------------------------
+SDP_SERVER_PORT = 15118
+LINK_LOCAL_MULTICAST = "ff02::1"
+
+# Security byte
+SECURITY_TLS = 0x00
+SECURITY_NO_TRANSPORT = 0x10
+# Transport byte
+TRANSPORT_TCP = 0x00
+TRANSPORT_UDP_RESERVED = 0x10
+
+
+def iface_mac(ifname: str) -> bytes:
+    """Read an interface's MAC address (6 bytes) from sysfs."""
+    with open(f"/sys/class/net/{ifname}/address") as f:
+        return bytes.fromhex(f.read().strip().replace(":", ""))
+
+
+def build_v2gtp(payload_type: int, payload: bytes, *,
+                version=V2GTP_VERSION, inverse_version=V2GTP_INVERSE_VERSION,
+                declared_length=None) -> bytes:
+    """Build a V2GTP frame. The declared length defaults to len(payload) but can
+    be overridden (declared_length=) for V2GTP-length negative TCs."""
+    length = len(payload) if declared_length is None else declared_length
+    header = struct.pack(">BBHI", version, inverse_version, payload_type, length)
+    return header + payload
+
+
+def parse_v2gtp_header(header: bytes):
+    """Parse an 8-byte V2GTP header -> (version, inverse_version, payload_type,
+    payload_length)."""
+    if len(header) < V2GTP_HEADER_LENGTH:
+        raise ValueError(f"short V2GTP header: {len(header)} bytes")
+    version, inverse, payload_type, length = struct.unpack(
+        ">BBHI", header[:V2GTP_HEADER_LENGTH])
+    return version, inverse, payload_type, length
+
+
+class SdpResponse:
+    def __init__(self, addr, port, security, transport):
+        self.addr = addr            # str, IPv6 textual
+        self.port = port            # int
+        self.security = security    # int
+        self.transport = transport  # int
+
+    def __repr__(self):
+        return (f"SdpResponse(addr={self.addr}, port={self.port}, "
+                f"security=0x{self.security:02x}, transport=0x{self.transport:02x})")
+
+
+class SdpClient:
+    """IPv6 link-local SDP discovery on a given interface.
+
+    Uses IPV6_MULTICAST_IF + scope id (not SO_BINDTODEVICE) so SDP works without
+    CAP_NET_RAW. Accepts **overrides to corrupt the request for negative TCs."""
+
+    def __init__(self, ifname="cb_plc_ev"):
+        self.ifname = ifname
+        self.ifindex = socket.if_nametoindex(ifname)
+
+    def discover(self, security=SECURITY_NO_TRANSPORT, transport=TRANSPORT_TCP,
+                 timeout_s=2.0, retries=3, **overrides) -> SdpResponse:
+        """Send the SDP request and return the parsed SDP response.
+
+        overrides (all optional, for negative SDP TCs): payload_type,
+        version, inverse_version, declared_length, security, transport,
+        raw_payload (replaces the 2-byte [security, transport] body)."""
+        payload = overrides.pop("raw_payload", bytes([security, transport]))
+        request = build_v2gtp(
+            overrides.pop("payload_type", PT_SDP_REQUEST), payload,
+            version=overrides.pop("version", V2GTP_VERSION),
+            inverse_version=overrides.pop("inverse_version", V2GTP_INVERSE_VERSION),
+            declared_length=overrides.pop("declared_length", None))
+        assert not overrides, f"unknown SdpClient.discover overrides: {list(overrides)}"
+
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF,
+                            struct.pack("I", self.ifindex))
+            dest = (LINK_LOCAL_MULTICAST, SDP_SERVER_PORT, 0, self.ifindex)
+            deadline = time.monotonic() + timeout_s * max(retries, 1)
+            last_exc = None
+            for _ in range(max(retries, 1)):
+                sock.sendto(request, dest)
+                sock.settimeout(timeout_s)
+                try:
+                    data, _src = sock.recvfrom(2048)
+                except socket.timeout as exc:
+                    last_exc = exc
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                return self._parse_response(data)
+            raise TimeoutError(
+                f"no SDP response on {self.ifname} within "
+                f"{timeout_s * max(retries, 1):.1f}s") from last_exc
+        finally:
+            sock.close()
+
+    @staticmethod
+    def _parse_response(data: bytes) -> SdpResponse:
+        _v, _iv, payload_type, length = parse_v2gtp_header(data)
+        if payload_type != PT_SDP_RESPONSE:
+            raise ValueError(
+                f"unexpected SDP payload type 0x{payload_type:04x}")
+        payload = data[V2GTP_HEADER_LENGTH:V2GTP_HEADER_LENGTH + length]
+        if len(payload) < 20:
+            raise ValueError(f"short SDP response payload: {len(payload)} bytes")
+        addr_bytes = payload[0:16]
+        port = struct.unpack(">H", payload[16:18])[0]
+        security = payload[18]
+        transport = payload[19]
+        addr = socket.inet_ntop(socket.AF_INET6, addr_bytes)
+        return SdpResponse(addr, port, security, transport)
+
+
+class V2gtpConnection:
+    """Scoped TCP client that frames messages in the 8-byte V2GTP header."""
+
+    def __init__(self, addr, port, ifname="cb_plc_ev"):
+        self.addr = addr
+        self.port = port
+        self.ifname = ifname
+        self.ifindex = socket.if_nametoindex(ifname)
+        self.sock = None
+
+    def connect(self, timeout_s=5.0):
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        sock.settimeout(timeout_s)
+        # Link-local addresses require the scope id (sockaddr_in6.sin6_scope_id).
+        sock.connect((self.addr, self.port, 0, self.ifindex))
+        self.sock = sock
+        return self
+
+    def send(self, payload_type: int, payload: bytes, **overrides):
+        """Frame payload in V2GTP and send. overrides forwarded to build_v2gtp
+        (version, inverse_version, declared_length) for header negative TCs."""
+        self.sock.sendall(build_v2gtp(payload_type, payload, **overrides))
+
+    def send_raw(self, data: bytes):
+        """Send raw bytes (byte-level fault injection: truncated/garbage frames)."""
+        self.sock.sendall(data)
+
+    def recv(self, timeout_s=5.0):
+        """Read one V2GTP frame -> (payload_type, payload_bytes, rx_monotonic).
+
+        Raises TimeoutError on timeout and ConnectionClosed (see below) if the
+        SECC closed the connection."""
+        self.sock.settimeout(timeout_s)
+        header = self._recv_exactly(V2GTP_HEADER_LENGTH)
+        rx = time.monotonic()
+        _v, _iv, payload_type, length = parse_v2gtp_header(header)
+        payload = self._recv_exactly(length) if length else b""
+        return payload_type, payload, rx
+
+    def _recv_exactly(self, n: int) -> bytes:
+        chunks = []
+        remaining = n
+        while remaining > 0:
+            try:
+                chunk = self.sock.recv(remaining)
+            except socket.timeout as exc:
+                raise TimeoutError("V2GTP recv timed out") from exc
+            if not chunk:
+                raise ConnectionClosed(
+                    "SECC closed the TCP connection during recv")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def wait_closed(self, timeout_s: float) -> float:
+        """Block until the peer closes the TCP connection (EOF) or the timeout
+        expires. Returns the monotonic time the close was observed; raises
+        TimeoutError if the connection stayed open for the whole window.
+
+        Used by the negative/timeout TCs that assert the SECC terminates the
+        session (closes TCP) within par_CMN_TCP_Connection_Termination_Timeout."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"TCP connection stayed open for {timeout_s:.1f}s "
+                    "(SECC did not close it)")
+            self.sock.settimeout(remaining)
+            try:
+                data = self.sock.recv(4096)
+            except socket.timeout:
+                raise TimeoutError(
+                    f"TCP connection stayed open for {timeout_s:.1f}s "
+                    "(SECC did not close it)")
+            if not data:
+                return time.monotonic()  # EOF: peer closed
+            # Any late payload before the close is discarded (we only care that
+            # the connection is terminated).
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+
+class ConnectionClosed(RuntimeError):
+    """The SECC closed the TCP connection while we were reading a frame."""
+
+
+class Iso2Session:
+    """ISO 15118-2 message driver over a V2gtpConnection and the exi_codec_bridge.
+
+    Wraps the SupportedAppProtocol handshake and the ISO-2 Header/Body envelope,
+    plus SessionID bookkeeping (all-zero on SessionSetupReq, then echoed). Every
+    send primitive accepts a message dict (per-field overrides live there); a
+    generic send/expect pair handles messages without a dedicated helper."""
+
+    ISO2_NAMESPACE = "urn:iso:15118:2:2013:MsgDef"
+    # ISO 15118-2 uses schema major version 2.
+    ISO2_VERSION_MAJOR = 2
+    ISO2_VERSION_MINOR = 0
+
+    def __init__(self, conn: V2gtpConnection, exi_codec, evcc_id: bytes):
+        self.conn = conn
+        self.exi = exi_codec
+        self.evcc_id = bytes(evcc_id)
+        # SessionID is 8 bytes; the EV sends all-zero on SessionSetupReq and
+        # echoes whatever the SECC assigns in SessionSetupRes thereafter.
+        self.session_id = b"\x00" * 8
+
+    # -- SupportedAppProtocol handshake -----------------------------------
+    def supported_app_protocol(self, protocols=None, timeout_s=5.0, **overrides):
+        """Send supportedAppProtocolReq and return (decoded_res, latency_s).
+
+        protocols: list of AppProtocol dicts. Defaults to a single valid ISO-2
+        entry. overrides deep-merge into the message dict (negative TCs)."""
+        if protocols is None:
+            protocols = [{
+                "ProtocolNamespace": self.ISO2_NAMESPACE,
+                "VersionNumberMajor": self.ISO2_VERSION_MAJOR,
+                "VersionNumberMinor": self.ISO2_VERSION_MINOR,
+                "SchemaID": 1,
+                "Priority": 1,
+            }]
+        msg = {"supportedAppProtocolReq": {"AppProtocol": protocols}}
+        _deep_merge(msg, overrides)
+        payload = self.exi.encode("apphand", msg)
+        t0 = time.monotonic()
+        self.conn.send(PT_SAP, payload)
+        payload_type, res_payload, rx = self.conn.recv(timeout_s)
+        decoded = self.exi.decode("apphand", res_payload)
+        return decoded, rx - t0
+
+    # -- ISO-2 message envelope -------------------------------------------
+    def _envelope(self, body: dict, session_id=None) -> dict:
+        sid = self.session_id if session_id is None else session_id
+        return {"Header": {"SessionID": bytes(sid).hex()}, "Body": body}
+
+    def send_message(self, body: dict, session_id=None, **v2gtp_overrides):
+        """Encode an ISO-2 Header/Body dict and send it framed as V2GTP SAP."""
+        msg = self._envelope(body, session_id=session_id)
+        payload = self.exi.encode("iso2", msg)
+        self.conn.send(PT_SAP, payload, **v2gtp_overrides)
+        return payload
+
+    def send_raw(self, data: bytes):
+        """Send raw bytes over the V2GTP connection (structural fault injection)."""
+        self.conn.send_raw(data)
+
+    def expect(self, timeout_s=5.0):
+        """Receive one ISO-2 message and return (decoded_dict, latency_s).
+
+        decoded_dict is the bridge's tree: {name, msg, session_id, ...}. The
+        caller measures latency from its own send timestamp; here we return the
+        rx time relative to the call for convenience."""
+        t0 = time.monotonic()
+        payload_type, payload, rx = self.conn.recv(timeout_s)
+        decoded = self.exi.decode("iso2", payload)
+        return decoded, rx - t0
+
+    # -- SessionSetup ------------------------------------------------------
+    def session_setup(self, evcc_id=None, session_id=None, timeout_s=5.0,
+                       **overrides):
+        """Send SessionSetupReq and return (decoded_res, latency_s).
+
+        SessionID defaults to all-zero (new-session request, TC_..._001). On a
+        successful response the learned SessionID is stored for later requests."""
+        evcc = self.evcc_id if evcc_id is None else bytes(evcc_id)
+        body = {"SessionSetupReq": {"EVCCID": evcc.hex()}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        latency = time.monotonic() - t0
+        # Learn the SECC-assigned SessionID from a successful response.
+        if decoded.get("name") == "SessionSetupRes":
+            sid = decoded.get("session_id")
+            if sid:
+                self.session_id = bytes.fromhex(sid)
+        return decoded, latency
+
+    def service_discovery(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send ServiceDiscoveryReq and return (decoded_res, latency_s). Used by
+        the SessionSetup out-of-sequence TC (sent before SessionSetupReq)."""
+        body = {"ServiceDiscoveryReq": {}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+
+def _deep_merge(base: dict, overrides: dict):
+    """Recursively merge overrides into base (in place). A value of the OMIT
+    sentinel deletes the key. Lists and scalars replace wholesale."""
+    for key, value in overrides.items():
+        if value is OMIT:
+            base.pop(key, None)
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+
+
+class _Omit:
+    """Sentinel: assign to a field to delete it from a message dict."""
+
+    def __repr__(self):
+        return "OMIT"
+
+
+OMIT = _Omit()
