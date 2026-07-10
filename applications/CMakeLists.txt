@@ -1,1 +1,2 @@
 add_subdirectory(pionix_chargebridge)
+add_subdirectory(cb_tandem_sim)

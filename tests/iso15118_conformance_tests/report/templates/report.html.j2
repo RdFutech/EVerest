@@ -1,0 +1,249 @@
+{# SPDX-License-Identifier: Apache-2.0 #}
+{# ISO 15118-5 SLAC conformance report -- self-contained (CSS inlined). #}
+<meta charset="utf-8">
+<title>ISO 15118-3 SLAC Conformance Test Report</title>
+<style>
+{{ inline_css }}
+</style>
+
+{# ===================== 1. TITLE PAGE ===================== #}
+<div class="title-page">
+  <h1 class="report-title">ISO 15118-3 SLAC Conformance Test Report</h1>
+  <p class="report-subtitle">ISO 15118-5:2018 &sect;8.3 test cases &mdash; SECC under test (VTB)</p>
+  <p class="title-block-date">Report generated: {{ generated_at }}</p>
+
+  <div class="overall-verdict">
+    <span class="verdict badge-big {{ overall.css_class }}">Overall: {{ overall.code }}</span>
+  </div>
+
+  <h3>System Under Test</h3>
+  {% if sut_info and sut_info.everest %}
+  {% set ev = sut_info.everest %}
+  <table class="kv">
+    <tr><th>EVerest version</th><td>{{ ev.git_describe or "-" }}</td></tr>
+    <tr><th>Git SHA</th><td>{{ ev.git_sha or "-" }}</td></tr>
+    <tr><th>Branch</th><td>{{ ev.branch or "-" }}</td></tr>
+    <tr><th>Working tree</th><td>{{ "dirty (uncommitted changes)" if ev.dirty else "clean" }}</td></tr>
+    <tr><th>Config</th><td>{{ sut_info.config or "-" }}</td></tr>
+    <tr><th>ISO 15118 stacks tested</th><td>
+      {% if sut_info.iso_stacks_tested %}
+        {% for s in sut_info.iso_stacks_tested %}{{ stack_labels.get(s, s) }} ({{ s }}){% if not loop.last %}, {% endif %}{% endfor %}
+      {% else %}
+        {% for s in stacks %}{{ stack_labels.get(s, s) }} ({{ s }}){% if not loop.last %}, {% endif %}{% endfor %}
+      {% endif %}
+    </td></tr>
+  </table>
+  {% else %}
+  <p class="muted">No SUT identification available (<code>sut_info.json</code> missing).
+    Stacks tested (derived from results):
+    {% for s in stacks %}{{ stack_labels.get(s, s) }} ({{ s }}){% if not loop.last %}, {% endif %}{% endfor %}.
+  </p>
+  {% endif %}
+
+  <h3>Test Environment</h3>
+  {% if sut_info and sut_info.environment %}
+  {% set en = sut_info.environment %}
+  <table class="kv">
+    <tr><th>Mode</th><td>{{ (en.mode or "-") | upper }}</td></tr>
+    <tr><th>Host</th><td>{{ en.hostname or "-" }}</td></tr>
+    <tr><th>Kernel</th><td>{{ en.kernel or "-" }}</td></tr>
+    <tr><th>PLC taps (EVSE / EV)</th><td>
+      {{ (en.taps.evse if en.taps else "-") or "-" }} / {{ (en.taps.ev if en.taps else "-") or "-" }}
+    </td></tr>
+    <tr><th>MQTT broker</th><td>{{ en.mqtt or "-" }}</td></tr>
+    <tr><th>EVerest prefix</th><td>{{ en.everest_prefix or "-" }}</td></tr>
+  </table>
+  {% else %}
+  <p class="muted">No test-environment metadata available.</p>
+  {% endif %}
+
+  <h3>Totals</h3>
+  <div class="totals">
+    {% for s in stacks %}
+    <div class="stack-total">
+      <div class="stack-name">{{ stack_labels.get(s, s) }} <span class="muted small">({{ s }})</span></div>
+      <div class="count"><span class="n c-pass">{{ totals[s]["PASS"] }}</span> pass</div>
+      <div class="count"><span class="n c-fail">{{ totals[s]["FAIL"] }}</span> fail</div>
+      <div class="count"><span class="n c-notrun">{{ totals[s]["NOT RUN"] }}</span> not run</div>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="small muted">
+    Verdict semantics: known deviations (xfail) are reported as
+    <span class="verdict verdict-fail">FAIL</span> with a note &mdash; they are
+    genuine non-conformances and are not hidden. Overall verdict is PASS only
+    if no test case FAILs on any stack.
+  </p>
+</div>
+
+{# ===================== 2. SUMMARY MATRIX ===================== #}
+<div class="section">
+  <h2>Summary matrix</h2>
+  {% if grouped %}
+  <table class="matrix">
+    <thead>
+      <tr>
+        <th rowspan="2">Test case</th>
+        {% for s in stacks %}
+        <th colspan="2">{{ stack_labels.get(s, s) }} <span class="small">({{ s }})</span></th>
+        {% endfor %}
+      </tr>
+      <tr>
+        {% for s in stacks %}
+        <th>Verdict</th><th>Duration</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for grp in grouped %}
+      <tr class="group-row"><th colspan="{{ 1 + stacks|length * 2 }}">{{ grp.group }}</th></tr>
+      {% for tc in grp.tcs %}
+      <tr>
+        <td class="tc-id">{{ tc.tc_id }}</td>
+        {% for s in stacks %}
+          {% set r = tc.stacks.get(s) %}
+          {% if r %}
+          <td class="cell-{{ r.verdict.css_class.split('-')[1] }}">
+            <span class="verdict {{ r.verdict.css_class }}">{{ r.verdict.code }}</span>
+            {% if r.verdict.note %}<span class="verdict-note">{{ r.verdict.note }}</span>{% endif %}
+          </td>
+          <td class="dur">{{ r.duration_s | fmt_s }}</td>
+          {% else %}
+          <td class="cell-notrun"><span class="verdict verdict-notrun">NOT RUN</span></td>
+          <td class="dur">-</td>
+          {% endif %}
+        {% endfor %}
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No conformance test cases in this report.</p>
+  {% endif %}
+</div>
+
+{# ===================== 3. PER-TC DETAIL ===================== #}
+<div class="section">
+  <h2>Test case details</h2>
+  {% for tc in test_cases %}
+  <div class="tc-detail">
+    <h3>{{ tc.tc_id }}</h3>
+    {% if tc.objective %}
+    <div class="objective">
+      {% for para in tc.objective.split('\n\n') %}
+      <p>{{ para.strip() }}</p>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% for s in stacks %}
+      {% set r = tc.stacks.get(s) %}
+      {% if r %}
+      <div class="stack-result">
+        <div class="stack-head">
+          <span class="name">{{ r.stack_label }} <span class="muted small">({{ s }})</span></span>
+          <span class="verdict {{ r.verdict.css_class }}">{{ r.verdict.code }}</span>
+          {% if r.verdict.note %}<span class="verdict-note">{{ r.verdict.note }}</span>{% endif %}
+          <span class="dur">{{ r.duration_s | fmt_s }}</span>
+        </div>
+
+        {% if r.deviation_note %}
+        <div class="deviation">
+          <span class="label">Known deviation:</span> {{ r.deviation_note }}
+        </div>
+        {% endif %}
+
+        {% if r.failure_reason %}
+        <div class="failure-reason">
+          <span class="label">Failure reason</span>
+          {% if r.failure_location %}<div class="location">{{ r.failure_location }}</div>{% endif %}
+          <pre>{{ r.failure_reason }}</pre>
+        </div>
+        {% endif %}
+
+        {% if r.measurements %}
+        <table class="measurements">
+          <thead>
+            <tr>
+              <th>Measurement</th>
+              <th>Measured (ms)</th>
+              <th>&sect;8.3 timer budget</th>
+              <th>Budget (ms)</th>
+              <th>Within budget</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in r.measurements %}
+            <tr>
+              <td>{{ m.name }}</td>
+              <td class="ms">{{ m.value_ms | fmt_ms }}</td>
+              <td>{{ m.budget_name or "-" }}</td>
+              <td class="ms">{{ m.budget_ms | fmt_ms }}</td>
+              <td>
+                {% if m.budget_ms is none or m.budget_ms == "" %}
+                  <span class="muted">n/a</span>
+                {% elif m.passed %}
+                  <span class="tick-ok">&#10003;</span>
+                {% else %}
+                  <span class="tick-bad">&#10007;</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+
+        {% if r.longrepr_excerpt %}
+        <div class="longrepr">
+          <div class="caption">Failure detail (excerpt):</div>
+          <pre>{{ r.longrepr_excerpt }}</pre>
+          {% if r.longrepr_truncated %}
+          <div class="truncnote">&hellip; excerpt truncated to first {{ 40 }} lines.</div>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="stack-result">
+        <div class="stack-head">
+          <span class="name">{{ stack_labels.get(s, s) }} <span class="muted small">({{ s }})</span></span>
+          <span class="verdict verdict-notrun">NOT RUN</span>
+        </div>
+      </div>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+
+{# ===================== 4. APPENDIX ===================== #}
+<div class="section appendix">
+  <h2>Appendix</h2>
+
+  <h3>Codec self-tests</h3>
+  {% if codec_summary.total %}
+  <p>
+    {{ codec_summary.total }} pure-Python SLAC codec self-test(s) executed
+    (not conformance test cases against the SUT):
+    {% for oc, n in codec_summary.outcomes.items() %}{{ n }} {{ oc }}{% if not loop.last %}, {% endif %}{% endfor %}.
+    {% if codec_summary.all_passed %}
+    <span class="verdict verdict-pass">ALL PASS</span>
+    {% else %}
+    <span class="verdict verdict-fail">FAILURES PRESENT</span>
+    {% endif %}
+  </p>
+  {% else %}
+  <p class="muted">No codec self-tests were included in this run.</p>
+  {% endif %}
+
+  <h3>Toolchain / report metadata</h3>
+  <table class="kv">
+    <tr><th>pytest version</th><td>{{ pytest_version }}</td></tr>
+    <tr><th>Report created</th><td>{{ report_created or "-" }}</td></tr>
+    <tr><th>pytest exit code</th><td>{{ report_exitcode if report_exitcode is not none else "-" }}</td></tr>
+    <tr><th>Report generator</th><td>{{ generator_name }}</td></tr>
+    <tr><th>Generation timestamp</th><td>{{ generated_at }}</td></tr>
+  </table>
+</div>

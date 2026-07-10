@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2020 - 2026 Pionix GmbH and Contributors to EVerest
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <everest/io/event/fd_event_register_interface.hpp>
+#include <everest/io/tun_tap/tap_client.hpp>
+
+namespace cb_tandem_sim {
+
+using mac_t = std::array<std::uint8_t, 6>;
+
+struct plc_modem_config {
+    std::string tap_evse;   // EVSE side tap, e.g. cb_plc
+    std::string tap_ev;     // EV side tap, e.g. cb_plc_ev
+    std::string ip_evse;    // e.g. 172.25.6.1
+    std::string ip_ev;      // e.g. 172.25.6.2
+    std::string netmask;    // e.g. 255.255.255.0
+    int mtu;                // e.g. 1518
+    int attenuation_db;     // base attenuation value used to fill CM_ATTEN_PROFILE.IND
+    int attenuation_jitter; // deterministic per group jitter (0 = flat)
+};
+
+/**
+ * PLC wire and virtual PLC modem emulation.
+ *
+ * Creates two TAP devices (EVSE side and EV side) that simulate two PLC modem chips connected by a
+ * wire. Ethernet frames are forwarded between the two taps in both directions. On top of the plain
+ * forwarding it emulates the parts of the modem firmware that the SLAC FSMs rely on:
+ *   - CM_SET_KEY.REQ is answered locally with a CM_SET_KEY.CNF (success) and NOT forwarded. The NMK
+ *     programmed per side is remembered so the HPGP logical-network link can be simulated.
+ *   - For every CM_MNBC_SOUND.IND coming from the EV side, a synthetic CM_ATTEN_PROFILE.IND is
+ *     injected towards the EVSE host (in addition to forwarding the sound).
+ *   - The Qualcomm vendor MMEs used by EvseSlac's link detection are answered locally and NOT
+ *     forwarded: OP_ATTR.REQ (modem vendor probe) -> OP_ATTR.CNF, LINK_STATUS.REQ -> LINK_STATUS.CNF.
+ *     The reported link status models the real HPGP logical network: the link is UP exactly when
+ *     both sides' modems have been programmed with the same NMK, DOWN otherwise.
+ * Everything else is forwarded transparently.
+ */
+class plc_modem : public everest::lib::io::event::fd_event_register_interface {
+public:
+    explicit plc_modem(plc_modem_config const& config);
+    ~plc_modem() override = default;
+
+    bool register_events(everest::lib::io::event::fd_event_handler& handler) override;
+    bool unregister_events(everest::lib::io::event::fd_event_handler& handler) override;
+
+private:
+    using buffer_t = std::vector<std::uint8_t>;
+
+    static constexpr int max_consecutive_tap_errors = 25;
+
+    // NMK length (matches slac::defs::NMK_LEN; asserted in the .cpp).
+    static constexpr std::size_t nmk_len = 16;
+    using nmk_t = std::array<std::uint8_t, nmk_len>;
+
+    // The fake modem MAC addresses per side (matches EvseSlacConfig::plc_peer_mac default on the EVSE side).
+    static constexpr mac_t evse_modem_mac{0x00, 0xB0, 0x52, 0x00, 0x00, 0x01};
+    static constexpr mac_t ev_modem_mac{0x00, 0xB0, 0x52, 0x00, 0x00, 0x02};
+
+    // Per-side virtual modem state (the NMK the host has programmed into "its" modem chip).
+    struct modem_side {
+        nmk_t nmk{};
+        bool has_nmk{false};
+    };
+
+    void handle_from_evse(buffer_t const& data);
+    void handle_from_ev(buffer_t const& data);
+
+    // Returns true if the frame was consumed (a CM_SET_KEY.CNF was injected and the REQ must not be forwarded).
+    // Stores the programmed NMK into `side_state` and logs HPGP link transitions.
+    bool try_handle_set_key_req(buffer_t const& data, everest::lib::io::tun_tap::tap_client& reply_tap,
+                                mac_t const& modem_mac, const char* side, mac_t* captured_host_mac,
+                                modem_side& side_state);
+    // Answer the Qualcomm vendor MMEs EvseSlac uses for link detection (OP_ATTR.REQ, LINK_STATUS.REQ).
+    // Returns true if the frame was consumed and must not be forwarded.
+    bool try_handle_vendor_mme(buffer_t const& data, everest::lib::io::tun_tap::tap_client& reply_tap,
+                               mac_t const& modem_mac, const char* side);
+    // If the frame is a CM_MNBC_SOUND.IND, synthesize a CM_ATTEN_PROFILE.IND towards the EVSE host.
+    void maybe_inject_atten_profile(buffer_t const& data);
+
+    // The HPGP logical network is up iff both modems have been programmed with the same NMK.
+    bool link_up() const;
+
+    buffer_t build_set_key_cnf(buffer_t const& req, mac_t const& src_modem_mac) const;
+    buffer_t build_atten_profile(mac_t const& pev_mac) const;
+    buffer_t build_op_attr_cnf(buffer_t const& req, mac_t const& src_modem_mac) const;
+    buffer_t build_link_status_cnf(buffer_t const& req, mac_t const& src_modem_mac) const;
+
+    everest::lib::io::tun_tap::tap_client m_tap_evse;
+    everest::lib::io::tun_tap::tap_client m_tap_ev;
+
+    plc_modem_config m_config;
+
+    // captured while intercepting the EVSE CM_SET_KEY.REQ, used as destination for the synthetic
+    // CM_ATTEN_PROFILE.IND. Broadcast is used until the EVSE host MAC is known.
+    mac_t m_evse_host_mac{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+    // Programmed NMK per side; the simulated PLC link comes up when they match.
+    modem_side m_evse_side;
+    modem_side m_ev_side;
+
+    // LINK_STATUS is polled every ~100ms; only log when the answer changes.
+    mutable int m_last_logged_link_status{-1};
+};
+
+} // namespace cb_tandem_sim
