@@ -19,7 +19,7 @@
 //     {"ok":true,"name":"...","msg":{...},"session_id":"..."}  (decode)
 //     {"ok":false,"error":"...","rc":-42}                      (either)
 //
-// A --selftest CLI mode roundtrips every Wave-2 message and exits 0/1.
+// A --selftest CLI mode roundtrips every supported message and exits 0/1.
 //
 // CRITICAL gotcha (design doc 2.3, risk 4): init_*_exiDocument() does NOT clear
 // the union _isUsed choice flags, so every exiDocument MUST be value-initialized
@@ -118,6 +118,135 @@ const char* apphand_response_code_name(appHand_responseCodeType code) {
     case appHand_responseCodeType_Failed_NoNegotiation: return "Failed_NoNegotiation";
     }
     return "UNKNOWN";
+}
+
+// -- Wave-3 enum name/parse helpers -----------------------------------------
+// serviceCategoryType
+const char* iso2_service_category_name(iso2_serviceCategoryType v) {
+    switch (v) {
+    case iso2_serviceCategoryType_EVCharging: return "EVCharging";
+    case iso2_serviceCategoryType_Internet: return "Internet";
+    case iso2_serviceCategoryType_ContractCertificate: return "ContractCertificate";
+    case iso2_serviceCategoryType_OtherCustom: return "OtherCustom";
+    }
+    return "UNKNOWN";
+}
+iso2_serviceCategoryType iso2_service_category_from(const json& j) {
+    if (j.is_number()) {
+        return static_cast<iso2_serviceCategoryType>(j.get<int>());
+    }
+    const std::string s = j.get<std::string>();
+    if (s == "EVCharging") return iso2_serviceCategoryType_EVCharging;
+    if (s == "Internet") return iso2_serviceCategoryType_Internet;
+    if (s == "ContractCertificate") return iso2_serviceCategoryType_ContractCertificate;
+    if (s == "OtherCustom") return iso2_serviceCategoryType_OtherCustom;
+    throw std::runtime_error("unknown serviceCategoryType '" + s + "'");
+}
+
+// paymentOptionType
+const char* iso2_payment_option_name(iso2_paymentOptionType v) {
+    switch (v) {
+    case iso2_paymentOptionType_Contract: return "Contract";
+    case iso2_paymentOptionType_ExternalPayment: return "ExternalPayment";
+    }
+    return "UNKNOWN";
+}
+iso2_paymentOptionType iso2_payment_option_from(const json& j) {
+    if (j.is_number()) {
+        return static_cast<iso2_paymentOptionType>(j.get<int>());
+    }
+    const std::string s = j.get<std::string>();
+    if (s == "Contract") return iso2_paymentOptionType_Contract;
+    if (s == "ExternalPayment") return iso2_paymentOptionType_ExternalPayment;
+    throw std::runtime_error("unknown paymentOptionType '" + s + "'");
+}
+
+// EVSEProcessingType
+const char* iso2_evse_processing_name(iso2_EVSEProcessingType v) {
+    switch (v) {
+    case iso2_EVSEProcessingType_Finished: return "Finished";
+    case iso2_EVSEProcessingType_Ongoing: return "Ongoing";
+    case iso2_EVSEProcessingType_Ongoing_WaitingForCustomerInteraction:
+        return "Ongoing_WaitingForCustomerInteraction";
+    }
+    return "UNKNOWN";
+}
+iso2_EVSEProcessingType iso2_evse_processing_from(const json& j) {
+    if (j.is_number()) {
+        return static_cast<iso2_EVSEProcessingType>(j.get<int>());
+    }
+    const std::string s = j.get<std::string>();
+    if (s == "Finished") return iso2_EVSEProcessingType_Finished;
+    if (s == "Ongoing") return iso2_EVSEProcessingType_Ongoing;
+    if (s == "Ongoing_WaitingForCustomerInteraction")
+        return iso2_EVSEProcessingType_Ongoing_WaitingForCustomerInteraction;
+    throw std::runtime_error("unknown EVSEProcessingType '" + s + "'");
+}
+
+// EnergyTransferModeType
+const char* iso2_energy_transfer_mode_name(iso2_EnergyTransferModeType v) {
+    switch (v) {
+    case iso2_EnergyTransferModeType_AC_single_phase_core: return "AC_single_phase_core";
+    case iso2_EnergyTransferModeType_AC_three_phase_core: return "AC_three_phase_core";
+    case iso2_EnergyTransferModeType_DC_core: return "DC_core";
+    case iso2_EnergyTransferModeType_DC_extended: return "DC_extended";
+    case iso2_EnergyTransferModeType_DC_combo_core: return "DC_combo_core";
+    case iso2_EnergyTransferModeType_DC_unique: return "DC_unique";
+    }
+    return "UNKNOWN";
+}
+iso2_EnergyTransferModeType iso2_energy_transfer_mode_from(const json& j) {
+    if (j.is_number()) {
+        return static_cast<iso2_EnergyTransferModeType>(j.get<int>());
+    }
+    const std::string s = j.get<std::string>();
+    if (s == "AC_single_phase_core") return iso2_EnergyTransferModeType_AC_single_phase_core;
+    if (s == "AC_three_phase_core") return iso2_EnergyTransferModeType_AC_three_phase_core;
+    if (s == "DC_core") return iso2_EnergyTransferModeType_DC_core;
+    if (s == "DC_extended") return iso2_EnergyTransferModeType_DC_extended;
+    if (s == "DC_combo_core") return iso2_EnergyTransferModeType_DC_combo_core;
+    if (s == "DC_unique") return iso2_EnergyTransferModeType_DC_unique;
+    throw std::runtime_error("unknown EnergyTransferModeType '" + s + "'");
+}
+
+const char* iso2_unit_symbol_name(iso2_unitSymbolType v) {
+    switch (v) {
+    case iso2_unitSymbolType_h: return "h";
+    case iso2_unitSymbolType_m: return "m";
+    case iso2_unitSymbolType_s: return "s";
+    case iso2_unitSymbolType_A: return "A";
+    case iso2_unitSymbolType_V: return "V";
+    case iso2_unitSymbolType_W: return "W";
+    case iso2_unitSymbolType_Wh: return "Wh";
+    }
+    return "UNKNOWN";
+}
+
+// -- cbv2g string/bytes field helpers (fixed char[]/uint8_t[] + Len companion) --
+template <typename Field>
+void set_cb_string(Field& field, const std::string& s) {
+    if (s.size() > sizeof(field.characters)) {
+        throw std::runtime_error("string field too long");
+    }
+    std::memcpy(field.characters, s.data(), s.size());
+    field.charactersLen = static_cast<std::uint16_t>(s.size());
+}
+
+template <typename Field>
+void set_cb_bytes(Field& field, const std::vector<std::uint8_t>& b) {
+    if (b.size() > sizeof(field.bytes)) {
+        throw std::runtime_error("bytes field too long");
+    }
+    std::memcpy(field.bytes, b.data(), b.size());
+    field.bytesLen = static_cast<std::uint16_t>(b.size());
+}
+
+json physical_value_to_json(const iso2_PhysicalValueType& pv) {
+    return json{
+        {"Multiplier", pv.Multiplier},
+        {"Unit", iso2_unit_symbol_name(pv.Unit)},
+        {"Value", pv.Value},
+    };
 }
 
 // ===========================================================================
@@ -249,9 +378,71 @@ json encode_iso2(const json& msg) {
         body.SessionSetupReq.EVCCID.bytesLen = static_cast<std::uint16_t>(evcc.size());
         body.SessionSetupReq_isUsed = 1;
     } else if (body_in.contains("ServiceDiscoveryReq")) {
-        // Optional ServiceScope / ServiceCategory left unused: a valid, minimal
-        // ServiceDiscoveryReq (used out-of-sequence by SessionSetup_002).
+        // Optional ServiceScope / ServiceCategory (both left unused by default:
+        // a valid, minimal ServiceDiscoveryReq, also used out-of-sequence by
+        // SessionSetup_002). Overrides may set either.
+        const auto& req = body_in.at("ServiceDiscoveryReq");
+        if (req.contains("ServiceScope")) {
+            set_cb_string(body.ServiceDiscoveryReq.ServiceScope,
+                          req.at("ServiceScope").get<std::string>());
+            body.ServiceDiscoveryReq.ServiceScope_isUsed = 1;
+        }
+        if (req.contains("ServiceCategory")) {
+            body.ServiceDiscoveryReq.ServiceCategory =
+                iso2_service_category_from(req.at("ServiceCategory"));
+            body.ServiceDiscoveryReq.ServiceCategory_isUsed = 1;
+        }
         body.ServiceDiscoveryReq_isUsed = 1;
+    } else if (body_in.contains("ServiceDetailReq")) {
+        const auto& req = body_in.at("ServiceDetailReq");
+        body.ServiceDetailReq.ServiceID = req.at("ServiceID").get<std::uint16_t>();
+        body.ServiceDetailReq_isUsed = 1;
+    } else if (body_in.contains("PaymentServiceSelectionReq")) {
+        const auto& req = body_in.at("PaymentServiceSelectionReq");
+        body.PaymentServiceSelectionReq.SelectedPaymentOption =
+            iso2_payment_option_from(req.at("SelectedPaymentOption"));
+        auto& list = body.PaymentServiceSelectionReq.SelectedServiceList.SelectedService;
+        const auto& services = req.at("SelectedServiceList");
+        if (services.size() > iso2_SelectedServiceType_16_ARRAY_SIZE) {
+            throw std::runtime_error("SelectedServiceList exceeds schema maximum (16)");
+        }
+        list.arrayLen = static_cast<std::uint16_t>(services.size());
+        for (std::size_t i = 0; i < services.size(); ++i) {
+            const auto& s = services[i];
+            list.array[i].ServiceID = s.at("ServiceID").get<std::uint16_t>();
+            if (s.contains("ParameterSetID")) {
+                list.array[i].ParameterSetID = s.at("ParameterSetID").get<std::int16_t>();
+                list.array[i].ParameterSetID_isUsed = 1;
+            }
+        }
+        body.PaymentServiceSelectionReq_isUsed = 1;
+    } else if (body_in.contains("PaymentDetailsReq")) {
+        // PnC only (contract cert chain). Implemented for completeness/roundtrip;
+        // the eIM SUT never receives it (PaymentDetails TCs are N/A).
+        const auto& req = body_in.at("PaymentDetailsReq");
+        set_cb_string(body.PaymentDetailsReq.eMAID, req.at("eMAID").get<std::string>());
+        auto& chain = body.PaymentDetailsReq.ContractSignatureCertChain;
+        if (req.contains("Id")) {
+            set_cb_string(chain.Id, req.at("Id").get<std::string>());
+            chain.Id_isUsed = 1;
+        }
+        set_cb_bytes(chain.Certificate,
+                     from_hex(req.at("Certificate").get<std::string>()));
+        body.PaymentDetailsReq_isUsed = 1;
+    } else if (body_in.contains("AuthorizationReq")) {
+        // eIM: empty AuthorizationReq (no Id, no GenChallenge). PnC would set
+        // both; overrides may add them.
+        const auto& req = body_in.at("AuthorizationReq");
+        if (req.contains("Id")) {
+            set_cb_string(body.AuthorizationReq.Id, req.at("Id").get<std::string>());
+            body.AuthorizationReq.Id_isUsed = 1;
+        }
+        if (req.contains("GenChallenge")) {
+            set_cb_bytes(body.AuthorizationReq.GenChallenge,
+                         from_hex(req.at("GenChallenge").get<std::string>()));
+            body.AuthorizationReq.GenChallenge_isUsed = 1;
+        }
+        body.AuthorizationReq_isUsed = 1;
     } else {
         throw std::runtime_error("iso2 encode: no known Body message");
     }
@@ -301,14 +492,160 @@ json decode_iso2(const std::string& hex) {
         out["msg"] = {{"EVCCID", to_hex(body.SessionSetupReq.EVCCID.bytes, body.SessionSetupReq.EVCCID.bytesLen)}};
     } else if (body.ServiceDiscoveryRes_isUsed) {
         const auto& res = body.ServiceDiscoveryRes;
+        // PaymentOptionList
+        json payment_options = json::array();
+        for (std::uint16_t i = 0; i < res.PaymentOptionList.PaymentOption.arrayLen; ++i) {
+            payment_options.push_back(
+                iso2_payment_option_name(res.PaymentOptionList.PaymentOption.array[i]));
+        }
+        // ChargeService (base ServiceType + SupportedEnergyTransferMode)
+        const auto& cs = res.ChargeService;
+        json transfer_modes = json::array();
+        for (std::uint16_t i = 0; i < cs.SupportedEnergyTransferMode.EnergyTransferMode.arrayLen; ++i) {
+            transfer_modes.push_back(iso2_energy_transfer_mode_name(
+                cs.SupportedEnergyTransferMode.EnergyTransferMode.array[i]));
+        }
+        json charge_service{
+            {"ServiceID", cs.ServiceID},
+            {"ServiceCategory", iso2_service_category_name(cs.ServiceCategory)},
+            {"FreeService", static_cast<bool>(cs.FreeService)},
+            {"SupportedEnergyTransferMode", transfer_modes},
+        };
+        if (cs.ServiceName_isUsed) {
+            charge_service["ServiceName"] =
+                std::string(cs.ServiceName.characters, cs.ServiceName.charactersLen);
+        }
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"PaymentOptionList", payment_options},
+            {"ChargeService", charge_service},
+        };
+        // Optional ServiceList (VAS services beyond the ChargeService)
+        if (res.ServiceList_isUsed) {
+            json services = json::array();
+            for (std::uint16_t i = 0; i < res.ServiceList.Service.arrayLen; ++i) {
+                const auto& s = res.ServiceList.Service.array[i];
+                json sj{
+                    {"ServiceID", s.ServiceID},
+                    {"ServiceCategory", iso2_service_category_name(s.ServiceCategory)},
+                    {"FreeService", static_cast<bool>(s.FreeService)},
+                };
+                if (s.ServiceName_isUsed) {
+                    sj["ServiceName"] =
+                        std::string(s.ServiceName.characters, s.ServiceName.charactersLen);
+                }
+                services.push_back(sj);
+            }
+            m["ServiceList"] = services;
+        }
         out["name"] = "ServiceDiscoveryRes";
+        out["msg"] = m;
+    } else if (body.ServiceDiscoveryReq_isUsed) {
+        const auto& req = body.ServiceDiscoveryReq;
+        json m = json::object();
+        if (req.ServiceScope_isUsed) {
+            m["ServiceScope"] =
+                std::string(req.ServiceScope.characters, req.ServiceScope.charactersLen);
+        }
+        if (req.ServiceCategory_isUsed) {
+            m["ServiceCategory"] = iso2_service_category_name(req.ServiceCategory);
+        }
+        out["name"] = "ServiceDiscoveryReq";
+        out["msg"] = m;
+    } else if (body.ServiceDetailRes_isUsed) {
+        const auto& res = body.ServiceDetailRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"ServiceID", res.ServiceID},
+        };
+        if (res.ServiceParameterList_isUsed) {
+            json parameter_sets = json::array();
+            const auto& psl = res.ServiceParameterList.ParameterSet;
+            for (std::uint16_t i = 0; i < psl.arrayLen; ++i) {
+                const auto& ps = psl.array[i];
+                json params = json::array();
+                for (std::uint16_t k = 0; k < ps.Parameter.arrayLen; ++k) {
+                    const auto& p = ps.Parameter.array[k];
+                    json pj{{"Name", std::string(p.Name.characters, p.Name.charactersLen)}};
+                    if (p.boolValue_isUsed) pj["boolValue"] = static_cast<bool>(p.boolValue);
+                    if (p.byteValue_isUsed) pj["byteValue"] = p.byteValue;
+                    if (p.shortValue_isUsed) pj["shortValue"] = p.shortValue;
+                    if (p.intValue_isUsed) pj["intValue"] = p.intValue;
+                    if (p.stringValue_isUsed)
+                        pj["stringValue"] = std::string(p.stringValue.characters,
+                                                        p.stringValue.charactersLen);
+                    if (p.physicalValue_isUsed)
+                        pj["physicalValue"] = physical_value_to_json(p.physicalValue);
+                    params.push_back(pj);
+                }
+                parameter_sets.push_back({
+                    {"ParameterSetID", ps.ParameterSetID},
+                    {"Parameter", params},
+                });
+            }
+            m["ServiceParameterList"] = parameter_sets;
+        }
+        out["name"] = "ServiceDetailRes";
+        out["msg"] = m;
+    } else if (body.ServiceDetailReq_isUsed) {
+        out["name"] = "ServiceDetailReq";
+        out["msg"] = {{"ServiceID", body.ServiceDetailReq.ServiceID}};
+    } else if (body.PaymentServiceSelectionRes_isUsed) {
+        const auto& res = body.PaymentServiceSelectionRes;
+        out["name"] = "PaymentServiceSelectionRes";
         out["msg"] = {
             {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
             {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
         };
-    } else if (body.ServiceDiscoveryReq_isUsed) {
-        out["name"] = "ServiceDiscoveryReq";
-        out["msg"] = json::object();
+    } else if (body.PaymentServiceSelectionReq_isUsed) {
+        const auto& req = body.PaymentServiceSelectionReq;
+        json services = json::array();
+        for (std::uint16_t i = 0; i < req.SelectedServiceList.SelectedService.arrayLen; ++i) {
+            const auto& s = req.SelectedServiceList.SelectedService.array[i];
+            json sj{{"ServiceID", s.ServiceID}};
+            if (s.ParameterSetID_isUsed) sj["ParameterSetID"] = s.ParameterSetID;
+            services.push_back(sj);
+        }
+        out["name"] = "PaymentServiceSelectionReq";
+        out["msg"] = {
+            {"SelectedPaymentOption", iso2_payment_option_name(req.SelectedPaymentOption)},
+            {"SelectedServiceList", services},
+        };
+    } else if (body.PaymentDetailsRes_isUsed) {
+        const auto& res = body.PaymentDetailsRes;
+        out["name"] = "PaymentDetailsRes";
+        out["msg"] = {
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"GenChallenge", to_hex(res.GenChallenge.bytes, res.GenChallenge.bytesLen)},
+            {"EVSETimeStamp", res.EVSETimeStamp},
+        };
+    } else if (body.PaymentDetailsReq_isUsed) {
+        const auto& req = body.PaymentDetailsReq;
+        out["name"] = "PaymentDetailsReq";
+        out["msg"] = {
+            {"eMAID", std::string(req.eMAID.characters, req.eMAID.charactersLen)},
+            {"Certificate", to_hex(req.ContractSignatureCertChain.Certificate.bytes,
+                                   req.ContractSignatureCertChain.Certificate.bytesLen)},
+        };
+    } else if (body.AuthorizationRes_isUsed) {
+        const auto& res = body.AuthorizationRes;
+        out["name"] = "AuthorizationRes";
+        out["msg"] = {
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"EVSEProcessing", iso2_evse_processing_name(res.EVSEProcessing)},
+        };
+    } else if (body.AuthorizationReq_isUsed) {
+        const auto& req = body.AuthorizationReq;
+        json m = json::object();
+        if (req.Id_isUsed) m["Id"] = std::string(req.Id.characters, req.Id.charactersLen);
+        if (req.GenChallenge_isUsed)
+            m["GenChallenge"] = to_hex(req.GenChallenge.bytes, req.GenChallenge.bytesLen);
+        out["name"] = "AuthorizationReq";
+        out["msg"] = m;
     } else {
         // Any other -2 body: report only the fact that it decoded (name unknown
         // to this Wave-2 bridge). Extend as later waves add messages.
@@ -390,6 +727,44 @@ int run_selftest() {
          [](const json& dec) {
              return dec.value("name", "") == "ServiceDiscoveryReq" &&
                     dec.value("session_id", "") == "0102030405060708";
+         }},
+        {"ServiceDetailReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"ServiceDetailReq", {{"ServiceID", 2}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "ServiceDetailReq" &&
+                    dec["msg"]["ServiceID"] == 2;
+         }},
+        {"PaymentServiceSelectionReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"PaymentServiceSelectionReq",
+                              {{"SelectedPaymentOption", "ExternalPayment"},
+                               {"SelectedServiceList",
+                                json::array({{{"ServiceID", 1}}})}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "PaymentServiceSelectionReq" &&
+                    dec["msg"]["SelectedPaymentOption"] == "ExternalPayment" &&
+                    dec["msg"]["SelectedServiceList"].size() == 1 &&
+                    dec["msg"]["SelectedServiceList"][0]["ServiceID"] == 1;
+         }},
+        {"AuthorizationReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"AuthorizationReq", json::object()}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "AuthorizationReq";
+         }},
+        {"PaymentDetailsReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"PaymentDetailsReq",
+                              {{"eMAID", "DEABC1234567890"},
+                               {"Certificate", "3082"}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "PaymentDetailsReq" &&
+                    dec["msg"]["eMAID"] == "DEABC1234567890";
          }},
     };
 

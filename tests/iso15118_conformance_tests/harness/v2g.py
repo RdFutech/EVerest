@@ -265,6 +265,10 @@ class Iso2Session:
         # SessionID is 8 bytes; the EV sends all-zero on SessionSetupReq and
         # echoes whatever the SECC assigns in SessionSetupRes thereafter.
         self.session_id = b"\x00" * 8
+        # Offers learned from ServiceDiscoveryRes (populated by service_discovery).
+        self.charge_service = None
+        self.service_list = []
+        self.payment_options = []
 
     # -- SupportedAppProtocol handshake -----------------------------------
     def supported_app_protocol(self, protocols=None, timeout_s=5.0, **overrides):
@@ -338,14 +342,101 @@ class Iso2Session:
         return decoded, latency
 
     def service_discovery(self, session_id=None, timeout_s=5.0, **overrides):
-        """Send ServiceDiscoveryReq and return (decoded_res, latency_s). Used by
-        the SessionSetup out-of-sequence TC (sent before SessionSetupReq)."""
+        """Send ServiceDiscoveryReq and return (decoded_res, latency_s). Used both
+        as a good-case step and out-of-sequence (before SessionSetupReq) by
+        SessionSetup_002. On a successful ServiceDiscoveryRes the offered
+        ChargeService / ServiceList / PaymentOptionList are cached on the session
+        (self.charge_service, self.service_list, self.payment_options) so later
+        steps can select an offered service empirically."""
         body = {"ServiceDiscoveryReq": {}}
         _deep_merge(body, overrides)
         t0 = time.monotonic()
         self.send_message(body, session_id=session_id)
         decoded, _ = self.expect(timeout_s)
+        if decoded.get("name") == "ServiceDiscoveryRes":
+            msg = decoded.get("msg", {})
+            self.charge_service = msg.get("ChargeService")
+            self.service_list = msg.get("ServiceList", [])
+            self.payment_options = msg.get("PaymentOptionList", [])
         return decoded, time.monotonic() - t0
+
+    def service_detail(self, service_id, session_id=None, timeout_s=5.0,
+                       **overrides):
+        """Send ServiceDetailReq(ServiceID) and return (decoded_res, latency_s)."""
+        body = {"ServiceDetailReq": {"ServiceID": int(service_id)}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def payment_service_selection(self, payment_option="ExternalPayment",
+                                  selected_services=None, service_id=None,
+                                  session_id=None, timeout_s=5.0, **overrides):
+        """Send PaymentServiceSelectionReq and return (decoded_res, latency_s).
+
+        Defaults to eIM: SelectedPaymentOption ExternalPayment and a single
+        SelectedService for the offered ChargeService id (or service_id=, or an
+        explicit selected_services=[{ServiceID, ParameterSetID?}, ...])."""
+        if selected_services is None:
+            if service_id is None:
+                # Default to the ChargeService the SUT offered (id 1 fallback).
+                cs = getattr(self, "charge_service", None)
+                service_id = cs.get("ServiceID") if cs else 1
+            selected_services = [{"ServiceID": int(service_id)}]
+        body = {"PaymentServiceSelectionReq": {
+            "SelectedPaymentOption": payment_option,
+            "SelectedServiceList": selected_services,
+        }}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def payment_details(self, emaid="DE0ABC1234567890", certificate="3082",
+                        session_id=None, timeout_s=5.0, **overrides):
+        """Send PaymentDetailsReq (PnC only) and return (decoded_res, latency_s).
+        Implemented for completeness; the eIM SUT's PaymentDetails TCs are N/A."""
+        body = {"PaymentDetailsReq": {"eMAID": emaid, "Certificate": certificate}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def authorization(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send a single AuthorizationReq and return (decoded_res, latency_s).
+
+        Defaults to eIM: an empty AuthorizationReq (no Id, no GenChallenge)."""
+        body = {"AuthorizationReq": {}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def authorization_until_finished(self, session_id=None, timeout_s=5.0,
+                                     max_polls=30, poll_interval_s=0.5,
+                                     **overrides):
+        """Drive the AuthorizationReq/Res EVSEProcessing loop until the SUT
+        reports Finished (eIM auto-authorization via the DummyTokenProvider
+        should settle quickly). Returns (final_decoded_res, total_latency_s,
+        n_polls). Raises if a non-OK ResponseCode or a non-AuthorizationRes is
+        seen, or if it never Finishes within max_polls."""
+        t0 = time.monotonic()
+        polls = 0
+        while polls < max_polls:
+            decoded, _ = self.authorization(session_id=session_id,
+                                            timeout_s=timeout_s, **overrides)
+            polls += 1
+            if decoded.get("name") != "AuthorizationRes":
+                return decoded, time.monotonic() - t0, polls
+            processing = decoded["msg"].get("EVSEProcessing")
+            if processing == "Finished":
+                return decoded, time.monotonic() - t0, polls
+            time.sleep(poll_interval_s)
+        return decoded, time.monotonic() - t0, polls
 
 
 def _deep_merge(base: dict, overrides: dict):

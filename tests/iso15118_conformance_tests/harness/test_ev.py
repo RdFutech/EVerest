@@ -563,10 +563,61 @@ class ConformanceTestEv:
 
     async def service_discovery(self, session_id=None, timeout_s=5.0,
                                 **overrides):
-        """Send ServiceDiscoveryReq -> (decoded_res, latency_s). Used out of
-        sequence (before SessionSetup) by SessionSetup_002."""
-        return await asyncio.to_thread(
+        """Send ServiceDiscoveryReq -> (decoded_res, latency_s). Used both as a
+        good-case step and out of sequence (before SessionSetup) by
+        SessionSetup_002. Caches the offered services on the Iso2Session."""
+        decoded, latency = await asyncio.to_thread(
             self.iso2.service_discovery, session_id, timeout_s, **overrides)
+        self.record_measurement("ServiceDiscoveryRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def service_detail(self, service_id, session_id=None, timeout_s=5.0,
+                             **overrides):
+        """Send ServiceDetailReq(ServiceID) -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.service_detail, service_id, session_id, timeout_s,
+            **overrides)
+        self.record_measurement("ServiceDetailRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def payment_service_selection(self, payment_option="ExternalPayment",
+                                        selected_services=None, service_id=None,
+                                        session_id=None, timeout_s=5.0,
+                                        **overrides):
+        """Send PaymentServiceSelectionReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.payment_service_selection, payment_option,
+            selected_services, service_id, session_id, timeout_s, **overrides)
+        self.record_measurement("PaymentServiceSelectionRes response time",
+                                latency, "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def payment_details(self, emaid="DE0ABC1234567890",
+                              certificate="3082", session_id=None,
+                              timeout_s=5.0, **overrides):
+        """Send PaymentDetailsReq (PnC only) -> (decoded_res, latency_s)."""
+        return await asyncio.to_thread(
+            self.iso2.payment_details, emaid, certificate, session_id,
+            timeout_s, **overrides)
+
+    async def authorization(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send a single AuthorizationReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.authorization, session_id, timeout_s, **overrides)
+        self.record_measurement("AuthorizationRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def authorization_until_finished(self, session_id=None, timeout_s=5.0,
+                                           max_polls=30, poll_interval_s=0.5,
+                                           **overrides):
+        """Drive the AuthorizationReq/Res EVSEProcessing loop until Finished
+        -> (final_decoded_res, total_latency_s, n_polls)."""
+        return await asyncio.to_thread(
+            self.iso2.authorization_until_finished, session_id, timeout_s,
+            max_polls, poll_interval_s, **overrides)
 
     async def v2g_wait_closed(self, timeout_s):
         """Wait for the SECC to close the TCP connection; return the observed
@@ -592,7 +643,8 @@ class ConformanceTestEv:
 
         Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
         "atten_char", "matched", then the -4 V2G phases "sdp", "connected",
-        "app_proto", "session". Returns a dict of the artifacts produced.
+        "app_proto", "session", "service_discovery", "payment_selection",
+        "authorization". Returns a dict of the artifacts produced.
         """
         result = {}
         await self.plug_in(cp_state=cp_state)
@@ -641,6 +693,29 @@ class ConformanceTestEv:
         ss_res, ss_latency = await self.session_setup()
         result["session_res"] = ss_res
         result["session_latency"] = ss_latency
+        if up_to == "session":
+            return result
+
+        # -- session-negotiation phases (ISO 15118-2 §10.2.3+) --
+        sd_res, sd_latency = await self.service_discovery()
+        result["service_discovery_res"] = sd_res
+        result["service_discovery_latency"] = sd_latency
+        if up_to == "service_discovery":
+            return result
+
+        # eIM: select ExternalPayment for the offered ChargeService.
+        ps_res, ps_latency = await self.payment_service_selection()
+        result["payment_selection_res"] = ps_res
+        result["payment_selection_latency"] = ps_latency
+        if up_to == "payment_selection":
+            return result
+
+        # eIM auto-authorization: drive the EVSEProcessing loop to Finished.
+        auth_res, auth_latency, auth_polls = \
+            await self.authorization_until_finished()
+        result["authorization_res"] = auth_res
+        result["authorization_latency"] = auth_latency
+        result["authorization_polls"] = auth_polls
         return result
 
     # -- multi-EV spoofing --------------------------------------------------

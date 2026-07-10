@@ -7,8 +7,10 @@ cmake_minimum_required(VERSION 3.16)
 # byte-identical to what EvseV2G / libiso15118 emit. See
 # tests/iso15118_conformance_tests/doc/design_v2g_test_ev.md.
 #
-# Wave-2 message set ONLY: supportedAppProtocolReq/Res and SessionSetupReq/Res
-# (plus ServiceDiscoveryReq/Res, needed by the SessionSetup out-of-sequence TC).
+# Message set (grows per conformance wave): supportedAppProtocolReq/Res,
+# SessionSetupReq/Res (wave 2); ServiceDiscoveryReq/Res, ServiceDetailReq/Res,
+# PaymentServiceSelectionReq/Res, PaymentDetailsReq/Res, AuthorizationReq/Res
+# (wave 3).
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -12,8 +12,10 @@ line-delimited JSON stdin/stdout pipe (see design_v2g_test_ev.md section 2.1):
     decode:  {"op":"decode","proto":"iso2","hex":"..."}   -> {"ok":true,"name":...,"msg":{...}}
 
 The message tree is a plain dict, which is exactly where per-field overrides for
-negative TCs live. Wave-2 message set only: supportedAppProtocolReq/Res,
-SessionSetupReq/Res (+ ServiceDiscoveryReq/Res for the out-of-sequence TC).
+negative TCs live. Message set: supportedAppProtocolReq/Res, SessionSetupReq/Res
+(wave 2); ServiceDiscoveryReq/Res, ServiceDetailReq/Res,
+PaymentServiceSelectionReq/Res, PaymentDetailsReq/Res, AuthorizationReq/Res
+(wave 3).
 """
 
 import json
@@ -142,7 +144,7 @@ class ExiCodec:
             {"op": "decode", "proto": proto, "hex": payload.hex()})
 
     def selftest(self):
-        """Roundtrip ping + each Wave-2 message via the running subprocess.
+        """Roundtrip ping + representative messages via the running subprocess.
 
         Mirrors the bridge's --selftest, but exercises the live pipe so a broken
         pipe/codec is caught at fixture setup, not mid-test."""
