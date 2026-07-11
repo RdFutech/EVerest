@@ -250,6 +250,8 @@ async def test_tc_secc_cmn_vtb_plc_link_status_004(conformance_ev):
             (f"CM_ATTEN_CHAR.IND source_address must be the session EV MAC, "
              f"got {ind.source_address.hex()} != {s.mac.hex()}")
         assert ind.num_groups == Defs.AAG_LIST_LEN
+    ev.record_value("parallel SLAC sessions answered (CM_ATTEN_CHAR.IND)",
+                    len(received), "", expected=len(sessions))
     assert len(received) == len(sessions)
 
     # Successful link establishment with the first instance: complete its match

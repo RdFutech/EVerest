@@ -131,6 +131,12 @@ table.matrix td.tc-id {
   font-size: 8.6pt;
   white-space: nowrap;
 }
+/* Summary-matrix TC ids link to their detail section: a clickable in-document
+   jump in the PDF. Styled with the accent colour so it reads as a link. */
+a.tc-link {
+  color: var(--accent);
+  text-decoration: none;
+}
 table.matrix .group-row th {
   background: var(--accent);
   color: #fff;

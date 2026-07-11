@@ -88,6 +88,8 @@ async def test_tc_secc_cmn_vtb_authorization_001(conformance_ev):
     assert msg["EVSEProcessing"] == "Finished", \
         f"expected EVSEProcessing Finished (after {polls} poll(s)), got " \
         f"{msg['EVSEProcessing']}: {decoded}"
+    # Numeric quantity checked: poll count for EVSEProcessing Ongoing->Finished.
+    ev.record_value("Authorization polls to EVSEProcessing=Finished", polls)
 
 
 async def test_tc_secc_cmn_vtb_authorization_002():
@@ -270,10 +272,13 @@ async def test_tc_secc_cmn_vtb_authorization_014(conformance_ev):
     await ev.good_case(up_to="payment_selection")
 
     # First part of the objective: reach OK / EVSEProcessing Finished.
-    decoded, _, _ = await ev.authorization_until_finished()
+    decoded, _, polls = await ev.authorization_until_finished()
     assert decoded.get("name") == "AuthorizationRes" and \
         decoded["msg"]["ResponseCode"] == "OK", \
         f"expected AuthorizationRes(OK), got {decoded}"
+    # Numeric quantity checked: poll count for EVSEProcessing Ongoing->Finished
+    # (recorded even though this TC ultimately xfails on the second objective).
+    ev.record_value("Authorization polls to EVSEProcessing=Finished", polls)
     # Second part -- driving V2G_SECC_Ongoing_Timer to expiry -- is not
     # stimulable on this SUT: the eIM DummyTokenProvider authorizes at session
     # start, so AuthorizationRes settles to Finished immediately and never dwells

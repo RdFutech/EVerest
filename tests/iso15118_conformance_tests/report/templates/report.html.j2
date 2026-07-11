@@ -99,7 +99,7 @@
       <tr class="group-row"><th colspan="{{ 1 + stacks|length * 2 }}">{{ grp.group }}</th></tr>
       {% for tc in grp.tcs %}
       <tr>
-        <td class="tc-id">{{ tc.tc_id }}</td>
+        <td class="tc-id"><a class="tc-link" href="#tc-{{ tc.tc_id }}">{{ tc.tc_id }}</a></td>
         {% for s in stacks %}
           {% set r = tc.stacks.get(s) %}
           {% if r %}
@@ -127,7 +127,7 @@
 <div class="section">
   <h2>Test case details</h2>
   {% for tc in test_cases %}
-  <div class="tc-detail">
+  <div class="tc-detail" id="tc-{{ tc.tc_id }}">
     <h3>{{ tc.tc_id }}</h3>
     {% if tc.objective %}
     <div class="objective">
@@ -167,22 +167,20 @@
           <thead>
             <tr>
               <th>Measurement</th>
-              <th>Measured (ms)</th>
-              <th>&sect;8.3 timer budget</th>
-              <th>Budget (ms)</th>
-              <th>Within budget</th>
+              <th>Measured</th>
+              <th>Target / range</th>
+              <th>Result</th>
             </tr>
           </thead>
           <tbody>
             {% for m in r.measurements %}
             <tr>
               <td>{{ m.name }}</td>
-              <td class="ms">{{ m.value_ms | fmt_ms }}</td>
-              <td>{{ m.budget_name or "-" }}</td>
-              <td class="ms">{{ m.budget_ms | fmt_ms }}</td>
+              <td class="ms">{{ m.value if 'value' in m else (m.value_ms | fmt_ms) }}{% if m.unit %} {{ m.unit }}{% endif %}</td>
+              <td>{{ m.target or "-" }}</td>
               <td>
-                {% if m.budget_ms is none or m.budget_ms == "" %}
-                  <span class="muted">n/a</span>
+                {% if not m.target %}
+                  <span class="muted">info</span>
                 {% elif m.passed %}
                   <span class="tick-ok">&#10003;</span>
                 {% else %}

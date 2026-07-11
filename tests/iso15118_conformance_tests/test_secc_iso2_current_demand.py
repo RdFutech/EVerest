@@ -71,7 +71,7 @@ def _require_v2g(ev):
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
-def _assert_current_demand_ok(decoded, latency):
+def _assert_current_demand_ok(ev, decoded, latency):
     assert decoded.get("name") == "CurrentDemandRes", \
         f"expected CurrentDemandRes, got {decoded.get('name')}: {decoded}"
     msg = decoded["msg"]
@@ -83,6 +83,13 @@ def _assert_current_demand_ok(decoded, latency):
         assert field in msg, f"CurrentDemandRes missing mandatory {field}: {decoded}"
     present = pv_value(msg["EVSEPresentVoltage"])
     assert present > 0, f"EVSEPresentVoltage not sourcing: {present} V: {decoded}"
+    # Record the numeric DC-link quantities the SUT reports in the charge loop
+    # (present voltage is asserted to be sourcing, > 0; present current is
+    # reported alongside for the measurement table).
+    ev.record_value("CurrentDemand EVSEPresentVoltage", round(present, 1), "V",
+                    target_min=0)
+    ev.record_value("CurrentDemand EVSEPresentCurrent",
+                    round(pv_value(msg["EVSEPresentCurrent"]), 1), "A")
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +110,7 @@ async def test_tc_secc_dc_vtb_current_demand_001(conformance_ev):
 
     decoded, latency = await ev.current_demand(
         target_voltage=TARGET_VOLTAGE, target_current=TARGET_CURRENT)
-    _assert_current_demand_ok(decoded, latency)
+    _assert_current_demand_ok(ev, decoded, latency)
     # eIM free service: ReceiptRequired must not be set (or be false).
     assert not decoded["msg"].get("ReceiptRequired", False), \
         f"eIM SUT unexpectedly set ReceiptRequired=true: {decoded}"
@@ -124,7 +131,7 @@ async def test_tc_secc_dc_vtb_current_demand_006(conformance_ev):
 
     decoded, latency = await ev.current_demand(
         target_voltage=TARGET_VOLTAGE, target_current=TARGET_CURRENT)
-    _assert_current_demand_ok(decoded, latency)
+    _assert_current_demand_ok(ev, decoded, latency)
 
 
 async def test_tc_secc_dc_vtb_current_demand_008(conformance_ev):
@@ -141,7 +148,7 @@ async def test_tc_secc_dc_vtb_current_demand_008(conformance_ev):
 
     decoded, latency = await ev.current_demand(
         target_voltage=TARGET_VOLTAGE, target_current=TARGET_CURRENT)
-    _assert_current_demand_ok(decoded, latency)
+    _assert_current_demand_ok(ev, decoded, latency)
 
 
 # ---------------------------------------------------------------------------

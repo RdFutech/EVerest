@@ -138,21 +138,84 @@ class ConformanceTestEv:
         "V2G_SECC_Sequence_Performance_Time": None,
     }
 
+    @staticmethod
+    def _target_text(unit, target_min, target_max, expected, tolerance):
+        """Human-readable target/range string for the report (unit appended)."""
+        u = (" " + unit) if unit else ""
+        if expected is not None and tolerance is not None:
+            return f"{expected} ± {tolerance}{u}"
+        if expected is not None:
+            return f"= {expected}{u}"
+        if target_min is not None and target_max is not None:
+            return f"[{target_min}, {target_max}]{u}"
+        if target_max is not None:
+            return f"≤ {target_max}{u}"
+        if target_min is not None:
+            return f"≥ {target_min}{u}"
+        return None
+
+    def record_value(self, name, value, unit="", *, target_min=None,
+                     target_max=None, expected=None, tolerance=None,
+                     passed=None):
+        """Record ANY quantity the test checks against a target/range.
+
+        This is the general measurement API: `value` is the measured number
+        (or string), `unit` its unit ("dB", "A", "V", "", ...). Provide the
+        target as a range (`target_min`/`target_max`), an exact `expected`
+        value, or `expected` with a `tolerance`. `passed` is derived from the
+        target if not given explicitly (None target => informational, passed
+        defaults True). Reported by the conformance PDF as a measurement row
+        alongside the timing measurements. See record_measurement for timings.
+        """
+        if expected is not None and tolerance is not None:
+            lo, hi = expected - tolerance, expected + tolerance
+        else:
+            lo, hi = target_min, target_max
+        if passed is None:
+            passed = True
+            if isinstance(value, (int, float)):
+                if lo is not None and value < lo:
+                    passed = False
+                if hi is not None and value > hi:
+                    passed = False
+                if expected is not None and tolerance is None and value != expected:
+                    passed = False
+        self.measurements.append({
+            "name": name,
+            "value": value,
+            "unit": unit,
+            "target": self._target_text(unit, target_min, target_max,
+                                        expected, tolerance),
+            "passed": passed,
+        })
+
     def record_measurement(self, name, value_s, budget_name=None):
         """Record a latency measurement against an optional -3 timer budget.
 
         value_s is seconds (as computed in the harness); it is reported in ms.
-        passed = value <= budget when a budget is set, else True.
+        passed = value <= budget when a budget is set, else True. Emits the same
+        unified measurement shape as record_value (value/unit/target/passed)
+        plus the legacy value_ms/budget_ms keys for backward compatibility.
         """
-        value_ms = value_s * 1000.0
+        value_ms = round(value_s * 1000.0, 1)
         budget_ms = self._BUDGET_MS.get(budget_name) if budget_name else None
         passed = (value_ms <= budget_ms) if budget_ms is not None else True
+        target = None
+        if budget_ms is not None:
+            label = f" ({budget_name})" if budget_name else ""
+            target = f"≤ {budget_ms} ms{label}"
+        elif budget_name:
+            target = f"{budget_name} (informational)"
         self.measurements.append({
             "name": name,
-            "value_ms": round(value_ms, 1),
+            "value": value_ms,
+            "unit": "ms",
+            "target": target,
+            "passed": passed,
+            # legacy keys (kept for older report.json consumers):
+            "value_ms": value_ms,
             "budget_ms": budget_ms,
             "budget_name": budget_name,
-            "passed": passed,
         })
 
     # -- probe subscriptions (register BEFORE probe.start()) ---------------

@@ -30,21 +30,27 @@ SIL_TIMING_MARGIN_S = 0.8
 TT_MATCH_RESPONSE_S = Defs.TT_MATCH_RESPONSE_MS / 1000.0
 
 
-def _assert_valid_match_cnf(cnf, ev_mac, evse_mac, run_id):
+def _assert_valid_match_cnf(ev, cnf, ev_mac, evse_mac, run_id):
     assert cnf is not None, "no CM_SLAC_MATCH.CNF received"
     assert cnf.run_id == run_id, \
         f"run_id mismatch: cnf={cnf.run_id.hex()} req={run_id.hex()}"
     assert cnf.application_type == Defs.COMMON_APPLICATION_TYPE
     assert cnf.security_type == Defs.COMMON_SECURITY_TYPE
+    ev.record_value("CM_SLAC_MATCH.CNF mvf_length", cnf.mvf_length, "",
+                    expected=Defs.CM_SLAC_MATCH_CNF_MVF_LENGTH)
     assert cnf.mvf_length == Defs.CM_SLAC_MATCH_CNF_MVF_LENGTH
     assert cnf.pev_mac == ev_mac, \
         f"pev_mac mismatch: {cnf.pev_mac.hex()} != {ev_mac.hex()}"
     assert cnf.evse_mac == evse_mac, \
         f"evse_mac mismatch: {cnf.evse_mac.hex()} != {evse_mac.hex()}"
     # NMK: 16 bytes, non-zero.
+    ev.record_value("CM_SLAC_MATCH.CNF NMK length", len(cnf.nmk), "",
+                    expected=Defs.NMK_LEN)
     assert len(cnf.nmk) == Defs.NMK_LEN
     assert cnf.nmk != b"\x00" * Defs.NMK_LEN, "NMK must be non-zero"
     # NID: 7 bytes, consistent with the NMK (SHA-256 x5 derivation).
+    ev.record_value("CM_SLAC_MATCH.CNF NID length", len(cnf.nid), "",
+                    expected=Defs.NID_LEN)
     assert len(cnf.nid) == Defs.NID_LEN
     assert cnf.nid == derive_nid_from_nmk(cnf.nmk), \
         f"NID {cnf.nid.hex()} not consistent with NMK {cnf.nmk.hex()}"
@@ -68,7 +74,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_001(conformance_ev):
     cnf, latency = await ev.slac_match(
         run_id=RUN_ID, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
-    _assert_valid_match_cnf(cnf, ev.mac, ev.link.evse_mac, RUN_ID)
+    _assert_valid_match_cnf(ev, cnf, ev.mac, ev.link.evse_mac, RUN_ID)
     assert latency <= TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S
 
     # Program the EV-side modem with the matched NMK so the simulated HPGP link
@@ -110,7 +116,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_003(conformance_ev):
     await asyncio.sleep(TT_MATCH_RESPONSE_S + 0.1)
     cnf2, _ = await ev.slac_match(
         run_id=RUN_ID, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
-    _assert_valid_match_cnf(cnf2, ev.mac, ev.link.evse_mac, RUN_ID)
+    _assert_valid_match_cnf(ev, cnf2, ev.mac, ev.link.evse_mac, RUN_ID)
 
     # Completion (optional): now bring the link up and confirm the SECC reaches
     # MATCHED, exercising the WaitForLinkState -> MatchedState transition.

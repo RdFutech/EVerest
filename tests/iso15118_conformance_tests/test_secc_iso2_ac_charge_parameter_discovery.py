@@ -79,7 +79,7 @@ def _require_v2g(ev):
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
-def _assert_cpd_finished(decoded, polls):
+def _assert_cpd_finished(ev, decoded, polls):
     assert decoded.get("name") == "ChargeParameterDiscoveryRes", \
         f"expected ChargeParameterDiscoveryRes, got {decoded.get('name')}: {decoded}"
     msg = decoded["msg"]
@@ -102,6 +102,13 @@ def _assert_cpd_finished(decoded, polls):
     nominal = pv_value(acp["EVSENominalVoltage"])
     assert abs(nominal - 230) <= 1.0, \
         f"expected EVSENominalVoltage ~230 V (ac_nominal_voltage), got {nominal}: {decoded}"
+    # Record the AC EVSE physical values the SUT advertises (nominal voltage is
+    # asserted ~230 V; max current is reported alongside for the measurement table).
+    ev.record_value("AC EVSENominalVoltage", round(nominal, 1), "V",
+                    expected=230, tolerance=1.0)
+    if "EVSEMaxCurrent" in acp:
+        ev.record_value("AC EVSEMaxCurrent",
+                        round(pv_value(acp["EVSEMaxCurrent"]), 1), "A")
 
 
 async def _cpd_happy(ev, **cpd_overrides):
@@ -109,7 +116,7 @@ async def _cpd_happy(ev, **cpd_overrides):
     await ev.good_case(up_to="authorization", ac=True)
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
         energy_transfer_mode=AC_MODE, **cpd_overrides)
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +364,7 @@ async def test_tc_secc_ac_vtb_charge_parameter_discovery_014(conformance_ev):
     # First part of the objective: reach OK / EVSEProcessing Finished.
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
         energy_transfer_mode=AC_MODE)
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
     # Second part -- driving V2G_SECC_Ongoing_Timer to expiry -- is not stimulable
     # on this SUT: the AC charge parameters settle to Finished immediately (same as
     # the DC ChargeParameterDiscovery_014 and Authorization_014 cases).

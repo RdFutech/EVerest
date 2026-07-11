@@ -87,8 +87,10 @@ async def test_tc_secc_dc_vtb_welding_detection_001(conformance_ev):
         f"expected OK ({latency:.1f}s), got {msg['ResponseCode']}: {decoded}"
     assert "DC_EVSEStatus" in msg and "EVSEPresentVoltage" in msg, \
         f"WeldingDetectionRes missing mandatory params: {decoded}"
-    # EVSEPresentVoltage should be reported (the SUT measures the DC link).
-    pv_value(msg["EVSEPresentVoltage"])
+    # EVSEPresentVoltage should be reported (the SUT measures the DC link);
+    # record the measured post-charge DC-link voltage for the measurement table.
+    ev.record_value("WeldingDetection EVSEPresentVoltage",
+                    round(pv_value(msg["EVSEPresentVoltage"]), 1), "V")
 
 
 # ---------------------------------------------------------------------------

@@ -40,7 +40,7 @@ TT_MATCH_RESPONSE_S = Defs.TT_MATCH_RESPONSE_MS / 1000.0
 SLAC_INIT_DWELL_S = pics.SUT_TT_EVSE_SLAC_INIT_MS / 1000.0 + 2.0
 
 
-def _assert_valid_parm_cnf(cnf, ev_mac, run_id):
+def _assert_valid_parm_cnf(ev, cnf, ev_mac, run_id):
     assert cnf is not None, "no CM_SLAC_PARM.CNF received"
     assert cnf.run_id == run_id, \
         f"run_id mismatch: cnf={cnf.run_id.hex()} req={run_id.hex()}"
@@ -48,8 +48,16 @@ def _assert_valid_parm_cnf(cnf, ev_mac, run_id):
     assert cnf.security_type == Defs.COMMON_SECURITY_TYPE
     assert cnf.m_sound_target == Defs.BROADCAST_MAC, \
         f"m_sound_target must be broadcast, got {cnf.m_sound_target.hex()}"
+    # Record the numeric CM_SLAC_PARM.CNF fields checked against their exact
+    # ISO 15118-3 values so they land in the report measurement table.
+    ev.record_value("CM_SLAC_PARM.CNF num_sounds", cnf.num_sounds, "",
+                    expected=Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS)
     assert cnf.num_sounds == Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS
+    ev.record_value("CM_SLAC_PARM.CNF timeout", cnf.timeout, "",
+                    expected=Defs.CM_SLAC_PARM_CNF_TIMEOUT)
     assert cnf.timeout == Defs.CM_SLAC_PARM_CNF_TIMEOUT
+    ev.record_value("CM_SLAC_PARM.CNF resp_type", cnf.resp_type, "",
+                    expected=Defs.CM_SLAC_PARM_CNF_RESP_TYPE)
     assert cnf.resp_type == Defs.CM_SLAC_PARM_CNF_RESP_TYPE
     assert cnf.forwarding_sta == ev_mac, \
         f"forwarding_sta must be EV MAC, got {cnf.forwarding_sta.hex()}"
@@ -59,7 +67,7 @@ async def _run_cm_slac_parm(ev, cp_state):
     await ev.plug_in(cp_state=cp_state)
     cnf, latency = await ev.slac_parm(run_id=RUN_ID,
                                       timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
-    _assert_valid_parm_cnf(cnf, ev.mac, RUN_ID)
+    _assert_valid_parm_cnf(ev, cnf, ev.mac, RUN_ID)
     assert latency <= TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S, \
         f"CM_SLAC_PARM.CNF latency {latency:.3f}s exceeds TT_match_response budget"
     # The SECC must have entered the SLAC MATCHING state.

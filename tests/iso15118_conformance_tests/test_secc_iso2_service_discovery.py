@@ -100,6 +100,10 @@ async def test_tc_secc_cmn_vtb_service_discovery_001(conformance_ev):
         f"expected OK, got {msg['ResponseCode']}: {decoded}"
     assert msg["PaymentOptionList"], \
         f"ServiceDiscoveryRes must offer at least one PaymentOption: {decoded}"
+    # Numeric quantity checked: the offered PaymentOption count (asserted >=1).
+    # PaymentOptionList is decoded as a list (see Iso2Session.service_discovery).
+    ev.record_value("ServiceDiscovery PaymentOptionList entries",
+                    len(msg["PaymentOptionList"]), target_min=1)
     modes = msg["ChargeService"]["SupportedEnergyTransferMode"]
     assert modes, \
         f"ChargeService must advertise a SupportedEnergyTransferMode: {decoded}"

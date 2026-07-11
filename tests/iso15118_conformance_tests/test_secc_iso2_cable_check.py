@@ -97,6 +97,10 @@ async def test_tc_secc_dc_vtb_cable_check_001(conformance_ev):
     assert msg["EVSEProcessing"] == "Finished", \
         f"expected EVSEProcessing Finished (after {polls} poll(s), {latency:.1f}s), " \
         f"got {msg['EVSEProcessing']}: {decoded}"
+    # Numeric quantities checked: CableCheckReq poll count to Finished and the
+    # SUT-side IMD self-test completion time.
+    ev.record_value("CableCheck polls to EVSEProcessing=Finished", polls)
+    ev.record_measurement("CableCheck IMD self-test completion time", latency)
 
 
 async def test_tc_secc_dc_vtb_cable_check_002(conformance_ev):
@@ -122,6 +126,10 @@ async def test_tc_secc_dc_vtb_cable_check_002(conformance_ev):
     assert msg["EVSEProcessing"] == "Finished", \
         f"expected EVSEProcessing Finished (after {polls} poll(s)), got " \
         f"{msg['EVSEProcessing']}: {decoded}"
+    # Numeric quantities checked: CableCheckReq poll count to Finished and the
+    # SUT-side IMD self-test completion time.
+    ev.record_value("CableCheck polls to EVSEProcessing=Finished", polls)
+    ev.record_measurement("CableCheck IMD self-test completion time", latency)
 
 
 async def test_tc_secc_dc_vtb_cable_check_006(conformance_ev):
@@ -146,6 +154,10 @@ async def test_tc_secc_dc_vtb_cable_check_006(conformance_ev):
     msg = decoded["msg"]
     assert msg["ResponseCode"] == "OK" and msg["EVSEProcessing"] == "Finished", \
         f"expected CableCheckRes(OK, Finished) after {polls} poll(s), got {decoded}"
+    # Numeric quantities checked: CableCheckReq poll count to Finished and the
+    # SUT-side IMD self-test completion time.
+    ev.record_value("CableCheck polls to EVSEProcessing=Finished", polls)
+    ev.record_measurement("CableCheck IMD self-test completion time", latency)
 
 
 async def test_tc_secc_dc_vtb_cable_check_007(conformance_ev):
@@ -169,6 +181,10 @@ async def test_tc_secc_dc_vtb_cable_check_007(conformance_ev):
     msg = decoded["msg"]
     assert msg["ResponseCode"] == "OK" and msg["EVSEProcessing"] == "Finished", \
         f"expected CableCheckRes(OK, Finished) after {polls} poll(s), got {decoded}"
+    # Numeric quantities checked: CableCheckReq poll count to Finished and the
+    # SUT-side IMD self-test completion time.
+    ev.record_value("CableCheck polls to EVSEProcessing=Finished", polls)
+    ev.record_measurement("CableCheck IMD self-test completion time", latency)
 
 
 # ---------------------------------------------------------------------------

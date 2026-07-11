@@ -144,6 +144,8 @@ async def test_tc_secc_cmn_vtb_supported_app_protocol_004(conformance_ev):
         f"expected an OK_* negotiation code, got {code}: {decoded}"
     assert "SchemaID" in decoded["msg"], \
         f"SupportedAppProtocolRes must carry the negotiated SchemaID: {decoded}"
+    # Numeric field checked: the negotiated SchemaID echoed by the SUT.
+    ev.record_value("Negotiated SchemaID", decoded["msg"]["SchemaID"])
 
 
 async def test_tc_secc_cmn_vtb_supported_app_protocol_005(conformance_ev):

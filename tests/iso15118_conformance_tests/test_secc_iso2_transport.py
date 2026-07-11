@@ -219,6 +219,9 @@ async def test_tc_secc_cmn_vtb_v2gtpsdp_001(conformance_ev):
         f"SDP response payloadType must be 0x9001, got 0x{resp.payload_type:04x}"
     assert resp.payload_length == SDP_RESPONSE_PAYLOAD_LEN, \
         f"SDP response payloadLength must be 20, got {resp.payload_length}"
+    ev.record_value("SDP response payloadLength", resp.payload_length, "byte",
+                    expected=SDP_RESPONSE_PAYLOAD_LEN)
+    ev.record_value("SDP advertised TCP port", resp.port)
 
 
 async def test_tc_secc_cmn_vtb_v2gtpsdp_002(conformance_ev):
@@ -311,6 +314,7 @@ async def test_tc_secc_cmn_vtb_sdp_001(conformance_ev):
         f"expected TransportProtocol=0x00 (TCP), got 0x{resp.transport:02x}"
     assert resp.port and resp.addr, \
         f"SDP response must carry a valid port + IP, got {resp}"
+    ev.record_value("SDP advertised TCP port", resp.port)
 
 
 async def test_tc_secc_cmn_vtb_sdp_002():
@@ -416,3 +420,4 @@ async def test_tc_secc_cmn_vtb_sdp_007(conformance_ev):
         f"expected Security=0x10 (no-TLS fallback), got 0x{resp.security:02x}"
     assert resp.port and resp.addr, \
         f"SDP response must carry a valid port + IP, got {resp}"
+    ev.record_value("SDP advertised TCP port", resp.port)

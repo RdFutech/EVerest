@@ -142,6 +142,9 @@ async def _connection_loss_ef_cycle(ev):
         (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
          f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
     final_duty = ev.duty
+    ev.record_value("CP duty after E/F step (return to X1/X2)",
+                    round(final_duty, 1) if final_duty is not None else 0.0,
+                    "%", target_min=0.5)
     assert final_duty is not None and abs(final_duty) > 0.5, \
         f"SUT did not return to CP X1/X2 after the E/F step (duty {final_duty})"
 

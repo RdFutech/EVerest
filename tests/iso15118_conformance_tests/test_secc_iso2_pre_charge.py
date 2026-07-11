@@ -98,6 +98,11 @@ async def test_tc_secc_dc_vtb_pre_charge_001(conformance_ev):
     assert abs(present - TARGET_VOLTAGE) <= 20.0, \
         f"EVSEPresentVoltage {present} V did not reach the {TARGET_VOLTAGE} V " \
         f"target after {polls} poll(s), {latency:.1f}s: {decoded}"
+    # Numeric quantities checked: the reached EVSEPresentVoltage against the EV
+    # target (+/-20 V) and the poll count to reach the within-tolerance voltage.
+    ev.record_value("EVSEPresentVoltage at PreCharge target", round(present, 1),
+                    "V", expected=TARGET_VOLTAGE, tolerance=20.0)
+    ev.record_value("PreCharge polls to within-tolerance voltage", polls)
     # EVSEStatusCode should be a valid DC status (EVSE_Ready per the objective;
     # the SUT may report EVSE_IsolationMonitoringActive/EVSE_Ready -- accept any
     # non-error code, but surface it).

@@ -24,7 +24,7 @@ import pytest
 from everest.testing.core_utils.common import Requirement
 
 from harness import pics
-from harness.v2g import ConnectionClosed
+from harness.v2g import ConnectionClosed, pv_value
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -81,7 +81,7 @@ async def _clean_stop(ev):
         pass
 
 
-def _assert_charging_status_ok(decoded, latency):
+def _assert_charging_status_ok(ev, decoded, latency):
     assert decoded.get("name") == "ChargingStatusRes", \
         f"expected ChargingStatusRes, got {decoded.get('name')}: {decoded}"
     msg = decoded["msg"]
@@ -97,6 +97,11 @@ def _assert_charging_status_ok(decoded, latency):
     # eIM free service: ReceiptRequired must not be set (or be false).
     assert not msg.get("ReceiptRequired", False), \
         f"eIM SUT unexpectedly set ReceiptRequired=true: {decoded}"
+    # Record the AC charge-loop physical value the SUT reports, when present
+    # (EVSEMaxCurrent is optional in ChargingStatusRes).
+    if "EVSEMaxCurrent" in msg:
+        ev.record_value("ChargingStatus EVSEMaxCurrent",
+                        round(pv_value(msg["EVSEMaxCurrent"]), 1), "A")
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +120,7 @@ async def test_tc_secc_ac_vtb_charging_status_001(conformance_ev):
     await ev.good_case(up_to="power_delivery_start", ac=True)
 
     decoded, latency = await ev.charging_status()
-    _assert_charging_status_ok(decoded, latency)
+    _assert_charging_status_ok(ev, decoded, latency)
     await _clean_stop(ev)
 
 
@@ -133,7 +138,7 @@ async def test_tc_secc_ac_vtb_charging_status_006(conformance_ev):
     await ev.good_case(up_to="power_delivery_start", ac=True)
 
     decoded, latency = await ev.charging_status()
-    _assert_charging_status_ok(decoded, latency)
+    _assert_charging_status_ok(ev, decoded, latency)
     await _clean_stop(ev)
 
 
@@ -151,7 +156,7 @@ async def test_tc_secc_ac_vtb_charging_status_008(conformance_ev):
     await ev.good_case(up_to="power_delivery_start", ac=True)
 
     decoded, latency = await ev.charging_status()
-    _assert_charging_status_ok(decoded, latency)
+    _assert_charging_status_ok(ev, decoded, latency)
     await _clean_stop(ev)
 
 

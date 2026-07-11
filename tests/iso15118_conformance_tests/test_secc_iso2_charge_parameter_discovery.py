@@ -73,7 +73,7 @@ def _require_v2g(ev):
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
-def _assert_cpd_finished(decoded, polls):
+def _assert_cpd_finished(ev, decoded, polls):
     assert decoded.get("name") == "ChargeParameterDiscoveryRes", \
         f"expected ChargeParameterDiscoveryRes, got {decoded.get('name')}: {decoded}"
     msg = decoded["msg"]
@@ -85,6 +85,12 @@ def _assert_cpd_finished(decoded, polls):
     # A valid SAScheduleList must be present on Finished (SASchedule negotiation).
     assert "SAScheduleList" in msg and msg["SAScheduleList"], \
         f"ChargeParameterDiscoveryRes(Finished) must carry a SAScheduleList: {decoded}"
+    # Numeric quantities checked here: the poll count to reach EVSEProcessing
+    # Finished and the SAScheduleList entry count (asserted non-empty).
+    ev.record_value("ChargeParameterDiscovery polls to EVSEProcessing=Finished",
+                    polls)
+    ev.record_value("ChargeParameterDiscoveryRes SAScheduleList entries",
+                    len(msg["SAScheduleList"]), target_min=1)
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +175,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_001(conformance_ev):
     await ev.good_case(up_to="authorization")
 
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished()
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +305,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_006(conformance_ev):
 
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
         ChargeParameterDiscoveryReq={"DC_EVChargeParameter": {"DepartureTime": 7200}})
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 async def test_tc_secc_dc_vtb_charge_parameter_discovery_008(conformance_ev):
@@ -317,7 +323,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_008(conformance_ev):
     await ev.good_case(up_to="authorization")
 
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished()
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 async def test_tc_secc_dc_vtb_charge_parameter_discovery_010(conformance_ev):
@@ -333,7 +339,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_010(conformance_ev):
 
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
         ChargeParameterDiscoveryReq={"DC_EVChargeParameter": {"DepartureTime": 7200}})
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 async def test_tc_secc_dc_vtb_charge_parameter_discovery_012(conformance_ev):
@@ -349,7 +355,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_012(conformance_ev):
 
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
         ChargeParameterDiscoveryReq={"MaxEntriesSAScheduleTuple": 3})
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 async def test_tc_secc_dc_vtb_charge_parameter_discovery_013(conformance_ev):
@@ -366,7 +372,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_013(conformance_ev):
 
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
         ChargeParameterDiscoveryReq={"MaxEntriesSAScheduleTuple": 3})
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 async def test_tc_secc_dc_vtb_charge_parameter_discovery_015(conformance_ev):
@@ -385,7 +391,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_015(conformance_ev):
         ChargeParameterDiscoveryReq={
             "MaxEntriesSAScheduleTuple": 3,
             "DC_EVChargeParameter": {"DepartureTime": 7200}})
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 async def test_tc_secc_dc_vtb_charge_parameter_discovery_016(conformance_ev):
@@ -403,7 +409,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_016(conformance_ev):
         ChargeParameterDiscoveryReq={
             "MaxEntriesSAScheduleTuple": 3,
             "DC_EVChargeParameter": {"DepartureTime": 7200}})
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +429,7 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_014(conformance_ev):
 
     # First part of the objective: reach OK / EVSEProcessing Finished.
     decoded, _, polls = await ev.charge_parameter_discovery_until_finished()
-    _assert_cpd_finished(decoded, polls)
+    _assert_cpd_finished(ev, decoded, polls)
     # Second part -- driving V2G_SECC_Ongoing_Timer to expiry -- is not stimulable
     # on this SUT: the DC charge parameters settle to Finished immediately (same as
     # the Authorization_014 eIM auto-authorization case), so the SECC Ongoing timer

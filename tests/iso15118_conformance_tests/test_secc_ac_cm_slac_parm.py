@@ -108,6 +108,9 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_001(conformance_ev):
     # enters MATCHING. EIM completes afterPlugin (DummyTokenProvider publishes
     # the token on SessionStarted).
     await ev.plug_in(cp_state="B")
+    ev.record_value("initial CP duty cycle (dc5)",
+                    ev.duty if ev.duty is not None else 0.0, "%",
+                    expected=5, tolerance=1.5)
     assert abs((ev.duty or 0) - 5.0) <= 1.5, f"expected 5% initial duty, got {ev.duty}"
 
     # After the successful EIM the SUT shall step CP to E or F for T_step_EF and
@@ -127,6 +130,8 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_001(conformance_ev):
 
     nominal = await ev.wait_for_nominal_duty(
         timeout_s=EIM_FALLBACK_WINDOW_S - (time.monotonic() - t0))
+    ev.record_value("nominal CP duty cycle after E/F", round(nominal, 1), "%",
+                    target_min=8.0, target_max=97.0)
     logger.info("AC_CmSlacParm_001: nominal duty %.1f%% after E/F", nominal)
 
     # A successful SLAC matching process shall be performed afterwards.
@@ -164,6 +169,9 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_002(conformance_ev):
     """
     ev = conformance_ev
     await ev.plug_in(cp_state="B")
+    ev.record_value("initial CP duty cycle (dc5)",
+                    ev.duty if ev.duty is not None else 0.0, "%",
+                    expected=5, tolerance=1.5)
     assert abs((ev.duty or 0) - 5.0) <= 1.5, f"expected 5% initial duty, got {ev.duty}"
     # Send NO CM_SLAC_PARM.REQ; let TT_EVSE_SLAC_init expire repeatedly and
     # observe the SUT-driven 5%-fallback sequences. Fresh window from here on.
@@ -201,6 +209,8 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_002(conformance_ev):
     # SUT then shuts down the oscillator (final CP X1/off, duty 100 or 0). The
     # SUT instead returns to a 5% duty and restarts matching -> this fails.
     final_duty = ev.duty
+    ev.record_value("5% duty-fallback E/F retry count", ef_count, "",
+                    expected=2)
     assert ef_count == 2 and final_duty in (100.0, 0.0), \
         (f"expected the 5% fallback limited to 2 retries then oscillator "
          f"shutdown; observed {ef_count} E/F fallback(s), final duty "

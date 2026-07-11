@@ -99,6 +99,8 @@ async def _run_invalid_rsp_retry_tc(ev, rsp_run_id=RUN_ID, **rsp_overrides):
     # Reply to the initial IND, then to every retransmission.
     await _bad_rsp()
     retries = await _count_atten_char_ind_retries(ev, RUN_ID, on_ind=_bad_rsp)
+    ev.record_value("CM_ATTEN_CHAR.IND retransmission count", retries, "",
+                    expected=Defs.C_EV_MATCH_RETRY)
     assert retries == Defs.C_EV_MATCH_RETRY, \
         f"expected {Defs.C_EV_MATCH_RETRY} CM_ATTEN_CHAR.IND retries, got {retries}"
 
@@ -171,11 +173,18 @@ async def test_tc_secc_cmn_vtb_attenuation_characterization_001(conformance_ev):
     assert atten.run_id == RUN_ID
     assert atten.source_address == ev.mac, \
         f"CM_ATTEN_CHAR.IND source_address must be EV MAC, got {atten.source_address.hex()}"
+    ev.record_value("CM_ATTEN_CHAR.IND num_sounds", atten.num_sounds, "",
+                    expected=Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS)
     assert atten.num_sounds == Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS, \
         f"expected num_sounds=10, got {atten.num_sounds}"
+    ev.record_value("CM_ATTEN_CHAR.IND num_groups", atten.num_groups, "",
+                    expected=Defs.AAG_LIST_LEN)
     assert atten.num_groups == Defs.AAG_LIST_LEN
     assert len(atten.aag) == Defs.AAG_LIST_LEN
     # With 10 x 25 dB profiles the averaged attenuation is deterministic.
+    mean_aag = sum(atten.aag) / len(atten.aag)
+    ev.record_value("CM_ATTEN_CHAR.IND mean attenuation", round(mean_aag, 1),
+                    "dB", expected=EXPECTED_AAG_DB)
     assert all(a == EXPECTED_AAG_DB for a in atten.aag), \
         f"unexpected aag values (first 8): {list(atten.aag[:8])}"
     assert latency <= ATTEN_CHAR_BUDGET_S
@@ -207,6 +216,8 @@ async def test_tc_secc_cmn_vtb_attenuation_characterization_004(conformance_ev):
     # Count retransmissions (each retry fires after TT_match_response, 200 ms)
     # without ever sending a CM_ATTEN_CHAR.RSP.
     retries = await _count_atten_char_ind_retries(ev, RUN_ID)
+    ev.record_value("CM_ATTEN_CHAR.IND retransmission count", retries, "",
+                    expected=Defs.C_EV_MATCH_RETRY)
     assert retries == Defs.C_EV_MATCH_RETRY, \
         f"expected {Defs.C_EV_MATCH_RETRY} CM_ATTEN_CHAR.IND retries, got {retries}"
 
@@ -266,8 +277,12 @@ async def test_tc_secc_cmn_vtb_attenuation_characterization_003(conformance_ev):
     atten = frame.decode()
     assert atten.source_address == ev.mac, \
         f"CM_ATTEN_CHAR.IND source_address must be EV MAC, got {atten.source_address.hex()}"
+    ev.record_value("CM_ATTEN_CHAR.IND num_groups", atten.num_groups, "",
+                    expected=Defs.AAG_LIST_LEN)
     assert atten.num_groups == Defs.AAG_LIST_LEN
     assert len(atten.aag) == Defs.AAG_LIST_LEN
+    ev.record_value("CM_ATTEN_CHAR.IND num_sounds (9 announced, fallback)",
+                    atten.num_sounds, "", expected=9)
     assert atten.num_sounds == 9, \
         f"expected num_sounds=9 counted, got {atten.num_sounds}"
 
@@ -554,6 +569,9 @@ async def test_tc_secc_cmn_vtb_attenuation_characterization_020(conformance_ev):
         await ev.atten_char_rsp(run_id=RUN_ID)
         assert atten1 is not None and atten1.num_groups == Defs.AAG_LIST_LEN
         mean1 = sum(atten1.aag) / len(atten1.aag)
+        ev.record_value("Run 1 mean attenuation (25 dB base)",
+                        round(mean1, 1), "dB",
+                        expected=EXPECTED_AAG_DB, tolerance=ATTEN_DELTA_TOL_DB)
 
         # -- Plug out, inject the (emulated) 10 dB attenuator, plug in, run 2 --
         await ev.unplug()
@@ -565,10 +583,18 @@ async def test_tc_secc_cmn_vtb_attenuation_characterization_020(conformance_ev):
         await ev.atten_char_rsp(run_id=NEW_RUN_ID)
         assert atten2 is not None and atten2.num_groups == Defs.AAG_LIST_LEN
         mean2 = sum(atten2.aag) / len(atten2.aag)
+        ev.record_value("Run 2 mean attenuation (35 dB base, +10 dB attenuator)",
+                        round(mean2, 1), "dB",
+                        expected=EXPECTED_AAG_DB + EXPECTED_ATTEN_DELTA_DB,
+                        tolerance=ATTEN_DELTA_TOL_DB)
 
         # mean(run 1) must be par_SECC_attenuationDeviation smaller than
         # mean(run 2): the reported attenuation rises by ~10 dB.
         delta = mean2 - mean1
+        ev.record_value("Attenuation increase (run 2 - run 1)",
+                        round(delta, 1), "dB",
+                        expected=EXPECTED_ATTEN_DELTA_DB,
+                        tolerance=ATTEN_DELTA_TOL_DB)
         assert abs(delta - EXPECTED_ATTEN_DELTA_DB) <= ATTEN_DELTA_TOL_DB, \
             (f"attenuation mean delta {delta:.1f} dB (run1={mean1:.1f}, "
              f"run2={mean2:.1f}) != expected ~{EXPECTED_ATTEN_DELTA_DB} dB")
