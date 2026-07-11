@@ -565,6 +565,31 @@ class ConformanceTestEv:
                                 "V2G_EVCC_Msg_Timeout")
         return decoded, latency
 
+    async def send_session_setup_framed(self, evcc_id=None, session_id=None,
+                                        payload_type=None, version=None,
+                                        inverse_version=None,
+                                        declared_length=None, **overrides):
+        """Send a SessionSetupReq with explicit V2GTP header field values and do
+        NOT wait for a response (the V2GTPSessionSetup framing TCs). Any of
+        payload_type / version / inverse_version / declared_length left None uses
+        the valid default. Returns the encoded EXI payload."""
+        from .v2g import PT_SAP, V2GTP_VERSION, V2GTP_INVERSE_VERSION
+        kwargs = dict(
+            evcc_id=evcc_id, session_id=session_id,
+            payload_type=PT_SAP if payload_type is None else payload_type,
+            version=V2GTP_VERSION if version is None else version,
+            inverse_version=(V2GTP_INVERSE_VERSION if inverse_version is None
+                             else inverse_version),
+            declared_length=declared_length, **overrides)
+        return await asyncio.to_thread(
+            self.iso2.send_session_setup_framed, **kwargs)
+
+    async def recv_v2gtp(self, timeout_s=5.0):
+        """Read one raw V2GTP frame -> (version, inverse_version, payload_type,
+        payload_bytes, rx_monotonic). Used by the transport framing TCs to
+        inspect the SUT's response header (or assert no response on timeout)."""
+        return await asyncio.to_thread(self.iso2.recv_v2gtp, timeout_s)
+
     async def service_discovery(self, session_id=None, timeout_s=5.0,
                                 **overrides):
         """Send ServiceDiscoveryReq -> (decoded_res, latency_s). Used both as a

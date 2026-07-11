@@ -89,15 +89,26 @@ def parse_v2gtp_header(header: bytes):
 
 
 class SdpResponse:
-    def __init__(self, addr, port, security, transport):
+    def __init__(self, addr, port, security, transport,
+                 version=None, inverse_version=None, payload_type=None,
+                 payload_length=None):
         self.addr = addr            # str, IPv6 textual
         self.port = port            # int
         self.security = security    # int
         self.transport = transport  # int
+        # V2GTP response-header fields, captured so the V2GTPSDP framing TCs can
+        # assert the SUT echoes protocolVersion 0x01 / invProtocolVersion 0xFE /
+        # payloadType 0x9001 / payloadLength 0x14.
+        self.version = version
+        self.inverse_version = inverse_version
+        self.payload_type = payload_type
+        self.payload_length = payload_length
 
     def __repr__(self):
         return (f"SdpResponse(addr={self.addr}, port={self.port}, "
-                f"security=0x{self.security:02x}, transport=0x{self.transport:02x})")
+                f"security=0x{self.security:02x}, transport=0x{self.transport:02x}, "
+                f"header=0x{(self.version or 0):02x}/0x{(self.inverse_version or 0):02x}/"
+                f"0x{(self.payload_type or 0):04x}, len={self.payload_length})")
 
 
 class SdpClient:
@@ -151,7 +162,7 @@ class SdpClient:
 
     @staticmethod
     def _parse_response(data: bytes) -> SdpResponse:
-        _v, _iv, payload_type, length = parse_v2gtp_header(data)
+        version, inverse, payload_type, length = parse_v2gtp_header(data)
         if payload_type != PT_SDP_RESPONSE:
             raise ValueError(
                 f"unexpected SDP payload type 0x{payload_type:04x}")
@@ -163,7 +174,9 @@ class SdpClient:
         security = payload[18]
         transport = payload[19]
         addr = socket.inet_ntop(socket.AF_INET6, addr_bytes)
-        return SdpResponse(addr, port, security, transport)
+        return SdpResponse(addr, port, security, transport,
+                           version=version, inverse_version=inverse,
+                           payload_type=payload_type, payload_length=length)
 
 
 class V2gtpConnection:
@@ -198,12 +211,22 @@ class V2gtpConnection:
 
         Raises TimeoutError on timeout and ConnectionClosed (see below) if the
         SECC closed the connection."""
+        _v, _iv, payload_type, payload, rx = self.recv_full(timeout_s)
+        return payload_type, payload, rx
+
+    def recv_full(self, timeout_s=5.0):
+        """Like recv() but also returns the V2GTP header fields ->
+        (version, inverse_version, payload_type, payload_bytes, rx_monotonic).
+
+        Used by the V2GTPSessionSetup framing TCs to assert the SUT echoes
+        protocolVersion 0x01 / invProtocolVersion 0xFE / payloadType 0x8001 in
+        its SessionSetupRes frame."""
         self.sock.settimeout(timeout_s)
         header = self._recv_exactly(V2GTP_HEADER_LENGTH)
         rx = time.monotonic()
-        _v, _iv, payload_type, length = parse_v2gtp_header(header)
+        version, inverse, payload_type, length = parse_v2gtp_header(header)
         payload = self._recv_exactly(length) if length else b""
-        return payload_type, payload, rx
+        return version, inverse, payload_type, payload, rx
 
     def _recv_exactly(self, n: int) -> bytes:
         chunks = []
@@ -317,12 +340,52 @@ class Iso2Session:
         sid = self.session_id if session_id is None else session_id
         return {"Header": {"SessionID": bytes(sid).hex()}, "Body": body}
 
-    def send_message(self, body: dict, session_id=None, **v2gtp_overrides):
-        """Encode an ISO-2 Header/Body dict and send it framed as V2GTP SAP."""
+    def send_message(self, body: dict, session_id=None, payload_type=PT_SAP,
+                     **v2gtp_overrides):
+        """Encode an ISO-2 Header/Body dict and send it framed as V2GTP.
+
+        payload_type defaults to the SAP id (0x8001) but can be overridden for
+        the V2GTP framing negative TCs (e.g. 0x7001). v2gtp_overrides forward to
+        build_v2gtp (version, inverse_version, declared_length)."""
         msg = self._envelope(body, session_id=session_id)
         payload = self.exi.encode("iso2", msg)
-        self.conn.send(PT_SAP, payload, **v2gtp_overrides)
+        self.conn.send(payload_type, payload, **v2gtp_overrides)
         return payload
+
+    def encode_session_setup(self, evcc_id=None, session_id=None,
+                             **overrides) -> bytes:
+        """Encode a SessionSetupReq to EXI bytes without sending it (the wire
+        payload the V2GTP framing TCs wrap in a tampered header)."""
+        evcc = self.evcc_id if evcc_id is None else bytes(evcc_id)
+        body = {"SessionSetupReq": {"EVCCID": evcc.hex()}}
+        _deep_merge(body, overrides)
+        msg = self._envelope(body, session_id=session_id)
+        return self.exi.encode("iso2", msg)
+
+    def send_session_setup_framed(self, evcc_id=None, session_id=None,
+                                  payload_type=PT_SAP, version=V2GTP_VERSION,
+                                  inverse_version=V2GTP_INVERSE_VERSION,
+                                  declared_length=None, **overrides):
+        """Send a SessionSetupReq with explicit control over every V2GTP header
+        field (protocolVersion, invProtocolVersion, payloadType, payloadLength)
+        and DO NOT wait for a response. Returns the encoded EXI payload.
+
+        This is the first-class primitive for the TC_SECC_CMN_VTB_V2GTPSessionSetup
+        group: _001 sends the valid header (0x01/0xFE/0x8001) and the caller then
+        reads the response; _002.._005 tamper payloadLength/payloadType/version/
+        inverse and the caller asserts the SUT ignores the frame."""
+        payload = self.encode_session_setup(evcc_id=evcc_id,
+                                             session_id=session_id, **overrides)
+        self.conn.send(payload_type, payload, version=version,
+                       inverse_version=inverse_version,
+                       declared_length=declared_length)
+        return payload
+
+    def recv_v2gtp(self, timeout_s=5.0):
+        """Read one raw V2GTP frame -> (version, inverse_version, payload_type,
+        payload_bytes, rx_monotonic). Thin passthrough to the connection so the
+        transport TCs can inspect the response header."""
+        return self.conn.recv_full(timeout_s)
 
     def send_raw(self, data: bytes):
         """Send raw bytes over the V2GTP connection (structural fault injection)."""
