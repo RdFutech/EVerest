@@ -404,7 +404,14 @@ group's GoodCase.
 - **Deferred / separate campaigns:**
   - **PAUSE cross-layer**: SessionSetup AC/DC (12) + SessionStop pause cases — require -5 SLAC
     harness integration + SUT pause/sleep support.
-  - **AC config**: all `TC_SECC_AC_*` (~79) + ChargingStatus (9) — bring up the AC config.
+  - **AC config**: all `TC_SECC_AC_*` + ChargingStatus (9) — the AC SUT config.
+    **Wave 7 (see `tc_catalog_iso4_wave7.md`) implemented the AC-specific SECC
+    groups for the -2 messages against `config-test-conformance-ac.yaml`:**
+    ChargeParameterDiscovery AC (36), PowerDelivery AC (14), ChargingStatus (9,
+    AC-only), SessionStop AC (4), MeteringReceipt AC (7) — the AC HLC charge loop
+    (CPD → PowerDelivery(Start) → ChargingStatus → PowerDelivery(Stop) →
+    SessionStop) runs end-to-end on both stacks. The remaining AC pause/reneg
+    variants stay deferred (as their DC twins).
   - **PnC / TLS**: PaymentDetails (10), CertificateInstallation (8), CertificateUpdate (17),
     PnC branches of Authorization/PaymentServiceSelection, SAP_001 TLS variant — require TLS
     + a contract-cert PKI; out of scope for the eIM/no-TLS SUT.

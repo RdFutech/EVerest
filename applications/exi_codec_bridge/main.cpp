@@ -394,6 +394,39 @@ json dc_evse_charge_parameter_to_json(const iso2_DC_EVSEChargeParameterType& p) 
     return m;
 }
 
+// AC_EVSEStatus (SECC -> EV): NotificationMaxDelay + EVSENotification + RCD.
+json ac_evse_status_to_json(const iso2_AC_EVSEStatusType& s) {
+    return json{
+        {"NotificationMaxDelay", s.NotificationMaxDelay},
+        {"EVSENotification", iso2_evse_notification_name(s.EVSENotification)},
+        {"RCD", static_cast<bool>(s.RCD)},
+    };
+}
+
+// AC_EVSEChargeParameter (SECC -> EV in ChargeParameterDiscoveryRes, AC).
+json ac_evse_charge_parameter_to_json(const iso2_AC_EVSEChargeParameterType& p) {
+    return json{
+        {"AC_EVSEStatus", ac_evse_status_to_json(p.AC_EVSEStatus)},
+        {"EVSENominalVoltage", pv_to_json(p.EVSENominalVoltage)},
+        {"EVSEMaxCurrent", pv_to_json(p.EVSEMaxCurrent)},
+    };
+}
+
+// AC_EVChargeParameter (EV -> SECC in ChargeParameterDiscoveryReq, AC): EAmount,
+// EVMaxVoltage, EVMaxCurrent, EVMinCurrent + an optional DepartureTime. Valid
+// defaults so an AC happy-case CPD needs only its four PhysicalValues; a negative
+// TC deep-merges an override (e.g. EVMaxCurrent -100 -> FAILED_WrongChargeParameter).
+void ac_ev_charge_parameter_from_json(iso2_AC_EVChargeParameterType& p, const json& j) {
+    if (j.contains("DepartureTime")) {
+        p.DepartureTime = j.at("DepartureTime").get<std::uint32_t>();
+        p.DepartureTime_isUsed = 1;
+    }
+    pv_from_json(p.EAmount, j.at("EAmount"));
+    pv_from_json(p.EVMaxVoltage, j.at("EVMaxVoltage"));
+    pv_from_json(p.EVMaxCurrent, j.at("EVMaxCurrent"));
+    pv_from_json(p.EVMinCurrent, j.at("EVMinCurrent"));
+}
+
 // SAScheduleList (SASchedule negotiation): decode the SAScheduleTuple list with
 // each tuple's PMaxSchedule entries (start + PMax); SalesTariff is not decoded
 // (not asserted by the -4 DC TCs).
@@ -729,6 +762,11 @@ json encode_iso2(const json& msg) {
         }
         cpd.RequestedEnergyTransferMode =
             iso2_energy_transfer_mode_from(req.at("RequestedEnergyTransferMode"));
+        if (req.contains("AC_EVChargeParameter")) {
+            ac_ev_charge_parameter_from_json(cpd.AC_EVChargeParameter,
+                                             req.at("AC_EVChargeParameter"));
+            cpd.AC_EVChargeParameter_isUsed = 1;
+        }
         if (req.contains("DC_EVChargeParameter")) {
             const auto& dc = req.at("DC_EVChargeParameter");
             auto& out = cpd.DC_EVChargeParameter;
@@ -832,6 +870,9 @@ json encode_iso2(const json& msg) {
         dc_ev_status_from_json(body.WeldingDetectionReq.DC_EVStatus,
                                req.contains("DC_EVStatus") ? req.at("DC_EVStatus") : json::object());
         body.WeldingDetectionReq_isUsed = 1;
+    } else if (body_in.contains("ChargingStatusReq")) {
+        // AC charge-loop status request: an empty body (no fields).
+        body.ChargingStatusReq_isUsed = 1;
     } else if (body_in.contains("SessionStopReq")) {
         const auto& req = body_in.at("SessionStopReq");
         body.SessionStopReq.ChargingSession = iso2_charging_session_from(req.at("ChargingSession"));
@@ -1071,6 +1112,10 @@ json decode_iso2(const std::string& hex) {
             m["DC_EVSEChargeParameter"] =
                 dc_evse_charge_parameter_to_json(res.DC_EVSEChargeParameter);
         }
+        if (res.AC_EVSEChargeParameter_isUsed) {
+            m["AC_EVSEChargeParameter"] =
+                ac_evse_charge_parameter_to_json(res.AC_EVSEChargeParameter);
+        }
         out["name"] = "ChargeParameterDiscoveryRes";
         out["msg"] = m;
     } else if (body.ChargeParameterDiscoveryReq_isUsed) {
@@ -1163,6 +1208,26 @@ json decode_iso2(const std::string& hex) {
             {"EVTargetCurrent", pv_to_json(req.EVTargetCurrent)},
             {"ChargingComplete", static_cast<bool>(req.ChargingComplete)},
         };
+    } else if (body.ChargingStatusRes_isUsed) {
+        // AC charge-loop status response: the AC analogue of CurrentDemandRes.
+        const auto& res = body.ChargingStatusRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"EVSEID", std::string(res.EVSEID.characters, res.EVSEID.charactersLen)},
+            {"SAScheduleTupleID", res.SAScheduleTupleID},
+            {"AC_EVSEStatus", ac_evse_status_to_json(res.AC_EVSEStatus)},
+        };
+        if (res.EVSEMaxCurrent_isUsed)
+            m["EVSEMaxCurrent"] = pv_to_json(res.EVSEMaxCurrent);
+        if (res.MeterInfo_isUsed) m["MeterInfo"] = meter_info_to_json(res.MeterInfo);
+        if (res.ReceiptRequired_isUsed)
+            m["ReceiptRequired"] = static_cast<bool>(res.ReceiptRequired);
+        out["name"] = "ChargingStatusRes";
+        out["msg"] = m;
+    } else if (body.ChargingStatusReq_isUsed) {
+        out["name"] = "ChargingStatusReq";
+        out["msg"] = json::object();
     } else if (body.WeldingDetectionRes_isUsed) {
         const auto& res = body.WeldingDetectionRes;
         out["name"] = "WeldingDetectionRes";
@@ -1338,6 +1403,31 @@ int run_selftest() {
              return dec.value("name", "") == "ChargeParameterDiscoveryReq" &&
                     dec["msg"]["RequestedEnergyTransferMode"] == "DC_extended" &&
                     dec["msg"]["DC_EVChargeParameter_isUsed"] == true;
+         }},
+        {"ChargeParameterDiscoveryReq (AC)",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"ChargeParameterDiscoveryReq",
+                              {{"RequestedEnergyTransferMode", "AC_three_phase_core"},
+                               {"AC_EVChargeParameter",
+                                {{"EAmount",
+                                  {{"value", 20000}, {"multiplier", 0}, {"unit", "Wh"}}},
+                                 {"EVMaxVoltage",
+                                  {{"value", 230}, {"multiplier", 0}, {"unit", "V"}}},
+                                 {"EVMaxCurrent",
+                                  {{"value", 16}, {"multiplier", 0}, {"unit", "A"}}},
+                                 {"EVMinCurrent",
+                                  {{"value", 2}, {"multiplier", 0}, {"unit", "A"}}}}}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "ChargeParameterDiscoveryReq" &&
+                    dec["msg"]["RequestedEnergyTransferMode"] == "AC_three_phase_core";
+         }},
+        {"ChargingStatusReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"ChargingStatusReq", json::object()}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "ChargingStatusReq";
          }},
         {"CableCheckReq",
          {{"op", "encode"}, {"proto", "iso2"},

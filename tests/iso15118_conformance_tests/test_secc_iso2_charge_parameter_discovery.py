@@ -231,6 +231,15 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_003(conformance_ev):
             "SUT accepted an unoffered RequestedEnergyTransferMode with OK "
             "instead of FAILED_WrongEnergyTransferMode.")
         return
+    if code == "FAILED_WrongChargeParameter":
+        # Finding F-AC-1 (also on DC): EvseV2G rejects the wrong energy
+        # transfer mode but reports FAILED_WrongChargeParameter (flagging the
+        # attached charge parameter) instead of the mandated
+        # FAILED_WrongEnergyTransferMode. Evse15118D20 is ATS-correct here.
+        pytest.xfail(
+            "F-AC-1: SUT rejects with FAILED_WrongChargeParameter instead of "
+            "FAILED_WrongEnergyTransferMode.")
+        return
     assert code == "FAILED_WrongEnergyTransferMode", \
         f"expected FAILED_WrongEnergyTransferMode, got {code} (name={decoded.get('name')}): {decoded}"
     try:

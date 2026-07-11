@@ -520,25 +520,35 @@ class Iso2Session:
             time.sleep(poll_interval_s)
         return decoded, time.monotonic() - t0, polls
 
-    # -- ChargeParameterDiscovery (DC) ------------------------------------
+    # -- ChargeParameterDiscovery (DC / AC) -------------------------------
     def charge_parameter_discovery(self, energy_transfer_mode="DC_extended",
                                    session_id=None, timeout_s=5.0, **overrides):
-        """Send a DC ChargeParameterDiscoveryReq and return (decoded_res,
-        latency_s).
+        """Send a ChargeParameterDiscoveryReq and return (decoded_res, latency_s).
 
-        Defaults: RequestedEnergyTransferMode DC_extended and a valid
-        DC_EVChargeParameter (EVMaximumVoltageLimit 900 V, EVMaximumCurrentLimit
-        300 A). A negative TC deep-merges overrides, e.g.
-        ``{"ChargeParameterDiscoveryReq": {"RequestedEnergyTransferMode":
-        "AC_three_phase_core"}}`` (FAILED_WrongEnergyTransferMode) or
-        ``{"ChargeParameterDiscoveryReq": {"DC_EVChargeParameter": OMIT}}``
-        (FAILED_WrongChargeParameter)."""
-        body = {"ChargeParameterDiscoveryReq": {
-            "RequestedEnergyTransferMode": energy_transfer_mode,
-            "DC_EVChargeParameter": {
+        DC modes carry a valid DC_EVChargeParameter (EVMaximumVoltageLimit 900 V,
+        EVMaximumCurrentLimit 300 A); AC modes (AC_single_phase_core /
+        AC_three_phase_core) carry a valid AC_EVChargeParameter (EAmount 20 kWh,
+        EVMaxVoltage 230 V, EVMaxCurrent 16 A, EVMinCurrent 2 A) instead. The
+        variant is chosen from ``energy_transfer_mode``. A negative TC deep-merges
+        overrides, e.g. ``{"ChargeParameterDiscoveryReq":
+        {"AC_EVChargeParameter": {"EVMaxCurrent": pv(-100, "A")}}}``
+        (FAILED_WrongChargeParameter) or a wrong RequestedEnergyTransferMode
+        (FAILED_WrongEnergyTransferMode)."""
+        if energy_transfer_mode.startswith("AC"):
+            charge_param = {"AC_EVChargeParameter": {
+                "EAmount": pv(20000, "Wh"),
+                "EVMaxVoltage": pv(230, "V"),
+                "EVMaxCurrent": pv(16, "A"),
+                "EVMinCurrent": pv(2, "A"),
+            }}
+        else:
+            charge_param = {"DC_EVChargeParameter": {
                 "EVMaximumVoltageLimit": pv(900, "V"),
                 "EVMaximumCurrentLimit": pv(300, "A"),
-            },
+            }}
+        body = {"ChargeParameterDiscoveryReq": {
+            "RequestedEnergyTransferMode": energy_transfer_mode,
+            **charge_param,
         }}
         _deep_merge(body, overrides)
         t0 = time.monotonic()
@@ -662,16 +672,18 @@ class Iso2Session:
     def power_delivery(self, progress="Start", sa_schedule_tuple_id=None,
                        charging_profile=None, dc_ev_ready=None,
                        charging_complete=False, bulk_charging_complete=None,
-                       with_charging_profile=True, session_id=None, timeout_s=10.0,
-                       **overrides):
-        """Send a DC PowerDeliveryReq and return (decoded_res, latency_s).
+                       with_charging_profile=True, dc=True, session_id=None,
+                       timeout_s=10.0, **overrides):
+        """Send a PowerDeliveryReq and return (decoded_res, latency_s).
 
         progress in {"Start","Stop","Renegotiate"}. On Start the request carries
         a ChargingProfile (built from the negotiated SAScheduleTuple PMax unless a
         charging_profile dict is passed, or with_charging_profile=False to omit it
         for the FAILED_ChargingProfileInvalid negatives) and the selected
-        SAScheduleTupleID. A DC_EVPowerDeliveryParameter (DC_EVStatus +
-        ChargingComplete) is always included. timeout_s is generous because a
+        SAScheduleTupleID. For DC (dc=True) a DC_EVPowerDeliveryParameter
+        (DC_EVStatus + ChargingComplete) is included; for AC (dc=False) no
+        energy-transfer-specific power-delivery parameter is added (ISO 15118-2 AC
+        PowerDeliveryReq has none). timeout_s is generous because a
         PowerDeliveryReq(Start) makes the SUT close its contactors (EvseManager
         allow_power_on round trip)."""
         tuple_id = (self.sa_schedule_tuple_id if sa_schedule_tuple_id is None
@@ -682,14 +694,15 @@ class Iso2Session:
         pd = {
             "ChargeProgress": progress,
             "SAScheduleTupleID": int(tuple_id),
-            "DC_EVPowerDeliveryParameter": {
+        }
+        if dc:
+            pd["DC_EVPowerDeliveryParameter"] = {
                 "DC_EVStatus": {"EVReady": bool(dc_ev_ready)},
                 "ChargingComplete": bool(charging_complete),
-            },
-        }
-        if bulk_charging_complete is not None:
-            pd["DC_EVPowerDeliveryParameter"]["BulkChargingComplete"] = \
-                bool(bulk_charging_complete)
+            }
+            if bulk_charging_complete is not None:
+                pd["DC_EVPowerDeliveryParameter"]["BulkChargingComplete"] = \
+                    bool(bulk_charging_complete)
         if progress == "Start" and with_charging_profile:
             if charging_profile is None:
                 # A single profile entry at the negotiated PMax (fallback 50 kW).
@@ -764,6 +777,40 @@ class Iso2Session:
         self.send_message(body, session_id=session_id)
         decoded, _ = self.expect(timeout_s)
         return decoded, time.monotonic() - t0
+
+    # -- ChargingStatus (AC charge loop) -----------------------------------
+    def charging_status(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send an AC ChargingStatusReq (empty body) and return (decoded_res,
+        latency_s). The AC analogue of CurrentDemandReq."""
+        body = {"ChargingStatusReq": {}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def charging_status_loop(self, loops=3, poll_interval_s=0.25, session_id=None,
+                             timeout_s=5.0, **overrides):
+        """Drive several AC ChargingStatusReq/Res exchanges (the SUT charge loop).
+        Returns (last_decoded_res, total_latency_s, n_loops, receipt_required_seen)
+        where receipt_required_seen is True if any ChargingStatusRes carried
+        ReceiptRequired=true."""
+        t0 = time.monotonic()
+        decoded = None
+        receipt_seen = False
+        n = 0
+        for _ in range(loops):
+            decoded, _ = self.charging_status(
+                session_id=session_id, timeout_s=timeout_s, **overrides)
+            n += 1
+            if decoded.get("name") != "ChargingStatusRes":
+                break
+            if decoded["msg"].get("ResponseCode") != "OK":
+                break
+            if decoded["msg"].get("ReceiptRequired"):
+                receipt_seen = True
+            time.sleep(poll_interval_s)
+        return decoded, time.monotonic() - t0, n, receipt_seen
 
     # -- SessionStop -------------------------------------------------------
     def session_stop(self, action="Terminate", session_id=None, timeout_s=5.0,

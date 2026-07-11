@@ -746,6 +746,21 @@ class ConformanceTestEv:
                                 "V2G_EVCC_Msg_Timeout")
         return decoded, latency
 
+    async def charging_status(self, timeout_s=5.0, **overrides):
+        """Send an AC ChargingStatusReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.charging_status, timeout_s=timeout_s, **overrides)
+        self.record_measurement("ChargingStatusRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def charging_status_loop(self, loops=3, timeout_s=5.0, **overrides):
+        """Drive several AC ChargingStatusReq/Res exchanges (the AC charge loop)
+        -> (last_res, total_latency_s, n_loops, receipt_seen)."""
+        return await asyncio.to_thread(
+            self.iso2.charging_status_loop, loops, timeout_s=timeout_s,
+            **overrides)
+
     async def session_stop(self, action="Terminate", timeout_s=5.0, **overrides):
         """Send a SessionStopReq(Terminate|Pause) -> (decoded_res, latency_s)."""
         decoded, latency = await asyncio.to_thread(
@@ -778,14 +793,22 @@ class ConformanceTestEv:
 
     # -- composite good-case procedure ------------------------------------
     async def good_case(self, up_to: str, run_id=DEFAULT_RUN_ID,
-                       cp_state="B"):
+                       cp_state="B", ac=False, ac_energy_transfer_mode="AC_three_phase_core"):
         """Run the GoodCase procedure up to a given phase.
 
         Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
         "atten_char", "matched", then the -4 V2G phases "sdp", "connected",
         "app_proto", "session", "service_discovery", "payment_selection",
-        "authorization", then the DC charge-setup phases "charge_parameters",
-        "cable_check", "pre_charge". Returns a dict of the artifacts produced.
+        "authorization", then the charge phases.
+
+        For DC (ac=False, default): "charge_parameters", "cable_check",
+        "pre_charge", "power_delivery_start", "current_demand",
+        "power_delivery_stop", "welding_detection", "session_stop".
+
+        For AC (ac=True): "charge_parameters" (AC energy transfer mode),
+        "power_delivery_start" (contactors close, no CableCheck/PreCharge on AC),
+        "charging_status" (the AC charge loop), "power_delivery_stop",
+        "session_stop". Returns a dict of the artifacts produced.
         """
         result = {}
         await self.plug_in(cp_state=cp_state)
@@ -858,6 +881,57 @@ class ConformanceTestEv:
         result["authorization_latency"] = auth_latency
         result["authorization_polls"] = auth_polls
         if up_to == "authorization":
+            return result
+
+        # -- AC charge flow (ISO 15118-2 §10.2.2.7 AC / PowerDelivery / ChargingStatus) --
+        # No CableCheck/PreCharge on AC: ChargeParameterDiscovery(AC) ->
+        # PowerDelivery(Start) closes the contactors -> ChargingStatus loop ->
+        # PowerDelivery(Stop) -> SessionStop.
+        if ac:
+            cpd_res, cpd_latency, cpd_polls = \
+                await self.charge_parameter_discovery_until_finished(
+                    energy_transfer_mode=ac_energy_transfer_mode)
+            result["charge_parameters_res"] = cpd_res
+            result["charge_parameters_latency"] = cpd_latency
+            result["charge_parameters_polls"] = cpd_polls
+            if up_to == "charge_parameters":
+                return result
+
+            # Signal a charging CP state (C) before energy transfer, then
+            # PowerDeliveryReq(Start): the SUT closes its contactors (EvseManager
+            # AC allow_power_on round trip).
+            await self.set_cp_state("C")
+            await asyncio.sleep(0.5)
+            pds_res, pds_latency = await self.power_delivery("Start", dc=False)
+            result["power_delivery_start_res"] = pds_res
+            result["power_delivery_start_latency"] = pds_latency
+            if up_to == "power_delivery_start":
+                return result
+
+            # ChargingStatus: the AC charge loop (analogue of CurrentDemand).
+            cs_res, cs_latency, cs_loops, receipt_seen = \
+                await self.charging_status_loop(loops=3)
+            result["charging_status_res"] = cs_res
+            result["charging_status_latency"] = cs_latency
+            result["charging_status_loops"] = cs_loops
+            result["receipt_required_seen"] = receipt_seen
+            if up_to == "charging_status":
+                return result
+
+            # PowerDelivery(Stop); then signal CP State B (end of energy transfer).
+            pdt_res, pdt_latency = await self.power_delivery(
+                "Stop", dc=False, dc_ev_ready=False, charging_complete=True)
+            result["power_delivery_stop_res"] = pdt_res
+            result["power_delivery_stop_latency"] = pdt_latency
+            await self.set_cp_state("B")
+            await asyncio.sleep(0.3)
+            if up_to == "power_delivery_stop":
+                return result
+
+            # SessionStop(Terminate): end the session cleanly (no WeldingDetection on AC).
+            ss_res, ss_latency = await self.session_stop("Terminate")
+            result["session_stop_res"] = ss_res
+            result["session_stop_latency"] = ss_latency
             return result
 
         # -- DC charge-setup phases (ISO 15118-2 §10.2.2.7 / CableCheck / PreCharge) --
