@@ -304,6 +304,13 @@ iso2_DC_EVErrorCodeType iso2_dc_ev_error_code_from(const json& j) {
     }
     const std::string s = j.get<std::string>();
     if (s == "NO_ERROR") return iso2_DC_EVErrorCodeType_NO_ERROR;
+    if (s == "FAILED_RESSTemperatureInhibit") return iso2_DC_EVErrorCodeType_FAILED_RESSTemperatureInhibit;
+    if (s == "FAILED_EVShiftPosition") return iso2_DC_EVErrorCodeType_FAILED_EVShiftPosition;
+    if (s == "FAILED_ChargerConnectorLockFault") return iso2_DC_EVErrorCodeType_FAILED_ChargerConnectorLockFault;
+    if (s == "FAILED_EVRESSMalfunction") return iso2_DC_EVErrorCodeType_FAILED_EVRESSMalfunction;
+    if (s == "FAILED_ChargingCurrentdifferential") return iso2_DC_EVErrorCodeType_FAILED_ChargingCurrentdifferential;
+    if (s == "FAILED_ChargingVoltageOutOfRange") return iso2_DC_EVErrorCodeType_FAILED_ChargingVoltageOutOfRange;
+    if (s == "FAILED_ChargingSystemIncompatibility") return iso2_DC_EVErrorCodeType_FAILED_ChargingSystemIncompatibility;
     if (s == "NoData") return iso2_DC_EVErrorCodeType_NoData;
     throw std::runtime_error("unhandled DC_EVErrorCodeType '" + s + "'");
 }
@@ -412,6 +419,107 @@ json sa_schedule_list_to_json(const iso2_SAScheduleListType& list) {
         });
     }
     return tuples;
+}
+
+// -- Wave-5 enum helpers (PowerDelivery / SessionStop) ----------------------
+// chargeProgressType
+const char* iso2_charge_progress_name(iso2_chargeProgressType v) {
+    switch (v) {
+    case iso2_chargeProgressType_Start: return "Start";
+    case iso2_chargeProgressType_Stop: return "Stop";
+    case iso2_chargeProgressType_Renegotiate: return "Renegotiate";
+    }
+    return "UNKNOWN";
+}
+iso2_chargeProgressType iso2_charge_progress_from(const json& j) {
+    if (j.is_number()) {
+        return static_cast<iso2_chargeProgressType>(j.get<int>());
+    }
+    const std::string s = j.get<std::string>();
+    if (s == "Start") return iso2_chargeProgressType_Start;
+    if (s == "Stop") return iso2_chargeProgressType_Stop;
+    if (s == "Renegotiate") return iso2_chargeProgressType_Renegotiate;
+    throw std::runtime_error("unknown chargeProgressType '" + s + "'");
+}
+
+// chargingSessionType
+const char* iso2_charging_session_name(iso2_chargingSessionType v) {
+    switch (v) {
+    case iso2_chargingSessionType_Terminate: return "Terminate";
+    case iso2_chargingSessionType_Pause: return "Pause";
+    }
+    return "UNKNOWN";
+}
+iso2_chargingSessionType iso2_charging_session_from(const json& j) {
+    if (j.is_number()) {
+        return static_cast<iso2_chargingSessionType>(j.get<int>());
+    }
+    const std::string s = j.get<std::string>();
+    if (s == "Terminate") return iso2_chargingSessionType_Terminate;
+    if (s == "Pause") return iso2_chargingSessionType_Pause;
+    throw std::runtime_error("unknown chargingSessionType '" + s + "'");
+}
+
+// MeterInfo (SECC -> EV in the charge loop; EV -> SECC in MeteringReceiptReq).
+json meter_info_to_json(const iso2_MeterInfoType& mi) {
+    json m{{"MeterID", std::string(mi.MeterID.characters, mi.MeterID.charactersLen)}};
+    if (mi.MeterReading_isUsed) m["MeterReading"] = mi.MeterReading;
+    if (mi.SigMeterReading_isUsed)
+        m["SigMeterReading"] = to_hex(mi.SigMeterReading.bytes, mi.SigMeterReading.bytesLen);
+    if (mi.MeterStatus_isUsed) m["MeterStatus"] = mi.MeterStatus;
+    if (mi.TMeter_isUsed) m["TMeter"] = mi.TMeter;
+    return m;
+}
+void meter_info_from_json(iso2_MeterInfoType& mi, const json& j) {
+    set_cb_string(mi.MeterID, j.value("MeterID", std::string("DEPNX0000000001")));
+    if (j.contains("MeterReading")) {
+        mi.MeterReading = j.at("MeterReading").get<std::uint64_t>();
+        mi.MeterReading_isUsed = 1;
+    }
+    if (j.contains("SigMeterReading")) {
+        set_cb_bytes(mi.SigMeterReading, from_hex(j.at("SigMeterReading").get<std::string>()));
+        mi.SigMeterReading_isUsed = 1;
+    }
+    if (j.contains("MeterStatus")) {
+        mi.MeterStatus = static_cast<std::int16_t>(j.at("MeterStatus").get<int>());
+        mi.MeterStatus_isUsed = 1;
+    }
+    if (j.contains("TMeter")) {
+        mi.TMeter = j.at("TMeter").get<std::int64_t>();
+        mi.TMeter_isUsed = 1;
+    }
+}
+
+// DC_EVPowerDeliveryParameter (EV -> SECC in PowerDeliveryReq, DC).
+void dc_ev_power_delivery_parameter_from_json(iso2_DC_EVPowerDeliveryParameterType& p,
+                                              const json& j) {
+    dc_ev_status_from_json(p.DC_EVStatus,
+                           j.contains("DC_EVStatus") ? j.at("DC_EVStatus") : json::object());
+    p.ChargingComplete = j.value("ChargingComplete", false) ? 1 : 0;
+    if (j.contains("BulkChargingComplete")) {
+        p.BulkChargingComplete = j.at("BulkChargingComplete").get<bool>() ? 1 : 0;
+        p.BulkChargingComplete_isUsed = 1;
+    }
+}
+
+// ChargingProfile (EV -> SECC in PowerDeliveryReq(Start)).
+void charging_profile_from_json(iso2_ChargingProfileType& cp, const json& j) {
+    const auto& entries = j.at("ProfileEntry");
+    if (entries.size() > iso2_ProfileEntryType_24_ARRAY_SIZE) {
+        throw std::runtime_error("ProfileEntry list exceeds schema maximum (24)");
+    }
+    cp.ProfileEntry.arrayLen = static_cast<std::uint16_t>(entries.size());
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& e = entries[i];
+        auto& out = cp.ProfileEntry.array[i];
+        out.ChargingProfileEntryStart = e.at("ChargingProfileEntryStart").get<std::uint32_t>();
+        pv_from_json(out.ChargingProfileEntryMaxPower, e.at("ChargingProfileEntryMaxPower"));
+        if (e.contains("ChargingProfileEntryMaxNumberOfPhasesInUse")) {
+            out.ChargingProfileEntryMaxNumberOfPhasesInUse =
+                static_cast<std::int8_t>(e.at("ChargingProfileEntryMaxNumberOfPhasesInUse").get<int>());
+            out.ChargingProfileEntryMaxNumberOfPhasesInUse_isUsed = 1;
+        }
+    }
 }
 
 // ===========================================================================
@@ -667,6 +775,85 @@ json encode_iso2(const json& msg) {
         pv_from_json(body.PreChargeReq.EVTargetVoltage, req.at("EVTargetVoltage"));
         pv_from_json(body.PreChargeReq.EVTargetCurrent, req.at("EVTargetCurrent"));
         body.PreChargeReq_isUsed = 1;
+    } else if (body_in.contains("PowerDeliveryReq")) {
+        // ChargeProgress (Start/Stop/Renegotiate) + SAScheduleTupleID (mandatory)
+        // + optional ChargingProfile + optional DC_EVPowerDeliveryParameter.
+        const auto& req = body_in.at("PowerDeliveryReq");
+        auto& pd = body.PowerDeliveryReq;
+        pd.ChargeProgress = iso2_charge_progress_from(req.at("ChargeProgress"));
+        pd.SAScheduleTupleID = static_cast<std::uint8_t>(req.value("SAScheduleTupleID", 1));
+        if (req.contains("ChargingProfile")) {
+            charging_profile_from_json(pd.ChargingProfile, req.at("ChargingProfile"));
+            pd.ChargingProfile_isUsed = 1;
+        }
+        if (req.contains("DC_EVPowerDeliveryParameter")) {
+            dc_ev_power_delivery_parameter_from_json(
+                pd.DC_EVPowerDeliveryParameter, req.at("DC_EVPowerDeliveryParameter"));
+            pd.DC_EVPowerDeliveryParameter_isUsed = 1;
+        }
+        body.PowerDeliveryReq_isUsed = 1;
+    } else if (body_in.contains("CurrentDemandReq")) {
+        // DC charge-loop demand: DC_EVStatus + EVTargetVoltage/Current + mandatory
+        // ChargingComplete + a set of optional limits / SoC-time fields.
+        const auto& req = body_in.at("CurrentDemandReq");
+        auto& cd = body.CurrentDemandReq;
+        dc_ev_status_from_json(cd.DC_EVStatus,
+                               req.contains("DC_EVStatus") ? req.at("DC_EVStatus") : json::object());
+        pv_from_json(cd.EVTargetCurrent, req.at("EVTargetCurrent"));
+        pv_from_json(cd.EVTargetVoltage, req.at("EVTargetVoltage"));
+        cd.ChargingComplete = req.value("ChargingComplete", false) ? 1 : 0;
+        if (req.contains("BulkChargingComplete")) {
+            cd.BulkChargingComplete = req.at("BulkChargingComplete").get<bool>() ? 1 : 0;
+            cd.BulkChargingComplete_isUsed = 1;
+        }
+        if (req.contains("EVMaximumVoltageLimit")) {
+            pv_from_json(cd.EVMaximumVoltageLimit, req.at("EVMaximumVoltageLimit"));
+            cd.EVMaximumVoltageLimit_isUsed = 1;
+        }
+        if (req.contains("EVMaximumCurrentLimit")) {
+            pv_from_json(cd.EVMaximumCurrentLimit, req.at("EVMaximumCurrentLimit"));
+            cd.EVMaximumCurrentLimit_isUsed = 1;
+        }
+        if (req.contains("EVMaximumPowerLimit")) {
+            pv_from_json(cd.EVMaximumPowerLimit, req.at("EVMaximumPowerLimit"));
+            cd.EVMaximumPowerLimit_isUsed = 1;
+        }
+        if (req.contains("RemainingTimeToFullSoC")) {
+            pv_from_json(cd.RemainingTimeToFullSoC, req.at("RemainingTimeToFullSoC"));
+            cd.RemainingTimeToFullSoC_isUsed = 1;
+        }
+        if (req.contains("RemainingTimeToBulkSoC")) {
+            pv_from_json(cd.RemainingTimeToBulkSoC, req.at("RemainingTimeToBulkSoC"));
+            cd.RemainingTimeToBulkSoC_isUsed = 1;
+        }
+        body.CurrentDemandReq_isUsed = 1;
+    } else if (body_in.contains("WeldingDetectionReq")) {
+        const auto& req = body_in.at("WeldingDetectionReq");
+        dc_ev_status_from_json(body.WeldingDetectionReq.DC_EVStatus,
+                               req.contains("DC_EVStatus") ? req.at("DC_EVStatus") : json::object());
+        body.WeldingDetectionReq_isUsed = 1;
+    } else if (body_in.contains("SessionStopReq")) {
+        const auto& req = body_in.at("SessionStopReq");
+        body.SessionStopReq.ChargingSession = iso2_charging_session_from(req.at("ChargingSession"));
+        body.SessionStopReq_isUsed = 1;
+    } else if (body_in.contains("MeteringReceiptReq")) {
+        // eIM: unsigned MeteringReceipt (no XML signature -- structural fault
+        // territory). Carries its own SessionID (separate from the Header),
+        // optional SAScheduleTupleID + Id, and a mandatory MeterInfo.
+        const auto& req = body_in.at("MeteringReceiptReq");
+        auto& mr = body.MeteringReceiptReq;
+        if (req.contains("Id")) {
+            set_cb_string(mr.Id, req.at("Id").get<std::string>());
+            mr.Id_isUsed = 1;
+        }
+        set_cb_bytes(mr.SessionID, from_hex(req.at("SessionID").get<std::string>()));
+        if (req.contains("SAScheduleTupleID")) {
+            mr.SAScheduleTupleID = static_cast<std::uint8_t>(req.at("SAScheduleTupleID").get<int>());
+            mr.SAScheduleTupleID_isUsed = 1;
+        }
+        meter_info_from_json(mr.MeterInfo,
+                             req.contains("MeterInfo") ? req.at("MeterInfo") : json::object());
+        body.MeteringReceiptReq_isUsed = 1;
     } else {
         throw std::runtime_error("iso2 encode: no known Body message");
     }
@@ -922,32 +1109,100 @@ json decode_iso2(const std::string& hex) {
             {"EVTargetCurrent", pv_to_json(req.EVTargetCurrent)},
         };
     } else if (body.PowerDeliveryRes_isUsed) {
-        // Name + ResponseCode only (fields not asserted by the wave-4 TCs). Some
-        // SUTs answer an out-of-sequence request in the charge loop with the
-        // response type of the current state -- naming these keeps the negative
-        // TCs' diagnostics precise.
-        out["name"] = "PowerDeliveryRes";
-        out["msg"] = {
-            {"ResponseCode", iso2_response_code_name(body.PowerDeliveryRes.ResponseCode)},
-            {"ResponseCodeValue", static_cast<int>(body.PowerDeliveryRes.ResponseCode)},
+        const auto& res = body.PowerDeliveryRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
         };
+        if (res.DC_EVSEStatus_isUsed) {
+            m["DC_EVSEStatus"] = dc_evse_status_to_json(res.DC_EVSEStatus);
+        }
+        out["name"] = "PowerDeliveryRes";
+        out["msg"] = m;
+    } else if (body.PowerDeliveryReq_isUsed) {
+        const auto& req = body.PowerDeliveryReq;
+        json m{
+            {"ChargeProgress", iso2_charge_progress_name(req.ChargeProgress)},
+            {"SAScheduleTupleID", req.SAScheduleTupleID},
+            {"ChargingProfile_isUsed", static_cast<bool>(req.ChargingProfile_isUsed)},
+            {"DC_EVPowerDeliveryParameter_isUsed",
+             static_cast<bool>(req.DC_EVPowerDeliveryParameter_isUsed)},
+        };
+        out["name"] = "PowerDeliveryReq";
+        out["msg"] = m;
     } else if (body.CurrentDemandRes_isUsed) {
+        const auto& res = body.CurrentDemandRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"DC_EVSEStatus", dc_evse_status_to_json(res.DC_EVSEStatus)},
+            {"EVSEPresentVoltage", pv_to_json(res.EVSEPresentVoltage)},
+            {"EVSEPresentCurrent", pv_to_json(res.EVSEPresentCurrent)},
+            {"EVSECurrentLimitAchieved", static_cast<bool>(res.EVSECurrentLimitAchieved)},
+            {"EVSEVoltageLimitAchieved", static_cast<bool>(res.EVSEVoltageLimitAchieved)},
+            {"EVSEPowerLimitAchieved", static_cast<bool>(res.EVSEPowerLimitAchieved)},
+            {"EVSEID", std::string(res.EVSEID.characters, res.EVSEID.charactersLen)},
+            {"SAScheduleTupleID", res.SAScheduleTupleID},
+        };
+        if (res.EVSEMaximumVoltageLimit_isUsed)
+            m["EVSEMaximumVoltageLimit"] = pv_to_json(res.EVSEMaximumVoltageLimit);
+        if (res.EVSEMaximumCurrentLimit_isUsed)
+            m["EVSEMaximumCurrentLimit"] = pv_to_json(res.EVSEMaximumCurrentLimit);
+        if (res.EVSEMaximumPowerLimit_isUsed)
+            m["EVSEMaximumPowerLimit"] = pv_to_json(res.EVSEMaximumPowerLimit);
+        if (res.MeterInfo_isUsed) m["MeterInfo"] = meter_info_to_json(res.MeterInfo);
+        if (res.ReceiptRequired_isUsed)
+            m["ReceiptRequired"] = static_cast<bool>(res.ReceiptRequired);
         out["name"] = "CurrentDemandRes";
+        out["msg"] = m;
+    } else if (body.CurrentDemandReq_isUsed) {
+        const auto& req = body.CurrentDemandReq;
+        out["name"] = "CurrentDemandReq";
         out["msg"] = {
-            {"ResponseCode", iso2_response_code_name(body.CurrentDemandRes.ResponseCode)},
-            {"ResponseCodeValue", static_cast<int>(body.CurrentDemandRes.ResponseCode)},
+            {"EVTargetVoltage", pv_to_json(req.EVTargetVoltage)},
+            {"EVTargetCurrent", pv_to_json(req.EVTargetCurrent)},
+            {"ChargingComplete", static_cast<bool>(req.ChargingComplete)},
         };
     } else if (body.WeldingDetectionRes_isUsed) {
+        const auto& res = body.WeldingDetectionRes;
         out["name"] = "WeldingDetectionRes";
         out["msg"] = {
-            {"ResponseCode", iso2_response_code_name(body.WeldingDetectionRes.ResponseCode)},
-            {"ResponseCodeValue", static_cast<int>(body.WeldingDetectionRes.ResponseCode)},
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"DC_EVSEStatus", dc_evse_status_to_json(res.DC_EVSEStatus)},
+            {"EVSEPresentVoltage", pv_to_json(res.EVSEPresentVoltage)},
         };
+    } else if (body.WeldingDetectionReq_isUsed) {
+        out["name"] = "WeldingDetectionReq";
+        out["msg"] = json::object();
     } else if (body.SessionStopRes_isUsed) {
         out["name"] = "SessionStopRes";
         out["msg"] = {
             {"ResponseCode", iso2_response_code_name(body.SessionStopRes.ResponseCode)},
             {"ResponseCodeValue", static_cast<int>(body.SessionStopRes.ResponseCode)},
+        };
+    } else if (body.SessionStopReq_isUsed) {
+        out["name"] = "SessionStopReq";
+        out["msg"] = {
+            {"ChargingSession",
+             iso2_charging_session_name(body.SessionStopReq.ChargingSession)},
+        };
+    } else if (body.MeteringReceiptRes_isUsed) {
+        const auto& res = body.MeteringReceiptRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+        };
+        if (res.DC_EVSEStatus_isUsed)
+            m["DC_EVSEStatus"] = dc_evse_status_to_json(res.DC_EVSEStatus);
+        out["name"] = "MeteringReceiptRes";
+        out["msg"] = m;
+    } else if (body.MeteringReceiptReq_isUsed) {
+        const auto& req = body.MeteringReceiptReq;
+        out["name"] = "MeteringReceiptReq";
+        out["msg"] = {
+            {"SessionID", to_hex(req.SessionID.bytes, req.SessionID.bytesLen)},
+            {"MeterInfo", meter_info_to_json(req.MeterInfo)},
         };
     } else {
         // Any other -2 body: report only the fact that it decoded (name unknown
@@ -1103,6 +1358,69 @@ int run_selftest() {
              return dec.value("name", "") == "PreChargeReq" &&
                     dec["msg"]["EVTargetVoltage"]["value"] == 400 &&
                     dec["msg"]["EVTargetVoltage"]["unit"] == "V";
+         }},
+        {"PowerDeliveryReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"PowerDeliveryReq",
+                              {{"ChargeProgress", "Start"},
+                               {"SAScheduleTupleID", 1},
+                               {"ChargingProfile",
+                                {{"ProfileEntry",
+                                  json::array({{{"ChargingProfileEntryStart", 0},
+                                                {"ChargingProfileEntryMaxPower",
+                                                 {{"value", 50000}, {"multiplier", 0}, {"unit", "W"}}}}})}}},
+                               {"DC_EVPowerDeliveryParameter",
+                                {{"ChargingComplete", false}}}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "PowerDeliveryReq" &&
+                    dec["msg"]["ChargeProgress"] == "Start" &&
+                    dec["msg"]["SAScheduleTupleID"] == 1 &&
+                    dec["msg"]["ChargingProfile_isUsed"] == true &&
+                    dec["msg"]["DC_EVPowerDeliveryParameter_isUsed"] == true;
+         }},
+        {"CurrentDemandReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"CurrentDemandReq",
+                              {{"EVTargetVoltage",
+                                {{"value", 400}, {"multiplier", 0}, {"unit", "V"}}},
+                               {"EVTargetCurrent",
+                                {{"value", 10}, {"multiplier", 0}, {"unit", "A"}}},
+                               {"ChargingComplete", false}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "CurrentDemandReq" &&
+                    dec["msg"]["EVTargetCurrent"]["value"] == 10 &&
+                    dec["msg"]["ChargingComplete"] == false;
+         }},
+        {"WeldingDetectionReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"WeldingDetectionReq", json::object()}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "WeldingDetectionReq";
+         }},
+        {"SessionStopReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"SessionStopReq", {{"ChargingSession", "Terminate"}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "SessionStopReq" &&
+                    dec["msg"]["ChargingSession"] == "Terminate";
+         }},
+        {"MeteringReceiptReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"MeteringReceiptReq",
+                              {{"SessionID", "0102030405060708"},
+                               {"SAScheduleTupleID", 1},
+                               {"MeterInfo",
+                                {{"MeterID", "DEPNX0000000001"},
+                                 {"MeterReading", 1234}}}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "MeteringReceiptReq" &&
+                    dec["msg"]["SessionID"] == "0102030405060708" &&
+                    dec["msg"]["MeterInfo"]["MeterReading"] == 1234;
          }},
     };
 

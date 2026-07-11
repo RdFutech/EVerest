@@ -132,6 +132,10 @@ class ConformanceTestEv:
         "CMN_TCP_Connection_Termination_Timeout": 5000,
         # Per-message EVCC send timeout (par_V2G_EVCC_Msg_Timeout_*, 2.0 s typical).
         "V2G_EVCC_Msg_Timeout": 2000,
+        # SECC message-sequence performance time (Annex A.1). No fixed budget in
+        # the ATS for a single PowerDelivery contactor round trip -- recorded for
+        # visibility (no pass/fail gate).
+        "V2G_SECC_Sequence_Performance_Time": None,
     }
 
     def record_measurement(self, name, value_s, budget_name=None):
@@ -680,6 +684,56 @@ class ConformanceTestEv:
             tolerance_v, session_id, timeout_s, max_polls, poll_interval_s,
             **overrides)
 
+    async def power_delivery(self, progress="Start", timeout_s=10.0, **overrides):
+        """Send a DC PowerDeliveryReq -> (decoded_res, latency_s). Records the
+        response latency against the V2G sequence-performance budget (a
+        PowerDeliveryReq(Start) makes the SUT close its contactors)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.power_delivery, progress, timeout_s=timeout_s, **overrides)
+        self.record_measurement(
+            "PowerDeliveryRes(%s) response time" % progress, latency,
+            "V2G_SECC_Sequence_Performance_Time")
+        return decoded, latency
+
+    async def current_demand(self, target_voltage=400, target_current=10,
+                             timeout_s=5.0, **overrides):
+        """Send a single DC CurrentDemandReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.current_demand, target_voltage, target_current,
+            timeout_s=timeout_s, **overrides)
+        self.record_measurement("CurrentDemandRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def current_demand_loop(self, loops=3, target_voltage=400,
+                                  target_current=10, timeout_s=5.0, **overrides):
+        """Drive several CurrentDemandReq/Res exchanges against the
+        DCSupplySimulator -> (last_res, total_latency_s, n_loops, receipt_seen)."""
+        return await asyncio.to_thread(
+            self.iso2.current_demand_loop, loops, target_voltage, target_current,
+            timeout_s=timeout_s, **overrides)
+
+    async def welding_detection(self, timeout_s=5.0, **overrides):
+        """Send a DC WeldingDetectionReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.welding_detection, timeout_s=timeout_s, **overrides)
+        self.record_measurement("WeldingDetectionRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def session_stop(self, action="Terminate", timeout_s=5.0, **overrides):
+        """Send a SessionStopReq(Terminate|Pause) -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.session_stop, action, timeout_s=timeout_s, **overrides)
+        self.record_measurement("SessionStopRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def metering_receipt(self, timeout_s=5.0, **overrides):
+        """Send a MeteringReceiptReq -> (decoded_res, latency_s)."""
+        return await asyncio.to_thread(
+            self.iso2.metering_receipt, timeout_s=timeout_s, **overrides)
+
     async def v2g_wait_closed(self, timeout_s):
         """Wait for the SECC to close the TCP connection; return the observed
         latency (seconds). Records it against the TCP-termination budget."""
@@ -807,6 +861,49 @@ class ConformanceTestEv:
         result["pre_charge_res"] = pc_res
         result["pre_charge_latency"] = pc_latency
         result["pre_charge_polls"] = pc_polls
+        if up_to == "pre_charge":
+            return result
+
+        # -- DC charge loop + teardown (ISO 15118-2 §10.2.2.8/.16/.17/.11) --
+        # PowerDelivery(Start): the SUT closes its contactors (EvseManager
+        # allow_power_on round trip) -- allow a generous timeout.
+        pds_res, pds_latency = await self.power_delivery("Start")
+        result["power_delivery_start_res"] = pds_res
+        result["power_delivery_start_latency"] = pds_latency
+        if up_to == "power_delivery_start":
+            return result
+
+        # CurrentDemand: draw current from the DCSupplySimulator for a few loops.
+        cd_res, cd_latency, cd_loops, receipt_seen = \
+            await self.current_demand_loop(loops=3)
+        result["current_demand_res"] = cd_res
+        result["current_demand_latency"] = cd_latency
+        result["current_demand_loops"] = cd_loops
+        result["receipt_required_seen"] = receipt_seen
+        if up_to == "current_demand":
+            return result
+
+        # PowerDelivery(Stop): EVReady=false, ChargingComplete; then signal CP B.
+        pdt_res, pdt_latency = await self.power_delivery(
+            "Stop", dc_ev_ready=False, charging_complete=True)
+        result["power_delivery_stop_res"] = pdt_res
+        result["power_delivery_stop_latency"] = pdt_latency
+        await self.set_cp_state("B")
+        await asyncio.sleep(0.3)
+        if up_to == "power_delivery_stop":
+            return result
+
+        # WeldingDetection: post-charge weld check against the DCSupplySimulator.
+        wd_res, wd_latency = await self.welding_detection()
+        result["welding_detection_res"] = wd_res
+        result["welding_detection_latency"] = wd_latency
+        if up_to == "welding_detection":
+            return result
+
+        # SessionStop(Terminate): end the session cleanly.
+        ss_res, ss_latency = await self.session_stop("Terminate")
+        result["session_stop_res"] = ss_res
+        result["session_stop_latency"] = ss_latency
         return result
 
     # -- multi-EV spoofing --------------------------------------------------

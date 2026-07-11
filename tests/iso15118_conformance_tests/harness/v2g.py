@@ -283,6 +283,11 @@ class Iso2Session:
         self.charge_service = None
         self.service_list = []
         self.payment_options = []
+        # SASchedule negotiated in ChargeParameterDiscoveryRes: the tuple the EV
+        # selects on PowerDeliveryReq(Start) and its PMax (used to build a valid
+        # ChargingProfile). Defaults are safe fallbacks if no schedule was cached.
+        self.sa_schedule_tuple_id = 1
+        self.sa_pmax = None  # PhysicalValue dict of the tuple's first PMax entry
 
     # -- SupportedAppProtocol handshake -----------------------------------
     def supported_app_protocol(self, protocols=None, timeout_s=5.0, **overrides):
@@ -476,6 +481,15 @@ class Iso2Session:
         t0 = time.monotonic()
         self.send_message(body, session_id=session_id)
         decoded, _ = self.expect(timeout_s)
+        # Cache the negotiated SAScheduleTuple id + PMax so PowerDeliveryReq(Start)
+        # can select a valid tuple and build a matching ChargingProfile.
+        if decoded.get("name") == "ChargeParameterDiscoveryRes":
+            tuples = decoded.get("msg", {}).get("SAScheduleList") or []
+            if tuples:
+                self.sa_schedule_tuple_id = tuples[0].get("SAScheduleTupleID", 1)
+                entries = tuples[0].get("PMaxScheduleEntry") or []
+                if entries:
+                    self.sa_pmax = entries[0].get("PMax")
         return decoded, time.monotonic() - t0
 
     def charge_parameter_discovery_until_finished(
@@ -580,6 +594,149 @@ class Iso2Session:
                 return decoded, time.monotonic() - t0, polls
             time.sleep(poll_interval_s)
         return decoded, time.monotonic() - t0, polls
+
+    # -- PowerDelivery (DC) ------------------------------------------------
+    def power_delivery(self, progress="Start", sa_schedule_tuple_id=None,
+                       charging_profile=None, dc_ev_ready=None,
+                       charging_complete=False, bulk_charging_complete=None,
+                       with_charging_profile=True, session_id=None, timeout_s=10.0,
+                       **overrides):
+        """Send a DC PowerDeliveryReq and return (decoded_res, latency_s).
+
+        progress in {"Start","Stop","Renegotiate"}. On Start the request carries
+        a ChargingProfile (built from the negotiated SAScheduleTuple PMax unless a
+        charging_profile dict is passed, or with_charging_profile=False to omit it
+        for the FAILED_ChargingProfileInvalid negatives) and the selected
+        SAScheduleTupleID. A DC_EVPowerDeliveryParameter (DC_EVStatus +
+        ChargingComplete) is always included. timeout_s is generous because a
+        PowerDeliveryReq(Start) makes the SUT close its contactors (EvseManager
+        allow_power_on round trip)."""
+        tuple_id = (self.sa_schedule_tuple_id if sa_schedule_tuple_id is None
+                    else sa_schedule_tuple_id)
+        # EVReady defaults: true on Start/Renegotiate, false on Stop.
+        if dc_ev_ready is None:
+            dc_ev_ready = (progress != "Stop")
+        pd = {
+            "ChargeProgress": progress,
+            "SAScheduleTupleID": int(tuple_id),
+            "DC_EVPowerDeliveryParameter": {
+                "DC_EVStatus": {"EVReady": bool(dc_ev_ready)},
+                "ChargingComplete": bool(charging_complete),
+            },
+        }
+        if bulk_charging_complete is not None:
+            pd["DC_EVPowerDeliveryParameter"]["BulkChargingComplete"] = \
+                bool(bulk_charging_complete)
+        if progress == "Start" and with_charging_profile:
+            if charging_profile is None:
+                # A single profile entry at the negotiated PMax (fallback 50 kW).
+                pmax = self.sa_pmax or pv(50000, "W")
+                charging_profile = {"ProfileEntry": [{
+                    "ChargingProfileEntryStart": 0,
+                    "ChargingProfileEntryMaxPower": pmax,
+                }]}
+            pd["ChargingProfile"] = charging_profile
+        body = {"PowerDeliveryReq": pd}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    # -- CurrentDemand (DC charge loop) ------------------------------------
+    def current_demand(self, target_voltage=400, target_current=10,
+                       charging_complete=False, ev_max_voltage=None,
+                       ev_max_current=None, ev_max_power=None, session_id=None,
+                       timeout_s=5.0, **overrides):
+        """Send a DC CurrentDemandReq and return (decoded_res, latency_s)."""
+        cd = {
+            "EVTargetVoltage": pv(target_voltage, "V"),
+            "EVTargetCurrent": pv(target_current, "A"),
+            "ChargingComplete": bool(charging_complete),
+        }
+        if ev_max_voltage is not None:
+            cd["EVMaximumVoltageLimit"] = pv(ev_max_voltage, "V")
+        if ev_max_current is not None:
+            cd["EVMaximumCurrentLimit"] = pv(ev_max_current, "A")
+        if ev_max_power is not None:
+            cd["EVMaximumPowerLimit"] = pv(ev_max_power, "W")
+        body = {"CurrentDemandReq": cd}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def current_demand_loop(self, loops=3, target_voltage=400, target_current=10,
+                            poll_interval_s=0.25, session_id=None, timeout_s=5.0,
+                            **overrides):
+        """Drive several CurrentDemandReq/Res exchanges (the SUT sources current
+        from the DCSupplySimulator). Returns (last_decoded_res, total_latency_s,
+        n_loops, receipt_required_seen) where receipt_required_seen is True if any
+        CurrentDemandRes carried ReceiptRequired=true."""
+        t0 = time.monotonic()
+        decoded = None
+        receipt_seen = False
+        n = 0
+        for _ in range(loops):
+            decoded, _ = self.current_demand(
+                target_voltage=target_voltage, target_current=target_current,
+                session_id=session_id, timeout_s=timeout_s, **overrides)
+            n += 1
+            if decoded.get("name") != "CurrentDemandRes":
+                break
+            if decoded["msg"].get("ResponseCode") != "OK":
+                break
+            if decoded["msg"].get("ReceiptRequired"):
+                receipt_seen = True
+            time.sleep(poll_interval_s)
+        return decoded, time.monotonic() - t0, n, receipt_seen
+
+    # -- WeldingDetection (DC) ---------------------------------------------
+    def welding_detection(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send a DC WeldingDetectionReq and return (decoded_res, latency_s)."""
+        body = {"WeldingDetectionReq": {}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    # -- SessionStop -------------------------------------------------------
+    def session_stop(self, action="Terminate", session_id=None, timeout_s=5.0,
+                     **overrides):
+        """Send a SessionStopReq(ChargingSession=Terminate|Pause) and return
+        (decoded_res, latency_s)."""
+        body = {"SessionStopReq": {"ChargingSession": action}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    # -- MeteringReceipt (PnC / ReceiptRequired) ---------------------------
+    def metering_receipt(self, meter_reading=1234, sa_schedule_tuple_id=None,
+                         session_id=None, timeout_s=5.0, **overrides):
+        """Send a MeteringReceiptReq and return (decoded_res, latency_s).
+
+        eIM: unsigned (no XML signature). Carries its own SessionID (the current
+        session's), the selected SAScheduleTupleID and a MeterInfo. Provided for
+        the MeteringReceipt discovery TC; the eIM SUT never requests a receipt so
+        this is out of sequence in practice."""
+        tuple_id = (self.sa_schedule_tuple_id if sa_schedule_tuple_id is None
+                    else sa_schedule_tuple_id)
+        sid = self.session_id if session_id is None else session_id
+        body = {"MeteringReceiptReq": {
+            "SessionID": bytes(sid).hex(),
+            "SAScheduleTupleID": int(tuple_id),
+            "MeterInfo": {"MeterID": "DEPNX0000000001",
+                          "MeterReading": int(meter_reading)},
+        }}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
 
 
 def _deep_merge(base: dict, overrides: dict):
