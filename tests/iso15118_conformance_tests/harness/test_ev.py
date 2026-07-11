@@ -619,6 +619,67 @@ class ConformanceTestEv:
             self.iso2.authorization_until_finished, session_id, timeout_s,
             max_polls, poll_interval_s, **overrides)
 
+    async def charge_parameter_discovery(self, energy_transfer_mode="DC_extended",
+                                         session_id=None, timeout_s=5.0,
+                                         **overrides):
+        """Send a DC ChargeParameterDiscoveryReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.charge_parameter_discovery, energy_transfer_mode,
+            session_id, timeout_s, **overrides)
+        self.record_measurement("ChargeParameterDiscoveryRes response time",
+                                latency, "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def charge_parameter_discovery_until_finished(
+            self, energy_transfer_mode="DC_extended", session_id=None,
+            timeout_s=5.0, max_polls=30, poll_interval_s=0.5, **overrides):
+        """Drive the ChargeParameterDiscovery EVSEProcessing loop to Finished
+        -> (final_decoded_res, total_latency_s, n_polls)."""
+        return await asyncio.to_thread(
+            self.iso2.charge_parameter_discovery_until_finished,
+            energy_transfer_mode, session_id, timeout_s, max_polls,
+            poll_interval_s, **overrides)
+
+    async def cable_check(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send a DC CableCheckReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.cable_check, session_id, timeout_s, **overrides)
+        self.record_measurement("CableCheckRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def cable_check_until_finished(self, session_id=None, timeout_s=5.0,
+                                         max_polls=120, poll_interval_s=0.25,
+                                         **overrides):
+        """Drive the CableCheck EVSEProcessing loop to Finished (the SUT runs its
+        IMD self-test against the IMDSimulator) -> (final_decoded_res,
+        total_latency_s, n_polls)."""
+        return await asyncio.to_thread(
+            self.iso2.cable_check_until_finished, session_id, timeout_s,
+            max_polls, poll_interval_s, **overrides)
+
+    async def pre_charge(self, target_voltage=400, target_current=10,
+                         session_id=None, timeout_s=5.0, **overrides):
+        """Send a DC PreChargeReq -> (decoded_res, latency_s)."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.pre_charge, target_voltage, target_current, session_id,
+            timeout_s, **overrides)
+        self.record_measurement("PreChargeRes response time", latency,
+                                "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def pre_charge_until_target(self, target_voltage=400,
+                                      target_current=10, tolerance_v=20.0,
+                                      session_id=None, timeout_s=5.0,
+                                      max_polls=60, poll_interval_s=0.2,
+                                      **overrides):
+        """Drive the PreCharge loop toward the target voltage against the
+        DCSupplySimulator -> (final_decoded_res, total_latency_s, n_polls)."""
+        return await asyncio.to_thread(
+            self.iso2.pre_charge_until_target, target_voltage, target_current,
+            tolerance_v, session_id, timeout_s, max_polls, poll_interval_s,
+            **overrides)
+
     async def v2g_wait_closed(self, timeout_s):
         """Wait for the SECC to close the TCP connection; return the observed
         latency (seconds). Records it against the TCP-termination budget."""
@@ -644,7 +705,8 @@ class ConformanceTestEv:
         Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
         "atten_char", "matched", then the -4 V2G phases "sdp", "connected",
         "app_proto", "session", "service_discovery", "payment_selection",
-        "authorization". Returns a dict of the artifacts produced.
+        "authorization", then the DC charge-setup phases "charge_parameters",
+        "cable_check", "pre_charge". Returns a dict of the artifacts produced.
         """
         result = {}
         await self.plug_in(cp_state=cp_state)
@@ -716,6 +778,35 @@ class ConformanceTestEv:
         result["authorization_res"] = auth_res
         result["authorization_latency"] = auth_latency
         result["authorization_polls"] = auth_polls
+        if up_to == "authorization":
+            return result
+
+        # -- DC charge-setup phases (ISO 15118-2 §10.2.2.7 / CableCheck / PreCharge) --
+        cpd_res, cpd_latency, cpd_polls = \
+            await self.charge_parameter_discovery_until_finished()
+        result["charge_parameters_res"] = cpd_res
+        result["charge_parameters_latency"] = cpd_latency
+        result["charge_parameters_polls"] = cpd_polls
+        if up_to == "charge_parameters":
+            return result
+
+        # CableCheck: the SUT runs its IMD isolation self-test against the
+        # IMDSimulator (Ongoing until Valid, then Finished). The EV signals a
+        # charging CP state (C) first, as in the DC energy-transfer flow.
+        await self.set_cp_state("C")
+        await asyncio.sleep(0.5)
+        cc_res, cc_latency, cc_polls = await self.cable_check_until_finished()
+        result["cable_check_res"] = cc_res
+        result["cable_check_latency"] = cc_latency
+        result["cable_check_polls"] = cc_polls
+        if up_to == "cable_check":
+            return result
+
+        # PreCharge: ramp the DCSupplySimulator toward the EV target voltage.
+        pc_res, pc_latency, pc_polls = await self.pre_charge_until_target()
+        result["pre_charge_res"] = pc_res
+        result["pre_charge_latency"] = pc_latency
+        result["pre_charge_polls"] = pc_polls
         return result
 
     # -- multi-EV spoofing --------------------------------------------------

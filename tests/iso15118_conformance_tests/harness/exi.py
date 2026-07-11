@@ -15,7 +15,9 @@ The message tree is a plain dict, which is exactly where per-field overrides for
 negative TCs live. Message set: supportedAppProtocolReq/Res, SessionSetupReq/Res
 (wave 2); ServiceDiscoveryReq/Res, ServiceDetailReq/Res,
 PaymentServiceSelectionReq/Res, PaymentDetailsReq/Res, AuthorizationReq/Res
-(wave 3).
+(wave 3); ChargeParameterDiscoveryReq/Res (DC_EV/EVSE charge parameter +
+SAScheduleList), CableCheckReq/Res, PreChargeReq/Res (wave 4). PhysicalValue is
+the compact {"value": int, "multiplier": int, "unit": "V"} object.
 """
 
 import json

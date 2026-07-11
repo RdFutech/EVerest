@@ -36,6 +36,20 @@ PT_SAP = 0x8001
 PT_SDP_REQUEST = 0x9000
 PT_SDP_RESPONSE = 0x9001
 
+# -- PhysicalValue helpers (ISO 15118-2 DC messages) ------------------------
+# The exi_codec_bridge PhysicalValue JSON convention is a compact object
+# {"value": int, "multiplier": int, "unit": "V"}; the real value is
+# value * 10**multiplier of the given unit.
+def pv(value: int, unit: str, multiplier: int = 0) -> dict:
+    """Build a PhysicalValue dict {"value","multiplier","unit"}."""
+    return {"value": int(value), "multiplier": int(multiplier), "unit": unit}
+
+
+def pv_value(physical_value: dict) -> float:
+    """Decode a PhysicalValue dict to its scalar value (value * 10**multiplier)."""
+    return physical_value["value"] * (10.0 ** physical_value["multiplier"])
+
+
 # -- SDP (io/sdp.hpp) --------------------------------------------------------
 SDP_SERVER_PORT = 15118
 LINK_LOCAL_MULTICAST = "ff02::1"
@@ -434,6 +448,135 @@ class Iso2Session:
                 return decoded, time.monotonic() - t0, polls
             processing = decoded["msg"].get("EVSEProcessing")
             if processing == "Finished":
+                return decoded, time.monotonic() - t0, polls
+            time.sleep(poll_interval_s)
+        return decoded, time.monotonic() - t0, polls
+
+    # -- ChargeParameterDiscovery (DC) ------------------------------------
+    def charge_parameter_discovery(self, energy_transfer_mode="DC_extended",
+                                   session_id=None, timeout_s=5.0, **overrides):
+        """Send a DC ChargeParameterDiscoveryReq and return (decoded_res,
+        latency_s).
+
+        Defaults: RequestedEnergyTransferMode DC_extended and a valid
+        DC_EVChargeParameter (EVMaximumVoltageLimit 900 V, EVMaximumCurrentLimit
+        300 A). A negative TC deep-merges overrides, e.g.
+        ``{"ChargeParameterDiscoveryReq": {"RequestedEnergyTransferMode":
+        "AC_three_phase_core"}}`` (FAILED_WrongEnergyTransferMode) or
+        ``{"ChargeParameterDiscoveryReq": {"DC_EVChargeParameter": OMIT}}``
+        (FAILED_WrongChargeParameter)."""
+        body = {"ChargeParameterDiscoveryReq": {
+            "RequestedEnergyTransferMode": energy_transfer_mode,
+            "DC_EVChargeParameter": {
+                "EVMaximumVoltageLimit": pv(900, "V"),
+                "EVMaximumCurrentLimit": pv(300, "A"),
+            },
+        }}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def charge_parameter_discovery_until_finished(
+            self, energy_transfer_mode="DC_extended", session_id=None,
+            timeout_s=5.0, max_polls=30, poll_interval_s=0.5, **overrides):
+        """Drive the ChargeParameterDiscoveryReq/Res EVSEProcessing loop until
+        the SUT reports Finished (SASchedule negotiation complete). Returns
+        (final_decoded_res, total_latency_s, n_polls). Stops early on a non-OK
+        ResponseCode or a non-ChargeParameterDiscoveryRes."""
+        t0 = time.monotonic()
+        polls = 0
+        decoded = None
+        while polls < max_polls:
+            decoded, _ = self.charge_parameter_discovery(
+                energy_transfer_mode=energy_transfer_mode,
+                session_id=session_id, timeout_s=timeout_s, **overrides)
+            polls += 1
+            if decoded.get("name") != "ChargeParameterDiscoveryRes":
+                return decoded, time.monotonic() - t0, polls
+            if decoded["msg"].get("ResponseCode") != "OK":
+                return decoded, time.monotonic() - t0, polls
+            if decoded["msg"].get("EVSEProcessing") == "Finished":
+                return decoded, time.monotonic() - t0, polls
+            time.sleep(poll_interval_s)
+        return decoded, time.monotonic() - t0, polls
+
+    # -- CableCheck (DC) ---------------------------------------------------
+    def cable_check(self, session_id=None, timeout_s=5.0, **overrides):
+        """Send a DC CableCheckReq and return (decoded_res, latency_s). The
+        request carries only a valid DC_EVStatus (default)."""
+        body = {"CableCheckReq": {}}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def cable_check_until_finished(self, session_id=None, timeout_s=5.0,
+                                   max_polls=120, poll_interval_s=0.25,
+                                   **overrides):
+        """Drive the CableCheckReq/Res EVSEProcessing loop until the SUT reports
+        Finished. The SUT runs its IMD insulation self-test against the
+        IMDSimulator, replying EVSEProcessing Ongoing while it runs; the EV must
+        keep sending CableCheckReq. Bounded by V2G_EVCC_CableCheck_Timeout (40 s)
+        -- max_polls*poll_interval_s should cover that. Returns
+        (final_decoded_res, total_latency_s, n_polls)."""
+        t0 = time.monotonic()
+        polls = 0
+        decoded = None
+        while polls < max_polls:
+            decoded, _ = self.cable_check(session_id=session_id,
+                                          timeout_s=timeout_s, **overrides)
+            polls += 1
+            if decoded.get("name") != "CableCheckRes":
+                return decoded, time.monotonic() - t0, polls
+            if decoded["msg"].get("ResponseCode") != "OK":
+                return decoded, time.monotonic() - t0, polls
+            if decoded["msg"].get("EVSEProcessing") == "Finished":
+                return decoded, time.monotonic() - t0, polls
+            time.sleep(poll_interval_s)
+        return decoded, time.monotonic() - t0, polls
+
+    # -- PreCharge (DC) ----------------------------------------------------
+    def pre_charge(self, target_voltage=400, target_current=10, session_id=None,
+                   timeout_s=5.0, **overrides):
+        """Send a DC PreChargeReq (EVTargetVoltage/EVTargetCurrent) and return
+        (decoded_res, latency_s)."""
+        body = {"PreChargeReq": {
+            "EVTargetVoltage": pv(target_voltage, "V"),
+            "EVTargetCurrent": pv(target_current, "A"),
+        }}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
+    def pre_charge_until_target(self, target_voltage=400, target_current=10,
+                                tolerance_v=20.0, session_id=None, timeout_s=5.0,
+                                max_polls=60, poll_interval_s=0.2, **overrides):
+        """Drive the PreChargeReq/Res loop toward the target voltage against the
+        DCSupplySimulator: the SUT ramps EVSEPresentVoltage toward EVTargetVoltage
+        and the EV keeps sending PreChargeReq until |present - target| <=
+        tolerance_v. Bounded by V2G_SECC_PreCharge_Timer (~7 s) -- keep
+        max_polls*poll_interval_s modest. Returns (final_decoded_res,
+        total_latency_s, n_polls)."""
+        t0 = time.monotonic()
+        polls = 0
+        decoded = None
+        while polls < max_polls:
+            decoded, _ = self.pre_charge(
+                target_voltage=target_voltage, target_current=target_current,
+                session_id=session_id, timeout_s=timeout_s, **overrides)
+            polls += 1
+            if decoded.get("name") != "PreChargeRes":
+                return decoded, time.monotonic() - t0, polls
+            if decoded["msg"].get("ResponseCode") != "OK":
+                return decoded, time.monotonic() - t0, polls
+            present = decoded["msg"].get("EVSEPresentVoltage")
+            if present is not None and \
+                    abs(pv_value(present) - target_voltage) <= tolerance_v:
                 return decoded, time.monotonic() - t0, polls
             time.sleep(poll_interval_s)
         return decoded, time.monotonic() - t0, polls
