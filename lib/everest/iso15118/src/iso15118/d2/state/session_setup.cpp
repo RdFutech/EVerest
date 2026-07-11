@@ -56,6 +56,12 @@ Result SessionSetup::feed(Event ev) {
     const auto req = variant->get_if<message_2::SessionSetupRequest>();
     if (req == nullptr) {
         m_ctx.log("expected SessionSetupReq! But code type id: %d", variant->get_type());
+        // NOTE: per [V2G2-539] the SECC must answer an out-of-sequence request
+        // with the response *corresponding to the received request type* (e.g.
+        // ServiceDiscoveryRes) carrying FAILED_SequenceError, then close. That
+        // received-type error-response mechanism (shared across all states and
+        // response types) is handled as a dedicated follow-up wave; today the
+        // session is just stopped.
         m_ctx.session_stopped = true;
         return {};
     }

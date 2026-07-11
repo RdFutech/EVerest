@@ -85,8 +85,13 @@ D2SeccEngine::D2SeccEngine(io::StreamOutputView output_view, const session::Sess
     fsm(ctx.create_state<d2::state::SessionSetup>()) {
 }
 
-void D2SeccEngine::on_packet(io::v2gtp::PayloadType, const io::StreamInputView& view) {
-    // All ISO 15118-2 messages share the single SAP payload type; disambiguation happens at decode.
+void D2SeccEngine::on_packet(io::v2gtp::PayloadType payload_type, const io::StreamInputView& view) {
+    // All ISO 15118-2 messages share the single SAP payload type (0x8001); a frame carrying any other
+    // V2GTP payload type is ignored (on par with the EvseV2G stack / libiso15118 finding F-001).
+    if (payload_type != io::v2gtp::PayloadType::SAP) {
+        return;
+    }
+    // disambiguation of the concrete message happens at decode.
     message_exchange.set_request(std::make_unique<message_2::Variant>(view));
 
     drive_request(fsm, message_exchange, d2::Event::V2GTP_MESSAGE);

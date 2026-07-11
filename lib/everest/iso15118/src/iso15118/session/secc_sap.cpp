@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
+#include <utility>
 
 namespace iso15118::session::secc_sap {
 
@@ -32,6 +34,25 @@ bool protocol_supported(ProtocolId id, const std::vector<ProtocolId>& supported_
 
 bool is_ac_namespace(const std::string& protocol_namespace) {
     return std::find(AcNamespaces.begin(), AcNamespaces.end(), protocol_namespace) != AcNamespaces.end();
+}
+
+// The protocol version this SECC implements for a given namespace, used to
+// decide OK_SuccessfulNegotiation vs OK_SuccessfulNegotiationWithMinorDeviation
+// ([V2G2-098]/[V2G20-149]): when the EV's matched protocol has the same major
+// but a different minor version, the SECC must answer with the minor-deviation
+// code. Returns nullopt for namespaces without a well-known version (e.g. a
+// custom protocol), in which case no deviation is reported.
+std::optional<std::pair<uint32_t, uint32_t>> secc_protocol_version(const std::string& protocol_namespace) {
+    if (protocol_namespace == ISO2_NAMESPACE) {
+        return std::pair<uint32_t, uint32_t>{2, 0}; // ISO 15118-2:2013
+    }
+    if (protocol_namespace == DIN70121_NAMESPACE) {
+        return std::pair<uint32_t, uint32_t>{2, 0}; // DIN SPEC 70121:2014
+    }
+    if (protocol_namespace == ISO20_DC_PROTOCOL_NAMESPACE or is_ac_namespace(protocol_namespace)) {
+        return std::pair<uint32_t, uint32_t>{1, 0}; // ISO 15118-20:2022
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -66,6 +87,7 @@ HandleResult handle_request(const message_20::SupportedAppProtocolRequest& req,
 
     std::map<uint8_t, uint8_t> ev_supported_protocols{};   // key: priority, value: schema_id
     std::map<uint8_t, std::string> ev_supported_namespaces{}; // key: priority, value: namespace
+    std::map<uint8_t, std::pair<uint32_t, uint32_t>> ev_supported_versions{}; // key: priority, value: (major, minor)
 
     for (const auto& protocol : req.app_protocol) {
         const auto is_dc =
@@ -83,6 +105,8 @@ HandleResult handle_request(const message_20::SupportedAppProtocolRequest& req,
         if (is_dc or is_ac or is_iso2 or is_din or is_custom) {
             ev_supported_protocols[protocol.priority] = protocol.schema_id;
             ev_supported_namespaces[protocol.priority] = protocol.protocol_namespace;
+            ev_supported_versions[protocol.priority] = {protocol.version_number_major,
+                                                        protocol.version_number_minor};
         }
     }
 
@@ -95,8 +119,19 @@ HandleResult handle_request(const message_20::SupportedAppProtocolRequest& req,
 
     // [V2G20-167] Highest Prio: 1, Lowest Prio: 20
     result.response.schema_id = ev_supported_protocols.begin()->second;
-    result.response.response_code = ResponseCode::OK_SuccessfulNegotiation;
     result.selected_namespace = ev_supported_namespaces.begin()->second;
+
+    // [V2G2-098] / [V2G20-149]: when the selected protocol matches the SECC's
+    // namespace and major version but the minor version differs, negotiation
+    // succeeds with a minor deviation. (On par with the EvseV2G stack.)
+    const auto& [offered_major, offered_minor] = ev_supported_versions.begin()->second;
+    const auto secc_version = secc_protocol_version(result.selected_namespace.value());
+    if (secc_version.has_value() and offered_major == secc_version->first and
+        offered_minor != secc_version->second) {
+        result.response.response_code = ResponseCode::OK_SuccessfulNegotiationWithMinorDeviation;
+    } else {
+        result.response.response_code = ResponseCode::OK_SuccessfulNegotiation;
+    }
     return result;
 }
 

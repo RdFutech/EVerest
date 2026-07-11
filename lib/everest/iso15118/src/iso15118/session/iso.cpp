@@ -385,6 +385,12 @@ void Session::handle_connection_event(io::ConnectionEvent event) {
         assert(state.connected == false);
         state.connected = true;
         log("Accepted connection on port %d", connection->get_public_endpoint().port);
+        // Guard the wait for the first (supportedAppProtocol) request with the
+        // V2G sequence timeout: if the EV connects but sends nothing, the timer
+        // fires and the session driver closes the connection (on par with the
+        // EvseV2G stack). Subsequent requests re-arm it via send_response(); it
+        // is stopped when the next request arrives (see poll()).
+        timeouts.start_timeout(d20::TimeoutType::SEQUENCE, d20::TIMEOUT_SEQUENCE);
         return;
 
     case Event::NEW_DATA:
