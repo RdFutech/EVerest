@@ -25,8 +25,10 @@ Applicability (ISO 15118-5 Annex B.1.1 AC control part):
   * AC_CmSlacParm_003 : dc100 & eIM & afterPlugin  -- NOT APPLICABLE: this SUT is
     a dc5 profile (ac_hlc_use_5percent=true); it never applies a 100% initial
     duty cycle.
-  * AC_CmSlacParm_004 : eIM & EIMDone=beforePlugin  -- NOT IMPLEMENTED: requires
-    probe-provided EIM token timing the rig does not expose.
+  * AC_CmSlacParm_004 : eIM & EIMDone=beforePlugin  -- IMPLEMENTED and PASSES via
+    the DummyTokenProviderManual inject topic (ManualTokenProviderStrategy config
+    adaption + inject_eim_token before plug-in): with EIM already done at plug-in
+    the SUT applies a nominal (basic-charging) duty and answers CM_SLAC_PARM.
 """
 
 import logging
@@ -36,7 +38,10 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import Timers, skip_not_applicable, skip_not_implemented
+from harness.pics import Timers, skip_not_applicable
+from harness.test_ev import inject_eim_token
+
+from conftest import ManualTokenProviderStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -236,9 +241,17 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_003():
 
 
 # ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_CmSlacParm_004 -- NOT IMPLEMENTED (EIMDone := beforePlugin)
+# TC_SECC_AC_VTB_CmSlacParm_004 -- EIMDone := beforePlugin
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_cm_slac_parm_004():
+# Implemented via the DummyTokenProviderManual inject topic: the EIM token is
+# posted BEFORE plug-in, so the session is already authorized when the EV applies
+# CP State B. With the authorization already present the EVerest AC SUT does NOT
+# run the 5% HLC cycle -- it steps CP E/F for T_step_EF and applies a nominal
+# (basic-charging) duty cycle, exactly as this TC requires. (Contrast _001, where
+# EIM completes afterPlugin while the 5% HLC cycle is already running and
+# ac_enforce_hlc then keeps 5%.)
+@pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
+async def test_tc_secc_ac_vtb_cm_slac_parm_004(conformance_ev):
     """TC_SECC_AC_VTB_CmSlacParm_004.
 
     Test objective: Test System executes successful EIM process before plug-in,
@@ -246,6 +259,36 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_004():
     checks that a nominal duty cycle can be detected. Furthermore a successful
     SLAC matching process shall be performed afterwards.
     """
-    skip_not_implemented(
-        "requires probe-provided EIM token timing (DummyTokenProvider authorizes "
-        "only at session start = afterPlugin)")
+    ev = conformance_ev
+    ev.clear_cp_history()
+
+    # EIMDone := beforePlugin: post the ProvidedIdToken on the manual token
+    # provider inject topic BEFORE the EV plugs in. Auth caches it (connection
+    # _timeout=60) and applies it as soon as the connector reports a car, so the
+    # session is already authorized when the CP goes to State B.
+    inject_eim_token()
+    time.sleep(0.5)  # let Auth ingest+validate the token before plug-in
+
+    # GoodCase: plug in, CP State B. Do NOT gate on the 5% HLC duty: because EIM
+    # is already done, the SUT steps CP E/F straight to a nominal duty.
+    await ev.plug_in(cp_state="B", wait_five_percent=False)
+
+    # The SUT steps CP to E or F for T_step_EF before applying the nominal duty
+    # (the sim signals CP F as a bsp_event; CP E only as a duty==0 period).
+    # Best-effort: record it if seen -- the ATS core check is the nominal duty.
+    try:
+        await ev.wait_for_cp_event("F", timeout_s=EIM_FALLBACK_WINDOW_S)
+        ev.record_value("CP E/F step before nominal (EIM beforePlugin)", 1, "")
+    except TimeoutError:
+        logger.info("AC_CmSlacParm_004: no CP F bsp_event before nominal")
+
+    # A NOMINAL duty cycle shall be detectable (basic charging).
+    nominal = await ev.wait_for_nominal_duty(timeout_s=EIM_FALLBACK_WINDOW_S)
+    ev.record_value("nominal CP duty cycle (EIM beforePlugin)",
+                    round(nominal, 1), "%", target_min=8.0, target_max=97.0)
+    logger.info("AC_CmSlacParm_004: nominal duty %.1f%% after EIM beforePlugin",
+                nominal)
+
+    # A successful SLAC matching process shall be performed afterwards.
+    cnf, _ = await ev.slac_parm(run_id=RUN_ID)
+    assert cnf is not None and cnf.run_id == RUN_ID

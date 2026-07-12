@@ -267,6 +267,29 @@ class PlcDeviceStrategy(EverestConfigAdjustmentStrategy):
         return cfg
 
 
+class ManualTokenProviderStrategy(EverestConfigAdjustmentStrategy):
+    """Swap the AC SUT's ``token_provider`` module from DummyTokenProvider
+    (auto-authorizes eIM at SessionStarted = afterPlugin) to
+    DummyTokenProviderManual (no auto-auth; republishes a ProvidedIdToken only
+    when one is posted on its inject topic ``everest_api/token_provider/cmd/
+    provide``). Lets the EIM-timing TCs drive EIM authorization at a probe-chosen
+    moment (beforePlugin / duringSlac) via ConformanceTestEv.inject_eim_token().
+
+    Applied ONLY to the timing TCs via @pytest.mark.everest_config_adaptions so
+    the shared config-test-conformance-ac.yaml auto-EIM behaviour the AC
+    happy-path TCs rely on is left untouched. DummyTokenProviderManual has no
+    ``token``/``timeout`` config and no ``evse`` requirement, so the DummyToken
+    Provider config_implementation/connections are dropped."""
+
+    def adjust_everest_configuration(self, everest_config: dict) -> dict:
+        cfg = deepcopy(everest_config)
+        tp = cfg["active_modules"]["token_provider"]
+        tp["module"] = "DummyTokenProviderManual"
+        tp["config_implementation"] = {"main": {}}
+        tp["connections"] = {}
+        return cfg
+
+
 @pytest.fixture(params=ISO_STACKS, ids=ISO_STACKS)
 def iso_implementation(request):
     """Yields the SECC HLC swap strategy; parametrizes each SLAC test over both

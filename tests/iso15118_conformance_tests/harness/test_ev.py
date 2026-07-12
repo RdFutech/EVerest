@@ -46,6 +46,42 @@ DEFAULT_RUN_ID = bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
 # value to the virtual PLC modem. See applications/cb_tandem_sim.
 SIM_CTL_ATTENUATION_TOPIC = "cb_tandem_sim/ctl/attenuation_db"
 
+# DummyTokenProviderManual injectable-token topic (SIL-only). When the AC SUT's
+# token_provider module is DummyTokenProviderManual (module_id "token_provider",
+# empty mqtt_topic -> default) it subscribes to this unprefixed external-MQTT
+# topic and republishes the posted ProvidedIdToken on its auth_token_provider
+# interface. The conformance suite forces mqtt_external_prefix="" (see conftest
+# _neutralize_external_mqtt_prefix) so the topic is unprefixed. Used by the AC
+# EIM-timing TCs (CmSlacParm_004 beforePlugin, PLCLinkStatus_001/_009 duringSlac)
+# together with the ManualTokenProviderStrategy config adaption.
+EIM_TOKEN_PROVIDER_TOPIC = "everest_api/token_provider/cmd/provide"
+
+# ProvidedIdToken mirroring exactly what DummyTokenProvider auto-publishes (token
+# "DEADBEEF", ISO14443, RFID = external identification means) so Auth /
+# DummyTokenValidator accept it identically to the afterPlugin auto-auth path.
+EIM_TOKEN_PAYLOAD = {
+    "id_token": {"value": "DEADBEEF", "type": "ISO14443"},
+    "authorization_type": "RFID",
+    "parent_id_token": {"value": "DEADBEEF", "type": "ISO14443"},
+}
+
+
+def inject_eim_token(token: dict = None, topic: str = EIM_TOKEN_PROVIDER_TOPIC):
+    """SIL-only: publish a ProvidedIdToken on the DummyTokenProviderManual inject
+    topic so an EIM authorization completes at a probe-chosen moment (before
+    plug-in or during SLAC), instead of the DummyTokenProvider's automatic
+    SessionStarted (afterPlugin) authorization. Uses a short-lived paho client on
+    MQTT_SERVER_ADDRESS/MQTT_SERVER_PORT (defaults 127.0.0.1:1883), like
+    set_sim_attenuation."""
+    import json
+    import paho.mqtt.publish as publish
+
+    host = os.environ.get("MQTT_SERVER_ADDRESS", "127.0.0.1")
+    port = int(os.environ.get("MQTT_SERVER_PORT", "1883"))
+    payload = json.dumps(token if token is not None else EIM_TOKEN_PAYLOAD)
+    publish.single(topic, payload=payload, hostname=host, port=port)
+    logger.info("injected EIM ProvidedIdToken -> topic %s", topic)
+
 
 def set_sim_attenuation(db: int):
     """SIL-only: set the cb_tandem_sim virtual PLC attenuation base at runtime.
@@ -412,7 +448,7 @@ class ConformanceTestEv:
 
     # -- pre-conditions / behaviours --------------------------------------
     async def plug_in(self, cp_state: str = "B", duty_timeout_s: float = 30.0,
-                      wait_matching: bool = True):
+                      wait_matching: bool = True, wait_five_percent: bool = True):
         """f_SECC_CMN_PR_StateB_001: enable EV BSP, apply CP state B, wait
         until the SECC applies ~5% PWM (DC HLC). Optionally step to C/D.
 
@@ -422,14 +458,20 @@ class ConformanceTestEv:
         and only then processes CP B and starts SLAC). The SECC slac state
         (probe-observed, strictly per-instance) reaching MATCHING is the
         authoritative signal that ENTER_BCD happened and CM_SLAC_PARM.REQ
-        will be answered."""
+        will be answered.
+
+        ``wait_five_percent=False`` skips the 5% duty gate (and the MATCHING
+        gate): used when an EIM authorization is already present at plug-in
+        (EIMDone := beforePlugin), where the SUT steps CP E/F straight to a
+        nominal (basic-charging) duty instead of settling at the 5% HLC duty."""
         await self.probe.call_command(self._ev_bsp, "enable", {"value": True})
         await self.probe.call_command(self._ev_bsp, "set_cp_state",
                                       {"cp_state": "B"})
-        if wait_matching:
+        if wait_matching and wait_five_percent:
             await self.wait_for_slac_state("MATCHING",
                                            timeout_s=duty_timeout_s)
-        await self._wait_for_duty(target=5.0, timeout_s=duty_timeout_s)
+        if wait_five_percent:
+            await self._wait_for_duty(target=5.0, timeout_s=duty_timeout_s)
         if cp_state != "B":
             await self.probe.call_command(self._ev_bsp, "set_cp_state",
                                           {"cp_state": cp_state})

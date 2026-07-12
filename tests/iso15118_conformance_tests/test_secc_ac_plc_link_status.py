@@ -17,8 +17,14 @@ Implementability on this rig (ISO 15118-5 Annex B.1.1 AC control part):
   * AC_PLCLinkStatus_005, _006 : connection-loss -> CP E/F cycle (Option A).
     IMPLEMENTED -- link-down is driven via a mismatching NMK (set_key) and the
     resulting CP E/F step is observed on the CP history.
-  * AC_PLCLinkStatus_001, _009 : EIMDone := duringSlac. NOT IMPLEMENTED (rig
-    exposes no probe-provided EIM token timing; only afterPlugin is native).
+  * AC_PLCLinkStatus_001 : EIMDone := duringSlac (dc5). IMPLEMENTED and PASSES
+    via the DummyTokenProviderManual inject topic (ManualTokenProviderStrategy
+    config adaption + inject_eim_token during the SLAC matching phase): the SUT
+    steps X2(5%)->X1(100%)->X2(nominal) after the EIM.
+  * AC_PLCLinkStatus_009 : EIMDone := duringSlac but dc100. IMPLEMENTED (runs the
+    duringSlac injection) but XFAILs -- it assumes a dc100 initial duty; this SUT
+    is a dc5 profile (ac_hlc_use_5percent) so the 100% initial duty precondition
+    is never met (cf. _011, CmSlacParm_003).
   * AC_PLCLinkStatus_007 : ConnectionLossHandling := optionB. NOT APPLICABLE --
     this SUT implements Option A (CP E/F step) for AC connection loss.
   * AC_PLCLinkStatus_011 : dc100 profile. NOT APPLICABLE -- this SUT is a dc5
@@ -39,6 +45,9 @@ from everest.testing.core_utils.common import Requirement
 
 from harness.slac_messages import Defs
 from harness.pics import Timers, skip_not_applicable, skip_not_implemented
+from harness.test_ev import inject_eim_token
+
+from conftest import ManualTokenProviderStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -186,11 +195,52 @@ async def test_tc_secc_ac_vtb_plc_link_status_006(conformance_ev):
 # ---------------------------------------------------------------------------
 # TC_SECC_AC_VTB_PLCLinkStatus_001 / _009 -- EIMDone := duringSlac
 # ---------------------------------------------------------------------------
-_EIM_TIMING = ("requires probe-provided EIM token timing (DummyTokenProvider "
-               "authorizes only at session start = afterPlugin)")
+# Window to observe the SUT-driven CP duty transition after the EIM authorization
+# is injected during SLAC matching (before the SLAC-init timeout, so the unrelated
+# init-timeout routine is not mis-attributed).
+EIM_DURING_SLAC_WINDOW_S = 15.0
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_001():
+async def _eim_during_slac_matched(ev):
+    """Shared body for AC_PLCLinkStatus_001/_009: run the GoodCase SLAC procedure
+    and inject an EIM authorization WHILE matching is in progress (duringSlac),
+    then drive the local key and confirm the SUT reaches MATCHED within
+    TT_match_join. Leaves a fresh CP history (cleared at plug-in) so the caller
+    can assert the SUT's initial-duty -> nominal transition."""
+    ev.clear_cp_history()
+    # GoodCase: plug in, CP State B; SUT applies its AC initial duty and SLAC
+    # enters MATCHING.
+    await ev.plug_in(cp_state="B")
+
+    # EIMDone := duringSlac: post the ProvidedIdToken on the manual token provider
+    # inject topic while SLAC is MATCHING (before match completes).
+    assert ev.slac_state() == "MATCHING", \
+        f"expected SLAC MATCHING when injecting EIM, got {ev.slac_state()}"
+    inject_eim_token()
+
+    # Complete the SLAC matching handshake and bring the HPGP link up.
+    cnf, _ = await ev.slac_parm(run_id=RUN_ID)
+    assert cnf is not None and cnf.run_id == RUN_ID
+    await ev.sounding(run_id=RUN_ID)
+    await ev.atten_char_rsp(run_id=RUN_ID)
+    match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
+    assert match_cnf is not None and match_cnf.run_id == RUN_ID
+    # Indicate the key at the local PLC node -> the data link comes up and the
+    # SECC shall reach MATCHED within TT_match_join.
+    await ev.set_key(nmk=match_cnf.nmk)
+    await ev.wait_for_slac_state(
+        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
+    return match_cnf
+
+
+# Implemented via the DummyTokenProviderManual inject topic: the EIM token is
+# posted WHILE SLAC is MATCHING (duringSlac). With the 5% HLC cycle running the
+# EVerest AC SUT completes the EIM authorization, matches, and then steps the CP
+# from X2(5%) via X1(100%) to a nominal X2 duty -- exactly the transition this TC
+# requires. (Contrast CmSlacParm_001, EIMDone afterPlugin, where ac_enforce_hlc
+# keeps the 5% duty; a duringSlac EIM instead drives the nominal transition.)
+@pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
+async def test_tc_secc_ac_vtb_plc_link_status_001(conformance_ev):
     """TC_SECC_AC_VTB_PLCLinkStatus_001.
 
     Test objective: Test System executes GoodCase procedure, initiates an EIM
@@ -201,10 +251,40 @@ async def test_tc_secc_ac_vtb_plc_link_status_001():
     detecting X2(5 %) to X1(100 %) to X2(nominal) transition after successful
     EIM process during the matching process.
     """
-    skip_not_implemented(_EIM_TIMING)
+    ev = conformance_ev
+    await _eim_during_slac_matched(ev)
+
+    # Initial duty is the 5% (X2) HLC cycle (dc5 profile).
+    ev.record_value("initial CP duty cycle (dc5)",
+                    ev.duty if ev.duty is not None else 0.0, "%",
+                    expected=5, tolerance=1.5)
+
+    # X2(5%) -> X1(100%) -> X2(nominal) after the EIM during matching.
+    await ev.wait_for_duty(100.0, timeout_s=EIM_DURING_SLAC_WINDOW_S)
+    nominal = await ev.wait_for_nominal_duty(timeout_s=EIM_DURING_SLAC_WINDOW_S)
+    ev.record_value("nominal CP duty cycle after EIM (duringSlac)",
+                    round(nominal, 1), "%", target_min=8.0, target_max=97.0)
+    logger.info("AC_PLCLinkStatus_001: nominal duty %.1f%% after EIM duringSlac",
+                nominal)
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_009():
+# XFAIL (dc100 precondition not met): this TC assumes a dc100 initial duty cycle
+# stepping X1(100%)->X2(nominal) after EIM during matching. This SUT is a dc5
+# profile (ac_hlc_use_5percent=true): it applies the 5% HLC initial duty, never
+# 100%, so the dc100 precondition is never satisfied (cf. _011, CmSlacParm_003,
+# both skip_not_applicable for dc100). The duringSlac EIM mechanism itself works
+# and the nominal transition IS driven (verified by _001 on the dc5 path); only
+# the 100% initial-duty assertion fails -> xfail. Kept running (boots the SUT +
+# injects the token duringSlac) rather than skipped, per the honest-result rule.
+@pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
+@pytest.mark.xfail(
+    reason="dc100 precondition not met: TC assumes a 100% initial duty cycle, "
+           "but this SUT is a dc5 profile (ac_hlc_use_5percent) and applies the "
+           "5% HLC initial duty, never 100% (cf. _011, CmSlacParm_003). The "
+           "EIM-duringSlac mechanism and the nominal transition themselves work "
+           "(see _001); only the 100% initial-duty assertion fails.",
+    strict=False)
+async def test_tc_secc_ac_vtb_plc_link_status_009(conformance_ev):
     """TC_SECC_AC_VTB_PLCLinkStatus_009.
 
     Test objective: Test System executes GoodCase procedure, initiates an EIM
@@ -215,7 +295,22 @@ async def test_tc_secc_ac_vtb_plc_link_status_009():
     detecting X1(100 %) to X2(nominal) transition after successful EIM process
     during the matching process.
     """
-    skip_not_implemented(_EIM_TIMING)
+    ev = conformance_ev
+    await _eim_during_slac_matched(ev)
+
+    # ATS expectation: a 100% (X1) initial duty stepping to a nominal (X2) duty
+    # after the EIM during matching. (This dc5 SUT applies a 5% initial duty, not
+    # 100% -- the dc100 precondition is not met; see the xfail note.)
+    ev.record_value("initial CP duty cycle (expected dc100)",
+                    ev.duty if ev.duty is not None else 0.0, "%",
+                    expected=100, tolerance=1.5)
+    assert abs((ev.duty or 0) - 100.0) <= 1.5, \
+        f"expected 100% initial duty (dc100), got {ev.duty}"
+    nominal = await ev.wait_for_nominal_duty(timeout_s=EIM_DURING_SLAC_WINDOW_S)
+    ev.record_value("nominal CP duty cycle after EIM (duringSlac)",
+                    round(nominal, 1), "%", target_min=8.0, target_max=97.0)
+    logger.info("AC_PLCLinkStatus_009: nominal duty %.1f%% after EIM duringSlac",
+                nominal)
 
 
 # ---------------------------------------------------------------------------
