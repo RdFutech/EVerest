@@ -34,6 +34,7 @@ from .slac_messages import (
     CmAttenProfileInd,
     CmAttenCharInd, CmAttenCharRsp,
     CmSlacMatchReq, CmSlacMatchCnf,
+    CmValidateReq, CmValidateCnf,
     build_frame, derive_nid_from_nmk,
 )
 
@@ -635,6 +636,27 @@ class ConformanceTestEv:
         frame, rx = await self._expect(CmSetKeyCnf.MMTYPE, timeout_s)
         self.record_measurement("CM_SET_KEY.CNF response time", rx - t0)
         return frame.decode()
+
+    async def cm_validate(self, signal_type=Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
+                          timer=0x00,
+                          result=Defs.CM_VALIDATE_REQ_RESULT_READY,
+                          wait=True, timeout_s=1.0, session=None, **overrides):
+        """f_SECC_CMN_PR_CmValidate_001 step: send CM_VALIDATE.REQ, optionally
+        wait for CM_VALIDATE.CNF. Returns (CmValidateCnf|None, latency_s).
+
+        This SUT (EvseSlac / libslac) has no BCB-toggle validation support and
+        answers CM_VALIDATE.REQ with CM_VALIDATE.CNF result=0x03 (failure), as
+        ISO 15118-3 mandates for a SUT that cannot BCB-toggle (see
+        CmValidate_010). Used as the "with SLAC validation process" precondition
+        of the even-numbered CmSlacMatch TCs and by the CmValidate TCs."""
+        req = CmValidateReq(signal_type=signal_type, timer=timer, result=result,
+                            **overrides)
+        t0 = time.monotonic()
+        self._send(req, session=session)
+        if not wait:
+            return None, None
+        frame, rx = await self._expect(CmValidateCnf.MMTYPE, timeout_s)
+        return frame.decode(), rx - t0
 
     # -- V2G layer primitives (ISO 15118-4: SDP -> TCP -> SAP -> SessionSetup) --
     def has_v2g(self) -> bool:

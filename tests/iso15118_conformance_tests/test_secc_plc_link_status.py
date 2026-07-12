@@ -27,7 +27,7 @@ import pytest
 from everest.testing.core_utils.common import Requirement
 
 from harness.slac_messages import Defs, CmSlacParmCnf, CmAttenCharInd
-from harness.pics import Timers, skip_unless, skip_not_implemented
+from harness.pics import Timers, skip_not_implemented
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,13 @@ TT_EV_ATTEN_RESULTS_S = Defs.TT_EV_ATTEN_RESULTS_MS / 1000.0  # 1.2 s
 # The MatchedState link-status poll interval the SUT is configured with
 # (EvseSlac context.hpp default link_status.poll_in_matched_state_ms = 1000).
 POLL_IN_MATCHED_S = 1.0
+
+# CP E/F step budget (ISO 15118-3 Annex A par_T_step_EF = 4..8 s), in seconds.
+T_STEP_EF_MIN_S = Timers.T_STEP_EF_MIN_MS / 1000.0        # 4.0 s
+T_STEP_EF_MAX_S = Timers.T_STEP_EF_MAX_MS / 1000.0        # 8.0 s
+# Window to observe the SUT-driven CP E/F step after a connection loss: link-down
+# detection (poll) + the error routine reaching the E/F step, plus SIL margin.
+CONN_LOSS_EF_WINDOW_S = POLL_IN_MATCHED_S + 6.0 + SIL_TIMING_MARGIN_S
 
 # Leaving the logical network is observed via the SECC slac state (probe
 # subscription). In the standard the SUT must drop the AVLN within TP_match_leave
@@ -387,7 +394,7 @@ async def test_tc_secc_dc_vtb_plc_link_status_003():
     skip_not_implemented(_DC_NOT_IMPLEMENTED)
 
 
-async def test_tc_secc_dc_vtb_plc_link_status_004():
+async def test_tc_secc_dc_vtb_plc_link_status_004(conformance_ev):
     """TC_SECC_DC_VTB_PLCLinkStatus_004.
 
     Test objective: Test System executes GoodCase procedure, indicates the key
@@ -397,8 +404,64 @@ async def test_tc_secc_dc_vtb_plc_link_status_004():
     checks that the SUT performs a CP State X2 to X1 to E/F transition.
     Furthermore Test System checks that the SUT applys CP State E or F for
     T_step_EF and will switch to CP State X1 or X2 afterwards.
+
+    Unlike the other DC PLCLinkStatus TCs, this one needs NO V2G-session layer or
+    +12 V/BCB instrumentation: it is a pure connection-loss CP E/F cycle,
+    observable on the raw-SLAC harness (the DC EvseManager runs the same SLAC
+    error routine as the AC twins AC_PLCLinkStatus_005/_006). It is therefore RUN
+    here against the DC SUT.
     """
-    skip_not_implemented(_DC_NOT_IMPLEMENTED)
+    ev = conformance_ev
+    # Pre-condition f_SECC_CMN_PR_PLCLinkStatus_001: fully matched AVLN (link up).
+    res = await ev.good_case(up_to="matched", run_id=RUN_ID)
+    await ev.wait_for_slac_state(
+        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
+    matched_nmk = res["match_cnf"].nmk
+
+    # Fresh CP-history window: only the connection-loss activity from here on.
+    ev.clear_cp_history()
+
+    # Initiate the connection loss: program a DIFFERENT random NMK on the EV
+    # modem so the two modems no longer share the AVLN key -> the HPGP link
+    # drops. The SUT's MatchedState link-status poll detects it and requests the
+    # error routine (CP E/F step for T_step_EF, then back to X1/X2).
+    new_nmk = _random_nmk(exclude=matched_nmk)
+    await ev.set_key(nmk=new_nmk)
+
+    await ev.wait_for_cp_event("F", timeout_s=CONN_LOSS_EF_WINDOW_S)
+    elapsed, target = await _wait_until_left_matched(
+        ev, timeout_s=CONN_LOSS_EF_WINDOW_S)
+    logger.info("SECC left MATCHED %.3fs after connection loss (target %r)",
+                elapsed, target)
+    assert target != "MATCHED"
+
+    # Wait for the E/F (duty 0) step to complete and a non-zero CP duty (X1 or X2)
+    # to follow it.
+    return_deadline = time.monotonic() + \
+        T_STEP_EF_MAX_S + POLL_IN_MATCHED_S + SIL_TIMING_MARGIN_S
+    while time.monotonic() < return_deadline:
+        if any(abs(v) < 0.5 and t1 is not None
+               for (v, t0, t1) in ev.duty_periods()):
+            break
+        await asyncio.sleep(0.1)
+
+    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
+                  if abs(v) < 0.5 and t1 is not None]
+    assert ef_periods, "no CP E/F (duty 0) step observed after connection loss"
+    ev.record_measurement("T_step_EF on connection loss (DC)", ef_periods[0],
+                          budget_name=None)
+    assert T_STEP_EF_MIN_S - SIL_TIMING_MARGIN_S <= ef_periods[0] \
+        <= T_STEP_EF_MAX_S + SIL_TIMING_MARGIN_S, \
+        (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
+         f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
+    final_duty = ev.duty
+    ev.record_value("CP duty after E/F step (return to X1/X2, DC)",
+                    round(final_duty, 1) if final_duty is not None else 0.0,
+                    "%", target_min=0.5)
+    assert final_duty is not None and abs(final_duty) > 0.5, \
+        f"SUT did not return to CP X1/X2 after the E/F step (duty {final_duty})"
+    # Restore the previous (matched) NMK on the Test System side.
+    await ev.set_key(nmk=matched_nmk)
 
 
 async def test_tc_secc_dc_vtb_plc_link_status_005():

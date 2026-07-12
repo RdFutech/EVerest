@@ -198,12 +198,23 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_007(conformance_ev):
 
 # ---------------------------------------------------------------------------
 # CmSlacParm_008/009: the "sleep after plug-out / wake on plug-in" variants.
-# They require the SUT to implement par_SECC_waitForPlugin (sleep in CP A then
-# wake on plug-in), which this SUT/rig does not (SUT_PICS["wait_for_plugin"] is
-# False), so they are NOT APPLICABLE. The runtime skip_unless() gate keeps them
-# as proper NOT RUN rows in the conformance report (no EVerest boot: they do not
-# request the conformance_ev fixture).
+# They require the SUT to implement par_SECC_waitForPlugin (Annex A: the SECC
+# goes to sleep after dwelling par_SECC_waitForPlugin = 600 s in CP State A and
+# then wakes on plug-in). This SUT/rig does not implement that sleep/wake mode
+# (SUT_PICS["wait_for_plugin"] = False): the EVerest EvseManager/EvseSlac have no
+# sleep state, so there is no distinct "wakeup by plug-in" behaviour to observe
+# (a re-plug is just a normal StateB entry, already covered by CmSlacParm_001),
+# and the 600 s par_SECC_waitForPlugin dwell the TB prescribes is not SIL-practical.
+# Kept skipped (genuinely unrunnable), NOT RUN rows in the report.
 # ---------------------------------------------------------------------------
+_WAIT_FOR_PLUGIN_NA = (
+    "requires par_SECC_waitForPlugin (SUT sleeps after 600 s in CP State A, then "
+    "wakes on plug-in); SUT_PICS wait_for_plugin=False -- EVerest EvseManager/"
+    "EvseSlac have no sleep/wake-on-plugin mode, so there is no wakeup-by-plugin "
+    "behaviour distinct from a normal plug-in (CmSlacParm_001) to observe, and the "
+    "600 s par_SECC_waitForPlugin dwell is not SIL-practical")
+
+
 async def test_tc_secc_cmn_vtb_cm_slac_parm_008():
     """TC_SECC_CMN_VTB_CmSlacParm_008.
 
@@ -216,7 +227,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_008():
     that a CM_SLAC_PARM.CNF message with the current runID, EV MAC and all
     additional valid parameters is sent by the SUT after wakeup by plug-in.
     """
-    pics.skip_unless("wait_for_plugin", True)
+    pics.skip_not_applicable(_WAIT_FOR_PLUGIN_NA)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_parm_009():
@@ -233,7 +244,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_009():
     and all additional valid parameters is sent by the SUT after wakeup by
     plug-in.
     """
-    pics.skip_unless("wait_for_plugin", True)
+    pics.skip_not_applicable(_WAIT_FOR_PLUGIN_NA)
 
 
 # ---------------------------------------------------------------------------

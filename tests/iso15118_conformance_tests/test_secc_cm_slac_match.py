@@ -11,7 +11,6 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import skip_unless
 from harness.slac_messages import Defs, CmSlacMatchCnf, derive_nid_from_nmk
 
 pytestmark = [
@@ -28,6 +27,27 @@ pytestmark = [
 RUN_ID = bytes([0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78])
 SIL_TIMING_MARGIN_S = 0.8
 TT_MATCH_RESPONSE_S = Defs.TT_MATCH_RESPONSE_MS / 1000.0
+
+# CM_VALIDATE.CNF result codes (ISO 15118-3): 0x01 in-progress, 0x02 success,
+# 0x03 failure (cannot BCB-toggle), 0x04 validation not required. This SUT
+# (EvseSlac) answers 0x03 (no BCB-toggle validation support), see CmValidate_010.
+CM_VALIDATE_CNF_RESULT_FAILURE = 0x03
+
+
+async def _good_case_with_validation(ev, run_id):
+    """GoodCase up to atten_char followed by the "with SLAC validation process"
+    precondition (f_SECC_CMN_PR_CmValidate_001): send a CM_VALIDATE.REQ and
+    observe the SUT's CM_VALIDATE.CNF. EvseSlac has no BCB-toggle validation
+    support and answers result=0x03 (failure) per ISO 15118-3; we record that and
+    then proceed to CM_SLAC_MATCH exactly as the no-validation twin does. If the
+    validation exchange did NOT complete (no CNF), the caller's assertions below
+    still hold because the SUT never entered a validation sub-state."""
+    await ev.good_case(up_to="atten_char", run_id=run_id)
+    cnf, _ = await ev.cm_validate(
+        timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert cnf is not None, "no CM_VALIDATE.CNF received for the validation step"
+    ev.record_value("CM_VALIDATE.CNF result (no BCB-toggle support)",
+                    cnf.result, "", expected=CM_VALIDATE_CNF_RESULT_FAILURE)
 
 
 def _assert_valid_match_cnf(ev, cnf, ev_mac, evse_mac, run_id):
@@ -149,13 +169,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_005(conformance_ev):
 
 # ---------------------------------------------------------------------------
 # Even-numbered TCs: "with SLAC validation process" variants.
-# Precondition f_SECC_CMN_PR_CmValidate_001 requires a completed CM_VALIDATE
-# exchange. EvseSlac implements no CM_VALIDATE (PIXIT_SECC_CMN_CmValidate is
-# "none_"), so these are NOT APPLICABLE to this SUT. The runtime skip_unless()
-# gate keeps them as proper NOT RUN rows in the conformance report (no EVerest
-# boot: they do not request the conformance_ev fixture).
+# Precondition f_SECC_CMN_PR_CmValidate_001 runs a CM_VALIDATE exchange before
+# the match. EvseSlac has no BCB-toggle validation support and answers
+# CM_VALIDATE.REQ with result=0x03 (failure) per ISO 15118-3 (see
+# CmValidate_010), which does NOT block matching. Rather than skip these as
+# NOT APPLICABLE, each RUNS the CM_VALIDATE step (recording the 0x03 result via
+# _good_case_with_validation) and then asserts exactly the same SUT behaviour as
+# its no-validation odd twin (they pass on this SUT).
 # ---------------------------------------------------------------------------
-async def test_tc_secc_cmn_vtb_cm_slac_match_002():
+async def test_tc_secc_cmn_vtb_cm_slac_match_002(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_002.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -164,11 +186,23 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_002():
     CM_SLAC_MATCH.CNF message. Test System then checks that a CM_SLAC_MATCH.CNF
     message with the current runID, valid NID and NMK, EV MAC, EVSE MAC, and all
     additional valid parameter is sent by the SUT.
+
+    "With SLAC validation process" twin of _001: a CM_VALIDATE exchange precedes
+    the match. EvseSlac answers CM_VALIDATE.REQ with result=0x03 (no BCB-toggle
+    support) and then matches identically to the no-validation path.
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    cnf, latency = await ev.slac_match(
+        run_id=RUN_ID, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    _assert_valid_match_cnf(ev, cnf, ev.mac, ev.link.evse_mac, RUN_ID)
+    assert latency <= TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S
+    await ev.set_key(nmk=cnf.nmk)
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_004():
+async def test_tc_secc_cmn_vtb_cm_slac_match_004(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_004.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -181,11 +215,24 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_004():
     that a CM_SLAC_MATCH.CNF message with the current runID, valid NID and NMK,
     EV MAC, EVSE MAC, and all additional valid parameters is retransmitted by
     the SUT.
+
+    "With SLAC validation process" twin of _003 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    cnf1, _ = await ev.slac_match(
+        run_id=RUN_ID, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert cnf1 is not None
+    await asyncio.sleep(TT_MATCH_RESPONSE_S + 0.1)
+    cnf2, _ = await ev.slac_match(
+        run_id=RUN_ID, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    _assert_valid_match_cnf(ev, cnf2, ev.mac, ev.link.evse_mac, RUN_ID)
+    await ev.set_key(nmk=cnf2.nmk)
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_006():
+async def test_tc_secc_cmn_vtb_cm_slac_match_006(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_006.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -194,8 +241,17 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_006():
     TT_EVSE_match_session timer has expired. Test System then checks that no
     CM_SLAC_MATCH.CNF message is sent by the SUT until the TT_match_response
     timer has expired.
+
+    "With SLAC validation process" twin of _005 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await asyncio.sleep(Defs.TT_EVSE_MATCH_SESSION_MS / 1000.0 + 1.0)
+    ev.link.drain()
+    await ev.slac_match(run_id=RUN_ID, wait=False)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_007(conformance_ev):
@@ -219,7 +275,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_007(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_008():
+async def test_tc_secc_cmn_vtb_cm_slac_match_008(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_008.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -230,8 +286,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_008():
     was sent before timeout was triggered. Test System then checks that no
     CM_SLAC_MATCH.CNF message is sent by the SUT until the TT_match_response
     timer has expired.
+
+    "With SLAC validation process" twin of _007 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False, application_type=0xFF)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_009(conformance_ev):
@@ -255,7 +318,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_009(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_010():
+async def test_tc_secc_cmn_vtb_cm_slac_match_010(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_010.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -266,8 +329,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_010():
     sent before timeout was triggered. Test System then checks that no
     CM_SLAC_MATCH.CNF message is sent by the SUT until the TT_match_response
     timer has expired.
+
+    "With SLAC validation process" twin of _009 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False, security_type=0xFF)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_011(conformance_ev):
@@ -291,7 +361,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_011(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_012():
+async def test_tc_secc_cmn_vtb_cm_slac_match_012(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_012.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -302,8 +372,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_012():
     sent before timeout was triggered. Test System then checks that no
     CM_SLAC_MATCH.CNF message is sent by the SUT until the TT_match_response
     timer has expired.
+
+    "With SLAC validation process" twin of _011 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False, mvf_length=0x0000)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_013(conformance_ev):
@@ -328,7 +405,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_013(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_014():
+async def test_tc_secc_cmn_vtb_cm_slac_match_014(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_014.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -339,8 +416,16 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_014():
     '00000000000000000000000000000001'H was sent before timeout was triggered.
     Test System then checks that no CM_SLAC_MATCH.CNF message is sent by the SUT
     until the TT_match_response timer has expired.
+
+    "With SLAC validation process" twin of _013 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False,
+                        pev_id=b"\x00" * 16 + b"\x01")
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_015(conformance_ev):
@@ -364,7 +449,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_015(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_016():
+async def test_tc_secc_cmn_vtb_cm_slac_match_016(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_016.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -375,8 +460,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_016():
     was sent before timeout was triggered. Test System then checks that no
     CM_SLAC_MATCH.CNF message is sent by the SUT until the TT_match_response
     timer has expired.
+
+    "With SLAC validation process" twin of _015 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False, pev_mac=b"\x00" * 6)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_017(conformance_ev):
@@ -401,7 +493,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_017(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_018():
+async def test_tc_secc_cmn_vtb_cm_slac_match_018(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_018.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -412,8 +504,16 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_018():
     '000000000000000000000000000000001'H was sent before timeout was triggered.
     Test System then checks that no CM_SLAC_MATCH.CNF message is sent by the SUT
     until the TT_match_response timer has expired.
+
+    "With SLAC validation process" twin of _017 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False,
+                        evse_id=b"\x00" * 16 + b"\x01")
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_019(conformance_ev):
@@ -438,7 +538,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_019(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_020():
+async def test_tc_secc_cmn_vtb_cm_slac_match_020(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_020.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -449,8 +549,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_020():
     '000000000000'H was sent before timeout was triggered. Test System then
     checks that no CM_SLAC_MATCH.CNF message is sent by the SUT until the
     TT_match_response timer has expired.
+
+    "With SLAC validation process" twin of _019 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.slac_match(run_id=RUN_ID, wait=False, evse_mac=b"\x00" * 6)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_021(conformance_ev):
@@ -476,7 +583,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_021(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_022():
+async def test_tc_secc_cmn_vtb_cm_slac_match_022(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_022.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -486,8 +593,17 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_022():
     CM_SLAC_MATCH.REQ message with an invalid 'runID' was sent before timeout
     was triggered. Test System then checks that no CM_SLAC_MATCH.CNF message is
     sent by the SUT until the TT_match_response timer has expired.
+
+    "With SLAC validation process" twin of _021 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    bad_run_id = os.urandom(Defs.RUN_ID_LEN)
+    assert bad_run_id != RUN_ID, "random runID collided with the session runID"
+    await ev.slac_match(run_id=bad_run_id, wait=False)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_cm_slac_match_023(conformance_ev):
@@ -513,7 +629,7 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_023(conformance_ev):
                             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_match_024():
+async def test_tc_secc_cmn_vtb_cm_slac_match_024(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacMatch_024.
 
     Test objective: Test System executes GoodCase procedure with SLAC
@@ -521,5 +637,15 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_024():
     message with the current runID, EV MAC, EVSE MAC and all additional valid
     parameters. Test system then checks that no CM_SLAC_MATCH.CNF message is
     sent by the SUT until the TT_match_response timer has expired.
+
+    "With SLAC validation process" twin of _023 (see _good_case_with_validation).
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    await _good_case_with_validation(ev, RUN_ID)
+
+    await ev.set_cp_state("A")
+    await asyncio.sleep(0.3)
+    ev.link.drain()
+    await ev.slac_match(run_id=RUN_ID, wait=False)
+    await asyncio.to_thread(ev.link.expect_none, CmSlacMatchCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)

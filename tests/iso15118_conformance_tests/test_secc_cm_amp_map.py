@@ -6,18 +6,32 @@ ISO 15118-5 SECC conformance tests, section 8.3.6 -- CmAmpMap.
 Test System is the pytest process; the SUT is a full EVerest DC charger.
 See conftest.py for the environment / probe / PLC-link fixtures.
 
-The optional CM_AMP_MAP exchange is NOT supported by this SUT
-(PIXIT_CMN_CMN_CmAmpMap := false -- EvseSlac does not implement CM_AMP_MAP), so
-all eight TCs are NOT APPLICABLE. Each is runtime-gated (skip_unless as the
-first statement, no conformance_ev fixture) so it still appears as a NOT RUN row
-in the conformance report with its verbatim objective.
+The optional CM_AMP_MAP exchange is NOT implemented by this SUT
+(PIXIT_CMN_CMN_CmAmpMap := false -- EvseSlac has no CM_AMP_MAP handler). Rather
+than skip the whole group NOT APPLICABLE, each TC whose observable behaviour does
+NOT require RF/carrier transmission-power measurement is RUN against the real SUT
+and asserts the ATS-expected behaviour:
+
+  * _002/_003/_004 : the SUT is expected to TRANSMIT CM_AMP_MAP.REQ (to reduce
+    carrier TX power). EvseSlac never does -> the sequence is absent -> xfail.
+  * _005 : send an INVALID CM_AMP_MAP.REQ (amLen=0); the SUT must not answer with
+    a CM_AMP_MAP.CNF. EvseSlac ignores the unhandled MME -> no CNF -> PASSES.
+  * _006/_007 : send a valid CM_AMP_MAP.REQ and expect CM_AMP_MAP.CNF. EvseSlac
+    does not answer -> xfail.
+  * _001/_008 : additionally require RF/carrier transmission-power (and, for _008,
+    allocatable-carrier bandwidth) MEASUREMENT equipment a SIL rig cannot provide
+    -> kept skipped with that precise reason.
 """
+
+import asyncio
+import struct
 
 import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import skip_unless
+from harness.pics import Timers, skip_not_applicable
+from harness.slac_messages import build_frame
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -29,6 +43,35 @@ pytestmark = [
         "evse_manager": [Requirement("connector_1", "evse")],
     }),
 ]
+
+RUN_ID = bytes([0x2A, 0x3B, 0x4C, 0x5D, 0x6E, 0x7F, 0x80, 0x91])
+SIL_TIMING_MARGIN_S = 0.8
+TT_MATCH_RESPONSE_S = Timers.TT_MATCH_RESPONSE_MS / 1000.0
+TT_AMP_MAP_EXCHANGE_S = Timers.TT_AMP_MAP_EXCHANGE_MS / 1000.0
+
+# HomePlug GP CM_AMP_MAP message MMTYPEs (base | mode): REQ=0x601C, CNF=0x601D.
+CM_AMP_MAP_REQ_MMTYPE = 0x601C
+CM_AMP_MAP_CNF_MMTYPE = 0x601D
+
+_AMP_MAP_ABSENT_XFAIL = (
+    "EvseSlac does not implement the optional CM_AMP_MAP feature "
+    "(PIXIT_CMN_CMN_CmAmpMap := false): it never transmits a CM_AMP_MAP.REQ to "
+    "reduce carrier transmission power, so the SUT-initiated amp-map sequence "
+    "this TC observes is absent on the wire.")
+_AMP_MAP_NO_CNF_XFAIL = (
+    "EvseSlac does not implement CM_AMP_MAP: the CM_AMP_MAP.REQ MME is unhandled, "
+    "so the SUT never answers with the CM_AMP_MAP.CNF this TC requires.")
+
+
+def _amp_map_req_frame(ev, amlen, amdata=b""):
+    """Build a CM_AMP_MAP.REQ ethernet frame (AMLEN[2, little-endian] + AMDATA)
+    addressed to the learned SUT MAC. AMDATA carries packed 4-bit amplitude
+    values; its exact content is irrelevant here because the SUT does not
+    implement the MME -- we only exercise the SUT's handling of the request."""
+    dst = ev.link.evse_mac
+    assert dst is not None, "EVSE MAC unknown (no SUT frame observed yet)"
+    payload = struct.pack("<H", amlen) + bytes(amdata)
+    return build_frame(dst, ev.mac, CM_AMP_MAP_REQ_MMTYPE, payload)
 
 
 async def test_tc_secc_cmn_vtb_cm_amp_map_001():
@@ -45,10 +88,14 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_001():
     transmission-power measurement equipment ("checked with additional
     equipment") that a SIL rig does not provide.
     """
-    skip_unless("cm_amp_map", True)
+    skip_not_applicable(
+        "requires RF/carrier transmission-power MEASUREMENT equipment ('checked "
+        "with additional equipment' -- reduction of the requested carriers' TX "
+        "power); not achievable on a SIL rig (no physical PLC PSD measurement)")
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_002():
+@pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_amp_map_002(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_002.
 
     Test objective: Test System executes GoodCase procedure and establishes a
@@ -56,10 +103,18 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_002():
     amplitude map and all additional valid parameters is sent by the SUT until
     'par_TT_amp_map_exchange' has expired.
     """
-    skip_unless("cm_amp_map", True)
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # ATS: the SUT transmits CM_AMP_MAP.REQ after establishing the AVLN. EvseSlac
+    # does not -> expect() raises TimeoutError -> xfail (see _AMP_MAP_ABSENT_XFAIL).
+    frame, _ = await asyncio.to_thread(
+        ev.link.expect, CM_AMP_MAP_REQ_MMTYPE,
+        TT_AMP_MAP_EXCHANGE_S + SIL_TIMING_MARGIN_S)
+    assert frame is not None
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_003():
+@pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_amp_map_003(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_003.
 
     Test objective: Test System executes GoodCase procedure and counts the
@@ -69,10 +124,17 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_003():
     repetition of CM_AMP_MAP.REQ messages and whether it is limited to 2 retries
     by the SUT.
     """
-    skip_unless("cm_amp_map", True)
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # ATS: the SUT repeats CM_AMP_MAP.REQ (limited to 2). EvseSlac sends none.
+    frame, _ = await asyncio.to_thread(
+        ev.link.expect, CM_AMP_MAP_REQ_MMTYPE,
+        TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert frame is not None
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_004():
+@pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_amp_map_004(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_004.
 
     Test objective: Test System executes GoodCase procedure and counts the
@@ -81,10 +143,17 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_004():
     in the CM_AMP_MAP.CNF messages. Test System then checks the repetition of
     CM_AMP_MAP.REQ messages and whether it is limited to 2 retries by the SUT.
     """
-    skip_unless("cm_amp_map", True)
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # ATS: the SUT (re)transmits CM_AMP_MAP.REQ after an invalid CNF; EvseSlac
+    # never sends a CM_AMP_MAP.REQ in the first place.
+    frame, _ = await asyncio.to_thread(
+        ev.link.expect, CM_AMP_MAP_REQ_MMTYPE,
+        TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert frame is not None
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_005():
+async def test_tc_secc_cmn_vtb_cm_amp_map_005(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_005.
 
     Test objective: Test System executes GoodCase procedure, establishes a new
@@ -92,11 +161,23 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_005():
     and all additional valid parameters. Test System then checks that no
     CM_AMP_MAP.CNF message is sent by the SUT until TT_match_response timer has
     expired. This sequence will be repeated for 2 retries.
+
+    The required behaviour is the ABSENCE of a CM_AMP_MAP.CNF for an invalid
+    request; this SUT (no CM_AMP_MAP handler) ignores the MME entirely, so no CNF
+    is produced and the TC RUNS and PASSES.
     """
-    skip_unless("cm_amp_map", True)
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # Two retries of the invalid (amLen=0) CM_AMP_MAP.REQ; no CNF must follow.
+    for _ in range(2):
+        ev.link.send(_amp_map_req_frame(ev, amlen=0x0000))
+        await asyncio.to_thread(
+            ev.link.expect_none, CM_AMP_MAP_CNF_MMTYPE,
+            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_006():
+@pytest.mark.xfail(reason=_AMP_MAP_NO_CNF_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_amp_map_006(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_006.
 
     Test objective: Test System executes GoodCase procedure, establishes a new
@@ -106,10 +187,19 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_006():
     CM_AMP_MAP.CNF message with 'result' equals to '00'H and all additional valid
     parameters is sent by the SUT again.
     """
-    skip_unless("cm_amp_map", True)
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # Valid CM_AMP_MAP.REQ (amLen=2 nibbles at max amplitude); expect a CNF.
+    # EvseSlac does not answer -> expect() raises TimeoutError -> xfail.
+    ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))
+    frame, _ = await asyncio.to_thread(
+        ev.link.expect, CM_AMP_MAP_CNF_MMTYPE,
+        TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert frame is not None
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_007():
+@pytest.mark.xfail(reason=_AMP_MAP_NO_CNF_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_amp_map_007(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_007.
 
     Test objective: Test System executes GoodCase procedure, establishes a new
@@ -118,7 +208,16 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_007():
     CM_AMP_MAP.CNF message with 'result' equals to '00'H and all additional valid
     parameters is sent by the SUT for each request message.
     """
-    skip_unless("cm_amp_map", True)
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # Burst of 3 valid CM_AMP_MAP.REQ; expect a CM_AMP_MAP.CNF for each. EvseSlac
+    # answers none -> expect() raises TimeoutError -> xfail on the first CNF.
+    for _ in range(3):
+        ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))
+    frame, _ = await asyncio.to_thread(
+        ev.link.expect, CM_AMP_MAP_CNF_MMTYPE,
+        TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert frame is not None
 
 
 async def test_tc_secc_cmn_vtb_cm_amp_map_008():
@@ -134,4 +233,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_008():
     plus carrier/bandwidth (allocatable-carrier) RF measurement equipment that a
     SIL rig does not provide.
     """
-    skip_unless("cm_amp_map", True)
+    skip_not_applicable(
+        "requires carrier/bandwidth (allocatable-carrier) RF MEASUREMENT "
+        "equipment after the amplitude-map process ('usability of the matched "
+        "bandwidth'); not achievable on a SIL rig (no physical PLC measurement)")

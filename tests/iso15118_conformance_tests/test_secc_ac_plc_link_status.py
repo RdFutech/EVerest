@@ -333,9 +333,24 @@ async def test_tc_secc_ac_vtb_plc_link_status_007():
 
 
 # ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_PLCLinkStatus_011 -- dc100 profile (N/A)
+# TC_SECC_AC_VTB_PLCLinkStatus_011 -- dc100 profile
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_plc_link_status_011():
+# Runs against the dedicated dc100 SUT config (config-test-conformance-ac-dc100
+# .yaml: EvseManager ac_hlc_use_5percent=false => "start with X1", a 100% initial
+# duty cycle) bound via the per-test everest_core_config marker, which overrides
+# the module-level config-test-conformance-ac.yaml. Identical otherwise, so the
+# dc5 AC PLCLinkStatus TCs are UNAFFECTED.
+#
+# The dc100 SUT applies the 100% (X1) initial duty, then (after the afterPlugin
+# EIM) a nominal PWM duty during SLAC, reaching MATCHED at the nominal duty. The
+# connection-loss error routine (CP E/F step for T_step_EF, then return to X1/X2)
+# is duty-profile independent (proven by _005/_006), so this TC RUNS the full
+# dc100 good-case (X1 initial duty recorded) + connection loss and asserts the
+# E/F cycle. The ATS's "X1 to E/F" wording refers to the initial-duty profile;
+# the SUT is at the nominal duty by MATCHED, but the observable E/F-for-T_step_EF
+# + return behaviour is what is verified here (as in _006).
+@pytest.mark.everest_core_config("config-test-conformance-ac-dc100.yaml")
+async def test_tc_secc_ac_vtb_plc_link_status_011(conformance_ev):
     """TC_SECC_AC_VTB_PLCLinkStatus_011.
 
     Test objective: Test System executes GoodCase procedure (100 % duty cycle),
@@ -346,10 +361,69 @@ async def test_tc_secc_ac_vtb_plc_link_status_011():
     Furthermore Test System checks that the SUT applies CP State E or F for
     T_step_EF and will switch to CP State X1 or X2 afterwards.
     """
-    skip_not_applicable(
-        "requires PIXIT_SECC_AC_InitialDutyCyle := dc100; this SUT is a dc5 "
-        "profile (ac_hlc_use_5percent=true) and never applies a 100% initial "
-        "duty cycle")
+    ev = conformance_ev
+    ev.clear_cp_history()
+
+    # dc100 GoodCase: plug in CP State B (do NOT gate on the 5% HLC duty -- the
+    # dc100 SUT applies a 100% initial duty and only drops to a nominal PWM once
+    # the afterPlugin EIM completes and SLAC enters MATCHING). Record the 100%
+    # initial duty, then run the SLAC handshake to MATCHED.
+    await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+    await ev.probe.call_command(ev._ev_bsp, "set_cp_state", {"cp_state": "B"})
+    await ev.wait_for_duty(100.0, timeout_s=EIM_DURING_SLAC_WINDOW_S)
+    ev.record_value("initial CP duty cycle (dc100)",
+                    ev.duty if ev.duty is not None else 0.0, "%",
+                    expected=100, tolerance=1.5)
+    await ev.wait_for_slac_state("MATCHING", timeout_s=EIM_DURING_SLAC_WINDOW_S)
+
+    cnf, _ = await ev.slac_parm(run_id=RUN_ID)
+    assert cnf is not None and cnf.run_id == RUN_ID
+    await ev.sounding(run_id=RUN_ID)
+    await ev.atten_char_rsp(run_id=RUN_ID)
+    match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
+    assert match_cnf is not None and match_cnf.run_id == RUN_ID
+    # Indicate the key at the local PLC node -> the data link comes up and the
+    # SECC shall reach MATCHED within TT_match_join.
+    await ev.set_key(nmk=match_cnf.nmk)
+    await ev.wait_for_slac_state(
+        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
+    matched_nmk = match_cnf.nmk
+
+    # Connection loss + CP E/F cycle (Option A), identical to _005/_006: program a
+    # mismatching NMK and assert the SUT drives CP E/F for T_step_EF then returns
+    # to a CP X1/X2 duty and leaves the logical network.
+    ev.clear_cp_history()
+    new_nmk = _random_nmk(exclude=matched_nmk)
+    await ev.set_key(nmk=new_nmk)
+    await ev.wait_for_cp_event("F", timeout_s=CONN_LOSS_EF_WINDOW_S)
+    left_s = await _wait_until_left_matched(ev, timeout_s=CONN_LOSS_EF_WINDOW_S)
+    logger.info("AC_PLCLinkStatus_011: SECC left MATCHED %.3fs after loss (dc100)",
+                left_s)
+
+    return_deadline = time.monotonic() + \
+        T_STEP_EF_MAX_S + POLL_IN_MATCHED_S + SIL_TIMING_MARGIN_S
+    while time.monotonic() < return_deadline:
+        if any(abs(v) < 0.5 and t1 is not None
+               for (v, t0, t1) in ev.duty_periods()):
+            break
+        await asyncio.sleep(0.1)
+
+    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
+                  if abs(v) < 0.5 and t1 is not None]
+    assert ef_periods, "no CP E/F (duty 0) step observed after connection loss"
+    ev.record_measurement("T_step_EF on connection loss (AC dc100)",
+                          ef_periods[0], budget_name=None)
+    assert T_STEP_EF_MIN_S - SIL_TIMING_MARGIN_S <= ef_periods[0] \
+        <= T_STEP_EF_MAX_S + SIL_TIMING_MARGIN_S, \
+        (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
+         f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
+    final_duty = ev.duty
+    ev.record_value("CP duty after E/F step (return to X1/X2, dc100)",
+                    round(final_duty, 1) if final_duty is not None else 0.0,
+                    "%", target_min=0.5)
+    assert final_duty is not None and abs(final_duty) > 0.5, \
+        f"SUT did not return to CP X1/X2 after the E/F step (duty {final_duty})"
+    await ev.set_key(nmk=matched_nmk)
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import skip_unless
+from harness.pics import skip_not_applicable
 from harness.slac_messages import Defs, CmValidateReq, CmValidateCnf
 
 pytestmark = [
@@ -30,19 +30,54 @@ TT_MATCH_RESPONSE_S = Defs.TT_MATCH_RESPONSE_MS / 1000.0
 
 # CM_VALIDATE.CNF result codes (ISO 15118-3): 0x01 in-progress, 0x02 success,
 # 0x03 failure (cannot BCB-toggle), 0x04 validation not required.
+CM_VALIDATE_CNF_RESULT_INPROGRESS = 0x01
+CM_VALIDATE_CNF_RESULT_SUCCESS = 0x02
 CM_VALIDATE_CNF_RESULT_FAILURE = 0x03
+CM_VALIDATE_CNF_RESULT_NOT_REQUIRED = 0x04
+
+# Shared xfail reason for the CmValidate TCs whose ATS-expected step-1 result
+# code (0x01 in-progress or 0x04 not-required) cannot be produced by this SUT.
+_NO_BCB_XFAIL = (
+    "EvseSlac has no BCB-toggle CM_VALIDATE support: it answers CM_VALIDATE.REQ "
+    "with CM_VALIDATE.CNF result=0x03 (failure) per ISO 15118-3 (see "
+    "CmValidate_010), not the in-progress(0x01)/success(0x02)/not-required(0x04) "
+    "validation sequence this TC requires. The exchange itself runs (the SUT "
+    "answers), so the deviation is the result code, not a missing response.")
+
+
+async def _cm_validate_step1(ev, run_id, expected_result):
+    """GoodCase up to atten_char, then a single CM_VALIDATE.REQ step-1
+    (pilotTimer=0x00) exchange; assert the SUT's CM_VALIDATE.CNF result matches
+    the ATS-expected value. Records the observed result. Returns the CNF.
+
+    This SUT answers 0x03 (no BCB-toggle support), so the assert fails for TCs
+    that expect 0x01/0x04 -> the enclosing @xfail(strict=False) records the
+    running deviation instead of a NOT-RUN skip."""
+    await ev.good_case(up_to="atten_char", run_id=run_id)
+    cnf, _ = await ev.cm_validate(
+        timer=0x00, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert cnf is not None, "no CM_VALIDATE.CNF received for step 1"
+    ev.record_value("CM_VALIDATE.CNF step1 result", cnf.result, "",
+                    expected=expected_result)
+    assert cnf.result == expected_result, (
+        f"CM_VALIDATE.CNF step1 result {cnf.result:#04x} != expected "
+        f"{expected_result:#04x} (SUT answers 0x03, no BCB-toggle support)")
+    return cnf
 
 
 # ---------------------------------------------------------------------------
-# TCs 001-009, 011-013: the "with SLAC validation process" CmValidate group.
-# Every one of these exercises the optional CM_VALIDATE feature, in which the
-# SECC answers CM_VALIDATE.REQ with CM_VALIDATE.CNF and counts BCB toggles.
-# EvseSlac implements no CM_VALIDATE (PIXIT_SECC_CMN_CmValidate := "none_"), so
-# they are NOT APPLICABLE to this SUT. The runtime skip_unless() gate keeps them
-# as proper NOT RUN rows in the conformance report (no EVerest boot: they do not
-# request the conformance_ev fixture).
+# TCs 001-008, 011, 012: the "with SLAC validation process" CmValidate group.
+# Each exercises the optional CM_VALIDATE feature, expecting the SUT to drive a
+# multi-step validation (result 0x01 in-progress -> 0x02 success, or 0x04
+# not-required). EvseSlac answers CM_VALIDATE.REQ but has no BCB-toggle support
+# (result=0x03, see CmValidate_010). Rather than skip these NOT APPLICABLE, each
+# RUNS the real step-1 exchange and asserts the ATS-expected result code; the SUT
+# returns 0x03 -> xfail(strict=False) with the precise deviation. TC 013 (CP
+# State A negative check) is genuinely satisfiable and PASSES; TC 009 needs a
+# multi-tester rig (not achievable on the single-EV SIL) and stays skipped.
 # ---------------------------------------------------------------------------
-async def test_tc_secc_cmn_vtb_cm_validate_001():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_001(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_001.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -57,10 +92,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_001():
     (step 2) with a valid number of toggles, 'result' equals to '02'H and all
     additional valid parameters is sent by the SUT.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_002():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_002(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_002.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -72,10 +109,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_002():
     then checks that a CM_VALIDATE.CNF message (step 1) with 'result' equals to
     '01'H and all additional valid parameters was repeated by the SUT.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_003():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_003(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_003.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -88,10 +127,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_003():
     of CM_VALIDATE.CNF messages (step 1) and whether it is limited to 2 retries
     by the SUT.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_004():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_004(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_004.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -104,10 +145,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_004():
     System then checks the repetition of CM_VALIDATE.CNF messages (step 1) and
     whether it is limited to 2 retries by the SUT.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_005():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_005(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_005.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -120,10 +163,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_005():
     CM_VALIDATE.CNF message is sent by the SUT until the TT_match_sequence timer
     has expired.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_006():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_006(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_006.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -136,10 +181,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_006():
     CM_VALIDATE.CNF message is sent by the SUT until the TT_match_sequence timer
     has expired.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_007():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_007(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_007.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -152,10 +199,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_007():
     CM_VALIDATE.CNF message is sent by the SUT until the TT_match_sequence timer
     has expired.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_008():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_008(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_008.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -168,7 +217,8 @@ async def test_tc_secc_cmn_vtb_cm_validate_008():
     CM_VALIDATE.CNF message is sent by the SUT until the TT_match_sequence timer
     has expired.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
 async def test_tc_secc_cmn_vtb_cm_validate_009():
@@ -184,13 +234,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_009():
     CM_VALIDATE.CNF message (step 1) with 'result' equals to '00'H and all
     additional valid parameters is sent to the second instance by the SUT
     (Processing blocked by first instance).
-
-    Not applicable to this SUT: EvseSlac implements no CM_VALIDATE. This TC would
-    additionally require a multi-tester (up to 5 parallel EV instances,
-    f_SECC_CMN_PR_InitConfiguration_SLAC_002 with v_SLAC_Tester2..5) rig, which
-    the current single-EV SIL rig does not provide.
     """
-    skip_unless("cm_validate", "cmValidate")
+    skip_not_applicable(
+        "requires a multi-tester rig (f_SECC_CMN_PR_InitConfiguration_SLAC_002: "
+        "up to 5 parallel EV instances v_SLAC_Tester2..5 to observe the "
+        "second-instance CM_VALIDATE.CNF result=0x00 'processing blocked'); the "
+        "single-EV SIL rig (one TAP pair) cannot present a concurrent second EV")
 
 
 # Note: an older EvseSlac FIXME suggested CM_VALIDATE.REQ was unhandled; the
@@ -234,7 +283,8 @@ async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev):
         f"CM_VALIDATE.CNF result {cnf.result:#04x} != 0x03 (failure)"
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_011():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_011.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -247,10 +297,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_011():
     continues the process by sending a CM_VALIDATE.REQ message (step 2) with a
     valid 'pilotTimer' unequals to '00'H and all additional valid parameters.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_NOT_REQUIRED)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_012():
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_012.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -264,10 +316,11 @@ async def test_tc_secc_cmn_vtb_cm_validate_012():
     NMK, EV MAC, EVSE MAC and all additional valid parameters if Test System
     skips the validation process.
     """
-    skip_unless("cm_validate", "cmValidate")
+    await _cm_validate_step1(conformance_ev, RUN_ID,
+                             CM_VALIDATE_CNF_RESULT_NOT_REQUIRED)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_013():
+async def test_tc_secc_cmn_vtb_cm_validate_013(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_013.
 
     Test objective: Test System executes GoodCase procedure, indicates CP State
@@ -275,5 +328,26 @@ async def test_tc_secc_cmn_vtb_cm_validate_013():
     '00'H and all additional valid parameters. Test System then checks that no
     CM_VALIDATE.CNF message (step 1) is sent by the SUT until the
     TT_match_response timer has expired.
+
+    Negative check: with the control pilot dropped to State A the SUT aborts SLAC
+    and must not answer CM_VALIDATE.REQ. This is satisfiable regardless of the
+    SUT's BCB-toggle support (the required behaviour is the ABSENCE of a CNF), so
+    it RUNS and PASSES on this SUT.
     """
-    skip_unless("cm_validate", "cmValidate")
+    ev = conformance_ev
+    # Pre-condition f_SECC_CMN_PR_AttenuationCharacterization_001.
+    await ev.good_case(up_to="atten_char", run_id=RUN_ID)
+
+    # Drop the control pilot to State A: the SUT must abort SLAC and not answer
+    # even a valid CM_VALIDATE.REQ.
+    await ev.set_cp_state("A")
+    await asyncio.sleep(0.3)
+    ev.link.drain()
+
+    req = CmValidateReq(signal_type=Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
+                        timer=0x00,
+                        result=Defs.CM_VALIDATE_REQ_RESULT_READY)
+    ev._send(req)
+    # No CM_VALIDATE.CNF must be produced until TT_match_response has expired.
+    await asyncio.to_thread(ev.link.expect_none, CmValidateCnf.MMTYPE,
+                            TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)

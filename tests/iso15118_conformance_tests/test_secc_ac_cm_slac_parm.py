@@ -38,7 +38,7 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import Timers, skip_not_applicable
+from harness.pics import Timers
 from harness.test_ev import inject_eim_token
 
 from conftest import ManualTokenProviderStrategy
@@ -223,9 +223,32 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_002(conformance_ev):
 
 
 # ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_CmSlacParm_003 -- NOT APPLICABLE (dc100 profile)
+# TC_SECC_AC_VTB_CmSlacParm_003 -- dc100 profile
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_cm_slac_parm_003():
+# Runs against the dedicated dc100 SUT config (config-test-conformance-ac-dc100
+# .yaml: EvseManager ac_hlc_use_5percent=false => "start with X1", i.e. a 100%
+# initial duty cycle) bound via the per-test everest_core_config marker, which
+# overrides the module-level config-test-conformance-ac.yaml. Everything else is
+# identical, so the two dc5 CmSlacParm TCs (_001/_002) are UNAFFECTED (they keep
+# the module config).
+#
+# XFAIL (genuine SUT deviation, verified on BOTH stacks): with dc100 the SUT
+# applies the 100% (X1) initial duty and, after the afterPlugin EIM authorization
+# completes, transitions DIRECTLY to a nominal (basic-charging) PWM duty (~27%)
+# WITHOUT the intermediate CP E/F step for T_step_EF that the ATS requires. The
+# 100% initial duty and the nominal transition ARE observed and recorded (so the
+# TC runs end to end); only the mandatory X1->E/F->nominal step is absent (the
+# EVerest AC EvseManager only drives CP E/F on a dlink error, not after EIM --
+# same root cause as CmSlacParm_001 on the dc5 profile).
+@pytest.mark.everest_core_config("config-test-conformance-ac-dc100.yaml")
+@pytest.mark.xfail(
+    reason="dc100 SUT applies the 100% (X1) initial duty then transitions "
+           "directly to a nominal PWM duty after EIM WITHOUT the intermediate "
+           "CP E/F step for T_step_EF (verified X1(100%)->X2(nominal ~27%) with "
+           "no duty-0 step on both stacks); EVerest only drives CP E/F on a "
+           "dlink error, not after EIM (cf. CmSlacParm_001 on dc5).",
+    strict=False)
+async def test_tc_secc_ac_vtb_cm_slac_parm_003(conformance_ev):
     """TC_SECC_AC_VTB_CmSlacParm_003.
 
     Test objective: Test System executes GoodCase procedure, indicates the
@@ -234,10 +257,44 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_003():
     after SUT changes CP State to E or F for T_step_EF. Furthermore a successful
     SLAC matching process shall be performed afterwards.
     """
-    skip_not_applicable(
-        "requires PIXIT_SECC_AC_InitialDutyCyle := dc100; this SUT is a dc5 "
-        "profile (ac_hlc_use_5percent=true) and never applies a 100% initial "
-        "duty cycle")
+    ev = conformance_ev
+    ev.clear_cp_history()
+    # Plug in, CP State B; the dc100 SUT applies the 100% (X1) initial duty (it
+    # never shows the 5% HLC signal, so do NOT gate on 5%). EIM completes
+    # afterPlugin (DummyTokenProvider publishes the token on SessionStarted).
+    await ev.plug_in(cp_state="B", wait_five_percent=False)
+    await ev.wait_for_duty(100.0, timeout_s=EIM_FALLBACK_WINDOW_S)
+    ev.record_value("initial CP duty cycle (dc100)",
+                    ev.duty if ev.duty is not None else 0.0, "%",
+                    expected=100, tolerance=1.5)
+    assert abs((ev.duty or 0) - 100.0) <= 1.5, \
+        f"expected 100% initial duty (dc100), got {ev.duty}"
+
+    # After the successful EIM the SUT shall step CP to E or F for T_step_EF and
+    # then apply a nominal duty cycle. Observe WITHIN the SLAC-init window so the
+    # unrelated init-timeout error routine is not mistaken for the EIM one.
+    t0 = time.monotonic()
+    await ev.wait_for_duty(0.0, timeout_s=EIM_FALLBACK_WINDOW_S)
+    ef_periods = [t1 - t_start for (v, t_start, t1) in ev.duty_periods()
+                  if abs(v) < 0.5 and t1 is not None]
+    assert ef_periods, "no CP E/F (duty 0) step observed after EIM"
+    ev.record_measurement("T_step_EF after EIM (AC dc100)", ef_periods[0],
+                          budget_name=None)
+    assert T_STEP_EF_MIN_S - SIL_TIMING_MARGIN_S <= ef_periods[0] \
+        <= T_STEP_EF_MAX_S + SIL_TIMING_MARGIN_S, \
+        (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
+         f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
+
+    nominal = await ev.wait_for_nominal_duty(
+        timeout_s=EIM_FALLBACK_WINDOW_S - (time.monotonic() - t0))
+    ev.record_value("nominal CP duty cycle after E/F (dc100)", round(nominal, 1),
+                    "%", target_min=8.0, target_max=97.0)
+    logger.info("AC_CmSlacParm_003: nominal duty %.1f%% after E/F (dc100)",
+                nominal)
+
+    # A successful SLAC matching process shall be performed afterwards.
+    cnf, _ = await ev.slac_parm(run_id=RUN_ID)
+    assert cnf is not None and cnf.run_id == RUN_ID
 
 
 # ---------------------------------------------------------------------------
