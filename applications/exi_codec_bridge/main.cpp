@@ -30,6 +30,8 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -43,6 +45,12 @@
 #include <cbv2g/iso_2/iso2_msgDefDatatypes.h>
 #include <cbv2g/iso_2/iso2_msgDefDecoder.h>
 #include <cbv2g/iso_2/iso2_msgDefEncoder.h>
+
+#include <openssl/bn.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
 
 using json = nlohmann::json;
 
@@ -556,6 +564,194 @@ void charging_profile_from_json(iso2_ChargingProfileType& cp, const json& j) {
 }
 
 // ===========================================================================
+// ISO 15118-2 Plug-and-Charge signing (mirror of EvseV2G crypto_openssl.cpp
+// check_iso2_signature, in the SIGN direction)
+// ===========================================================================
+// The SECC (modules/EVSE/EvseV2G) verifies a signed AuthorizationReq by (a)
+// hashing the EXI fragment of the AuthorizationReq -> Reference[0].DigestValue,
+// and (b) hashing the EXI xmldsigFragment of SignedInfo (with the [V2G2-771]
+// optional fields cleared) and ECDSA-verifying it against the contract leaf's
+// public key. We produce exactly those two hashes and sign the second with the
+// MO contract leaf key, so the SECC's verification passes. SignedInfo field
+// values follow modules/EVSE/EvseV2G/tests/openssl_test.cpp.
+
+struct EvpPkeyDeleter {
+    void operator()(EVP_PKEY* p) const {
+        EVP_PKEY_free(p);
+    }
+};
+using pkey_ptr = std::unique_ptr<EVP_PKEY, EvpPkeyDeleter>;
+
+std::vector<std::uint8_t> sha256(const std::uint8_t* data, std::size_t len) {
+    std::vector<std::uint8_t> out(EVP_MAX_MD_SIZE);
+    unsigned int outlen = 0;
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    if (ctx == nullptr) {
+        throw std::runtime_error("EVP_MD_CTX_new failed");
+    }
+    const bool ok = EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1 &&
+                    EVP_DigestUpdate(ctx, data, len) == 1 &&
+                    EVP_DigestFinal_ex(ctx, out.data(), &outlen) == 1;
+    EVP_MD_CTX_free(ctx);
+    if (!ok) {
+        throw std::runtime_error("SHA-256 computation failed");
+    }
+    out.resize(outlen);
+    return out;
+}
+
+pkey_ptr load_private_key(const std::string& path, const std::string& password) {
+    BIO* bio = BIO_new_file(path.c_str(), "r");
+    if (bio == nullptr) {
+        throw std::runtime_error("cannot open private key file '" + path + "'");
+    }
+    // With a null callback, OpenSSL treats the 'u' argument as the passphrase.
+    void* pw = password.empty() ? nullptr : const_cast<char*>(password.c_str());
+    EVP_PKEY* pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, pw);
+    BIO_free(bio);
+    if (pkey == nullptr) {
+        throw std::runtime_error("cannot load private key '" + path + "' (wrong password?)");
+    }
+    return pkey_ptr(pkey);
+}
+
+// ECDSA-sign an already-computed digest and return the raw 64-byte r||s form
+// (each component 0-padded to 32 bytes), matching iso2_SignatureValue CONTENT.
+std::vector<std::uint8_t> ecdsa_sign_rs(EVP_PKEY* pkey, const std::vector<std::uint8_t>& digest) {
+    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new(pkey, nullptr);
+    if (ctx == nullptr) {
+        throw std::runtime_error("EVP_PKEY_CTX_new failed");
+    }
+    std::size_t siglen = 0;
+    std::vector<std::uint8_t> der;
+    bool ok = EVP_PKEY_sign_init(ctx) == 1 &&
+              EVP_PKEY_sign(ctx, nullptr, &siglen, digest.data(), digest.size()) == 1;
+    if (ok) {
+        der.resize(siglen);
+        ok = EVP_PKEY_sign(ctx, der.data(), &siglen, digest.data(), digest.size()) == 1;
+        der.resize(siglen);
+    }
+    EVP_PKEY_CTX_free(ctx);
+    if (!ok) {
+        throw std::runtime_error("ECDSA sign failed");
+    }
+    const unsigned char* p = der.data();
+    ECDSA_SIG* sig = d2i_ECDSA_SIG(nullptr, &p, static_cast<long>(der.size()));
+    if (sig == nullptr) {
+        throw std::runtime_error("d2i_ECDSA_SIG failed");
+    }
+    const BIGNUM* r = nullptr;
+    const BIGNUM* s = nullptr;
+    ECDSA_SIG_get0(sig, &r, &s);
+    std::vector<std::uint8_t> out(64, 0);
+    const bool bn_ok = BN_bn2binpad(r, out.data(), 32) == 32 && BN_bn2binpad(s, out.data() + 32, 32) == 32;
+    ECDSA_SIG_free(sig);
+    if (!bn_ok) {
+        throw std::runtime_error("BN_bn2binpad failed");
+    }
+    return out;
+}
+
+// Verify a raw r||s signature over a digest (used by the sign self-test).
+bool ecdsa_verify_rs(EVP_PKEY* pkey, const std::vector<std::uint8_t>& digest,
+                     const std::vector<std::uint8_t>& rs) {
+    if (rs.size() != 64) {
+        return false;
+    }
+    BIGNUM* r = BN_bin2bn(rs.data(), 32, nullptr);
+    BIGNUM* s = BN_bin2bn(rs.data() + 32, 32, nullptr);
+    ECDSA_SIG* sig = ECDSA_SIG_new();
+    if (r == nullptr || s == nullptr || sig == nullptr || ECDSA_SIG_set0(sig, r, s) != 1) {
+        BN_free(r);
+        BN_free(s);
+        ECDSA_SIG_free(sig);
+        return false;
+    }
+    unsigned char* der = nullptr;
+    const int derlen = i2d_ECDSA_SIG(sig, &der);
+    bool ok = false;
+    if (derlen > 0) {
+        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new(pkey, nullptr);
+        if (ctx != nullptr && EVP_PKEY_verify_init(ctx) == 1) {
+            ok = EVP_PKEY_verify(ctx, der, derlen, digest.data(), digest.size()) == 1;
+        }
+        EVP_PKEY_CTX_free(ctx);
+    }
+    OPENSSL_free(der);
+    ECDSA_SIG_free(sig);
+    return ok;
+}
+
+// SHA-256 over the EXI fragment of a filled AuthorizationReq (== the SECC's
+// Reference[0].DigestValue input).
+std::vector<std::uint8_t> auth_req_fragment_digest(const iso2_AuthorizationReqType& req) {
+    iso2_exiFragment frag{}; // value-init clears the union _isUsed flags
+    frag.AuthorizationReq_isUsed = 1;
+    frag.AuthorizationReq = req;
+    std::uint8_t buffer[EXI_BUFFER_SIZE];
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, buffer, sizeof(buffer), 0, nullptr);
+    if (encode_iso2_exiFragment(&stream, &frag) != EXI_ERROR__NO_ERROR) {
+        throw std::runtime_error("encode_iso2_exiFragment(AuthorizationReq) failed");
+    }
+    return sha256(buffer, exi_bitstream_get_length(&stream));
+}
+
+// Build the SignedInfo for a given reference digest, apply the [V2G2-771]
+// clearing exactly as check_iso2_signature does, encode the xmldsigFragment and
+// return its SHA-256 (the value that gets ECDSA-signed). Also leaves the filled
+// SignedInfo in `signed_info` for transmission.
+std::vector<std::uint8_t> signed_info_digest(iso2_SignedInfoType& signed_info,
+                                             const std::string& reference_uri,
+                                             const std::vector<std::uint8_t>& ref_digest) {
+    set_cb_string(signed_info.CanonicalizationMethod.Algorithm, "http://www.w3.org/TR/canonical-exi/");
+    set_cb_string(signed_info.SignatureMethod.Algorithm, "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256");
+    signed_info.Reference.arrayLen = 1;
+    auto& ref = signed_info.Reference.array[0];
+    ref.URI_isUsed = 1;
+    set_cb_string(ref.URI, reference_uri);
+    ref.Transforms_isUsed = 1;
+    set_cb_string(ref.Transforms.Transform.Algorithm, "http://www.w3.org/TR/canonical-exi/");
+    set_cb_string(ref.DigestMethod.Algorithm, "http://www.w3.org/2001/04/xmlenc#sha256");
+    set_cb_bytes(ref.DigestValue, ref_digest);
+
+    // Encode SignedInfo with the [V2G2-771] optional fields cleared -- the exact
+    // shape the SECC re-encodes before hashing (crypto_openssl.cpp).
+    iso2_xmldsigFragment sigfrag{}; // value-init clears the union _isUsed flags
+    sigfrag.SignedInfo_isUsed = 1;
+    sigfrag.SignedInfo = signed_info;
+    sigfrag.SignedInfo.Id_isUsed = 0;
+    sigfrag.SignedInfo.CanonicalizationMethod.ANY_isUsed = 0;
+    sigfrag.SignedInfo.SignatureMethod.HMACOutputLength_isUsed = 0;
+    sigfrag.SignedInfo.SignatureMethod.ANY_isUsed = 0;
+    for (std::uint16_t i = 0; i < sigfrag.SignedInfo.Reference.arrayLen; ++i) {
+        auto& r = sigfrag.SignedInfo.Reference.array[i];
+        r.Type_isUsed = 0;
+        r.Transforms.Transform.ANY_isUsed = 0;
+        r.Transforms.Transform.XPath_isUsed = 0;
+        r.DigestMethod.ANY_isUsed = 0;
+    }
+    std::uint8_t buffer[EXI_BUFFER_SIZE];
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, buffer, sizeof(buffer), 0, nullptr);
+    if (encode_iso2_xmldsigFragment(&stream, &sigfrag) != EXI_ERROR__NO_ERROR) {
+        throw std::runtime_error("encode_iso2_xmldsigFragment(SignedInfo) failed");
+    }
+    return sha256(buffer, exi_bitstream_get_length(&stream));
+}
+
+// Fill Header.Signature so a signed AuthorizationReq verifies at the SECC.
+void sign_authorization_req(iso2_MessageHeaderType& header, const iso2_AuthorizationReqType& req,
+                            const std::string& reference_id, EVP_PKEY* pkey) {
+    auto& sig = header.Signature; // header struct already value-initialised (zeroed)
+    const auto ref_digest = auth_req_fragment_digest(req);
+    const auto si_digest = signed_info_digest(sig.SignedInfo, "#" + reference_id, ref_digest);
+    const auto rs = ecdsa_sign_rs(pkey, si_digest);
+    set_cb_bytes(sig.SignatureValue.CONTENT, rs);
+    header.Signature_isUsed = 1;
+}
+
+// ===========================================================================
 // app-handshake (SupportedAppProtocol)
 // ===========================================================================
 json encode_apphand(const json& msg) {
@@ -723,8 +919,10 @@ json encode_iso2(const json& msg) {
         }
         body.PaymentServiceSelectionReq_isUsed = 1;
     } else if (body_in.contains("PaymentDetailsReq")) {
-        // PnC only (contract cert chain). Implemented for completeness/roundtrip;
-        // the eIM SUT never receives it (PaymentDetails TCs are N/A).
+        // PnC (contract cert chain): eMAID + the ContractSignatureCertChain,
+        // which carries the contract leaf certificate and, for a real chain, the
+        // MO sub-CA certificates in SubCertificates (leaf-nearest first). The
+        // SECC verifies leaf + SubCertificates against its MO/V2G trust anchors.
         const auto& req = body_in.at("PaymentDetailsReq");
         set_cb_string(body.PaymentDetailsReq.eMAID, req.at("eMAID").get<std::string>());
         auto& chain = body.PaymentDetailsReq.ContractSignatureCertChain;
@@ -734,10 +932,24 @@ json encode_iso2(const json& msg) {
         }
         set_cb_bytes(chain.Certificate,
                      from_hex(req.at("Certificate").get<std::string>()));
+        if (req.contains("SubCertificates")) {
+            const auto& subs = req.at("SubCertificates");
+            if (subs.size() > iso2_certificateType_4_ARRAY_SIZE) {
+                throw std::runtime_error("SubCertificates exceeds schema maximum (4)");
+            }
+            auto& sub = chain.SubCertificates;
+            sub.Certificate.arrayLen = static_cast<std::uint16_t>(subs.size());
+            for (std::size_t i = 0; i < subs.size(); ++i) {
+                set_cb_bytes(sub.Certificate.array[i], from_hex(subs[i].get<std::string>()));
+            }
+            chain.SubCertificates_isUsed = 1;
+        }
         body.PaymentDetailsReq_isUsed = 1;
     } else if (body_in.contains("AuthorizationReq")) {
-        // eIM: empty AuthorizationReq (no Id, no GenChallenge). PnC would set
-        // both; overrides may add them.
+        // eIM: empty AuthorizationReq (no Id, no GenChallenge). PnC sets both and
+        // a "Sign" block (contract-leaf key path + password); the bridge then
+        // fills Header.Signature over the AuthorizationReq (see
+        // sign_authorization_req). Overrides may add any of these.
         const auto& req = body_in.at("AuthorizationReq");
         if (req.contains("Id")) {
             set_cb_string(body.AuthorizationReq.Id, req.at("Id").get<std::string>());
@@ -749,6 +961,16 @@ json encode_iso2(const json& msg) {
             body.AuthorizationReq.GenChallenge_isUsed = 1;
         }
         body.AuthorizationReq_isUsed = 1;
+        if (req.contains("Sign")) {
+            const auto& s = req.at("Sign");
+            const std::string ref_id =
+                body.AuthorizationReq.Id_isUsed
+                    ? std::string(body.AuthorizationReq.Id.characters, body.AuthorizationReq.Id.charactersLen)
+                    : std::string("ID1");
+            auto pkey = load_private_key(s.at("key_path").get<std::string>(),
+                                         s.value("key_password", std::string("")));
+            sign_authorization_req(doc.V2G_Message.Header, body.AuthorizationReq, ref_id, pkey.get());
+        }
     } else if (body_in.contains("ChargeParameterDiscoveryReq")) {
         // DC ChargeParameterDiscoveryReq: RequestedEnergyTransferMode (mandatory)
         // + an optional DC_EVChargeParameter. A negative TC may omit the
@@ -1514,7 +1736,50 @@ int run_selftest() {
          }},
     };
 
-    bool all_ok = true;
+    // Sign + self-verify roundtrip (PnC): generate an ephemeral P-256 key, sign
+    // an AuthorizationReq, then reproduce the SECC's check_iso2_signature steps
+    // (Reference digest match + SignedInfo ECDSA verify) against it.
+    bool sign_ok = true;
+    {
+        pkey_ptr pkey(EVP_EC_gen("P-256"));
+        if (pkey == nullptr) {
+            std::cerr << "selftest FAIL (PnC sign): EVP_EC_gen failed" << std::endl;
+            sign_ok = false;
+        } else {
+            iso2_AuthorizationReqType req{};
+            set_cb_string(req.Id, "ID1");
+            req.Id_isUsed = 1;
+            const std::vector<std::uint8_t> challenge(16, 0xAB);
+            set_cb_bytes(req.GenChallenge, challenge);
+            req.GenChallenge_isUsed = 1;
+
+            iso2_MessageHeaderType header{};
+            sign_authorization_req(header, req, "ID1", pkey.get());
+
+            // Verify as the SECC would: recompute both hashes and check them.
+            const auto ref_digest = auth_req_fragment_digest(req);
+            const auto& sref = header.Signature.SignedInfo.Reference.array[0];
+            const bool digest_match =
+                header.Signature_isUsed == 1 && sref.DigestValue.bytesLen == ref_digest.size() &&
+                std::memcmp(sref.DigestValue.bytes, ref_digest.data(), ref_digest.size()) == 0;
+            iso2_SignedInfoType si_copy = header.Signature.SignedInfo;
+            const auto si_digest = signed_info_digest(si_copy, "#ID1", ref_digest);
+            const std::vector<std::uint8_t> rs(
+                header.Signature.SignatureValue.CONTENT.bytes,
+                header.Signature.SignatureValue.CONTENT.bytes + header.Signature.SignatureValue.CONTENT.bytesLen);
+            const bool sig_ok = ecdsa_verify_rs(pkey.get(), si_digest, rs);
+            if (digest_match && sig_ok) {
+                std::cout << "selftest OK  (PnC sign+selfverify): AuthorizationReq signed and verified"
+                          << std::endl;
+            } else {
+                std::cerr << "selftest FAIL (PnC sign+selfverify): digest_match=" << digest_match
+                          << " sig_ok=" << sig_ok << std::endl;
+                sign_ok = false;
+            }
+        }
+    }
+
+    bool all_ok = sign_ok;
     for (const auto& check : checks) {
         json enc = handle_request(check.request);
         if (!enc.value("ok", false)) {

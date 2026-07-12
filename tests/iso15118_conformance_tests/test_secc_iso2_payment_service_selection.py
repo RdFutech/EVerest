@@ -42,6 +42,9 @@ BAD_SESSION_ID = bytes.fromhex("ffffffffffffffff")
 INVALID_SERVICE_ID = 0xFFFF
 CHARGE_SERVICE_ID = 1
 
+_D20_PNC_XFAIL = ("PnC not yet implemented in the Evse15118D20/libiso15118 SECC "
+                  "(part B); this happy-path PnC TC passes on EvseV2G.")
+
 _CLOSE_DEVIATION = (
     "SUT closed the TCP connection without first sending the received-type "
     "message carrying the mandated FAILED_* ResponseCode; the -4 ATS expects a "
@@ -97,12 +100,32 @@ async def test_tc_secc_cmn_vtb_payment_service_selection_002():
         "offers no VAS. The no-VAS ExternalPayment happy path is covered by _001.")
 
 
-async def test_tc_secc_cmn_vtb_payment_service_selection_003():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_service_selection_003(conformance_ev, pki,
+                                                             iso_stack):
     """TC_SECC_CMN_VTB_PaymentServiceSelection_003.
 
     Test objective: as _002 but SelectedPaymentOption Contract -> OK; PnC.
+
+    Runs against the PnC SUT config (Contract offered, TLS on). PnC requires a
+    TLS connection -- EvseV2G only offers the Contract payment option over TLS.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    if iso_stack == "d20":
+        pytest.xfail(_D20_PNC_XFAIL)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    assert "Contract" in ev.iso2.payment_options, \
+        f"SUT did not offer Contract over TLS: {ev.iso2.payment_options}"
+
+    decoded, _ = await ev.payment_service_selection(
+        payment_option="Contract",
+        selected_services=[{"ServiceID": CHARGE_SERVICE_ID}])
+    assert decoded.get("name") == "PaymentServiceSelectionRes", \
+        f"expected PaymentServiceSelectionRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK, got {decoded['msg']['ResponseCode']}: {decoded}"
 
 
 # ---------------------------------------------------------------------------

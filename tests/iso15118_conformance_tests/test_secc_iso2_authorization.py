@@ -40,6 +40,9 @@ V2G_SEQUENCE_TIMEOUT_S = 60.0
 
 BAD_SESSION_ID = bytes.fromhex("ffffffffffffffff")
 
+_D20_PNC_XFAIL = ("PnC not yet implemented in the Evse15118D20/libiso15118 SECC "
+                  "(part B); this happy-path PnC TC passes on EvseV2G.")
+
 _CLOSE_DEVIATION = (
     "SUT closed the TCP connection without first sending the received-type "
     "message carrying the mandated FAILED_* ResponseCode; the -4 ATS expects a "
@@ -92,13 +95,49 @@ async def test_tc_secc_cmn_vtb_authorization_001(conformance_ev):
     ev.record_value("Authorization polls to EVSEProcessing=Finished", polls)
 
 
-async def test_tc_secc_cmn_vtb_authorization_002():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_authorization_002(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_Authorization_002.
 
     Test objective: as _001 but PnC (AuthorizationReq with a valid signature and
     GenChallenge) -> OK, EVSEProcessing Finished.
+
+    Full PnC happy path over TLS: select Contract, PaymentDetails with a valid
+    contract chain to obtain the GenChallenge, then a signed AuthorizationReq
+    (ECDSA over the AuthorizationReq, signed with the MO contract leaf key) ->
+    OK / EVSEProcessing Finished.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    if iso_stack == "d20":
+        pytest.xfail(_D20_PNC_XFAIL)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+
+    ps, _ = await ev.payment_service_selection(
+        payment_option="Contract", selected_services=[{"ServiceID": 1}])
+    assert ps["msg"]["ResponseCode"] == "OK", \
+        f"PaymentServiceSelection(Contract) not OK: {ps}"
+
+    pd, _ = await ev.payment_details(
+        emaid=pki.emaid, certificate=pki.leaf_der_hex,
+        sub_certificates=pki.sub_ca_der_hex)
+    assert pd.get("name") == "PaymentDetailsRes" and \
+        pd["msg"]["ResponseCode"] == "OK", f"PaymentDetails not OK: {pd}"
+    gen_challenge = pd["msg"]["GenChallenge"]
+
+    decoded, _, polls = await ev.authorization_until_finished(
+        gen_challenge=gen_challenge, sign_key=pki.leaf_key_path,
+        sign_password=pki.leaf_key_password, auth_id="ID1")
+    assert decoded.get("name") == "AuthorizationRes", \
+        f"expected AuthorizationRes, got {decoded.get('name')}: {decoded}"
+    msg = decoded["msg"]
+    assert msg["ResponseCode"] == "OK", \
+        f"expected OK, got {msg['ResponseCode']}: {decoded}"
+    assert msg["EVSEProcessing"] == "Finished", \
+        f"expected EVSEProcessing Finished (after {polls} poll(s)), got " \
+        f"{msg['EVSEProcessing']}: {decoded}"
+    ev.record_value("PnC Authorization polls to EVSEProcessing=Finished", polls)
 
 
 async def test_tc_secc_cmn_vtb_authorization_003(conformance_ev):

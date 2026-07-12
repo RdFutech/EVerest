@@ -22,7 +22,7 @@ import time
 from .plc_link import PlcLink
 from .v2g import (
     SdpClient, V2gtpConnection, Iso2Session, iface_mac,
-    SECURITY_NO_TRANSPORT, TRANSPORT_TCP,
+    SECURITY_NO_TRANSPORT, SECURITY_TLS, TRANSPORT_TCP,
 )
 from .slac_messages import (
     Defs,
@@ -597,13 +597,16 @@ class ConformanceTestEv:
         logger.info("SDP response: %s", self.sdp_response)
         return self.sdp_response
 
-    async def v2g_connect(self, timeout_s=5.0):
+    async def v2g_connect(self, timeout_s=5.0, tls=False, tls_root=None):
         """Open the scoped TCP connection to the discovered SECC endpoint and
-        create the Iso2Session. Requires a prior sdp_discover()."""
+        create the Iso2Session. Requires a prior sdp_discover(). When tls=True
+        the connection is a TLS 1.2 session (server verified against tls_root);
+        PnC requires TLS -- EvseV2G only offers the Contract payment option on a
+        TLS connection."""
         assert self.sdp_response is not None, "call sdp_discover() first"
         conn = V2gtpConnection(self.sdp_response.addr, self.sdp_response.port,
                                self._ev_iface)
-        await asyncio.to_thread(conn.connect, timeout_s)
+        await asyncio.to_thread(conn.connect, timeout_s, tls, tls_root)
         self.v2g_conn = conn
         evcc_id = iface_mac(self._ev_iface)
         self.iso2 = Iso2Session(conn, self._exi, evcc_id)
@@ -687,15 +690,17 @@ class ConformanceTestEv:
         return decoded, latency
 
     async def payment_details(self, emaid="DE0ABC1234567890",
-                              certificate="3082", session_id=None,
-                              timeout_s=5.0, **overrides):
-        """Send PaymentDetailsReq (PnC only) -> (decoded_res, latency_s)."""
+                              certificate="3082", sub_certificates=None,
+                              session_id=None, timeout_s=5.0, **overrides):
+        """Send PaymentDetailsReq (PnC) -> (decoded_res, latency_s)."""
         return await asyncio.to_thread(
-            self.iso2.payment_details, emaid, certificate, session_id,
-            timeout_s, **overrides)
+            self.iso2.payment_details, emaid, certificate, sub_certificates,
+            session_id, timeout_s, **overrides)
 
     async def authorization(self, session_id=None, timeout_s=5.0, **overrides):
-        """Send a single AuthorizationReq -> (decoded_res, latency_s)."""
+        """Send a single AuthorizationReq -> (decoded_res, latency_s). PnC:
+        pass gen_challenge=/sign_key=/sign_password=/auth_id= (forwarded to the
+        Iso2Session) so the bridge signs the AuthorizationReq."""
         decoded, latency = await asyncio.to_thread(
             self.iso2.authorization, session_id, timeout_s, **overrides)
         self.record_measurement("AuthorizationRes response time", latency,
@@ -856,7 +861,8 @@ class ConformanceTestEv:
 
     # -- composite good-case procedure ------------------------------------
     async def good_case(self, up_to: str, run_id=DEFAULT_RUN_ID,
-                       cp_state="B", ac=False, ac_energy_transfer_mode="AC_three_phase_core"):
+                       cp_state="B", ac=False, ac_energy_transfer_mode="AC_three_phase_core",
+                       tls=False, tls_root=None):
         """Run the GoodCase procedure up to a given phase.
 
         Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
@@ -903,11 +909,14 @@ class ConformanceTestEv:
             return result
 
         # -- V2G phases (ISO 15118-4) --
-        result["sdp"] = await self.sdp_discover()
+        # PnC (tls=True): request the TLS SDP endpoint (security byte 0x00) so the
+        # SECC advertises its TLS port, then connect over TLS. eIM stays plain TCP.
+        result["sdp"] = await self.sdp_discover(
+            security=SECURITY_TLS if tls else SECURITY_NO_TRANSPORT)
         if up_to == "sdp":
             return result
 
-        await self.v2g_connect()
+        await self.v2g_connect(tls=tls, tls_root=tls_root)
         if up_to == "connected":
             return result
 

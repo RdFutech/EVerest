@@ -16,6 +16,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# OpenSSL (libcrypto) is used for the ISO 15118-2 Plug-and-Charge signing path
+# (SHA-256 + ECDSA over P-256), mirroring EvseV2G's crypto_openssl.cpp in the
+# sign direction.
+find_package(OpenSSL 3 REQUIRED)
+
 add_executable(exi_codec_bridge
   main.cpp
 )
@@ -24,6 +29,7 @@ target_link_libraries(exi_codec_bridge
   cbv2g::iso2
   cbv2g::exi_codec
   nlohmann_json::nlohmann_json
+  OpenSSL::Crypto
 )
 
 install(TARGETS exi_codec_bridge)

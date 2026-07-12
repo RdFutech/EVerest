@@ -226,13 +226,19 @@ class IsoImplementationStrategy(EverestConfigAdjustmentStrategy):
                                   "implementation_id": "main"}]}
         # DIN SPEC 70121 is DC-only; never offer it on an AC SUT config
         # (config-test-conformance-ac.yaml). ISO 15118-2 covers AC and DC.
-        is_ac = (cfg["active_modules"]["connector_1"]["config_module"]
-                 .get("charge_mode") == "AC")
+        connector_cfg = cfg["active_modules"]["connector_1"]["config_module"]
+        is_ac = connector_cfg.get("charge_mode") == "AC"
+        # PnC configs enable the Contract payment option; ISO 15118-2 PnC requires
+        # TLS (EvseV2G only offers Contract over a TLS connection). The TLS knobs
+        # differ per stack: EvseV2G uses tls_security; Evse15118D20 uses
+        # tls_negotiation_strategy (+ enforce_tls_1_3=False for the -2 TLS 1.2
+        # cipher). eIM configs keep TLS off (plain TCP).
+        pnc = bool(connector_cfg.get("payment_enable_contract", False))
         if self.implementation == "d20":
             module["module"] = "Evse15118D20"
             module["config_module"] = {
                 "device": EVSE_IFACE,
-                "tls_negotiation_strategy": "ENFORCE_NO_TLS",
+                "tls_negotiation_strategy": "ENFORCE_TLS" if pnc else "ENFORCE_NO_TLS",
                 "enforce_tls_1_3": False,
                 "supported_DIN70121": not is_ac,
                 "supported_ISO15118_2": True,
@@ -241,7 +247,8 @@ class IsoImplementationStrategy(EverestConfigAdjustmentStrategy):
             module["module"] = "EvseV2G"
             module["config_module"] = {
                 "device": EVSE_IFACE,
-                "tls_security": "prohibit",
+                "tls_security": "allow" if pnc else "prohibit",
+                "verify_contract_cert_chain": pnc,
                 "supported_DIN70121": False,
             }
         module["connections"] = security
@@ -265,6 +272,34 @@ def iso_implementation(request):
     """Yields the SECC HLC swap strategy; parametrizes each SLAC test over both
     the Evse15118D20 and the EvseV2G stacks."""
     return IsoImplementationStrategy(request.param)
+
+
+@pytest.fixture
+def iso_stack(iso_implementation):
+    """The SECC HLC stack under test for this parametrization ("d20"|"v2g").
+
+    Lets a TC branch on the stack, e.g. the PnC happy-path TCs xfail on d20
+    (libiso15118 PnC lands in part B) while asserting a pass on EvseV2G."""
+    return iso_implementation.implementation
+
+
+# ---------------------------------------------------------------------------
+# PnC PKI material (contract chain + V2G root for TLS)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="session")
+def pki(request):
+    """Resolve the MO contract PKI + V2G root used by the ISO 15118-2 PnC TCs.
+
+    Reads from the same installed certs dir the SUT (EvseSecurity) uses
+    (<everest-prefix>/etc/everest/certs), falling back to the in-tree
+    build/dist copy and repo config/certs. Skips PnC tests if unavailable."""
+    from harness.pki import ContractChain, resolve_certs_dir
+    everest_prefix = request.config.getoption("--everest-prefix")
+    certs_dir = resolve_certs_dir(everest_prefix)
+    if certs_dir is None:
+        pytest.skip("PnC PKI material (MO contract chain) not found under the "
+                    "everest prefix certs dir")
+    return ContractChain(certs_dir)
 
 
 # ---------------------------------------------------------------------------

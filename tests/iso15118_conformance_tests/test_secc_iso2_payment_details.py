@@ -30,16 +30,54 @@ pytestmark = [
     }),
 ]
 
+_D20_PNC_XFAIL = ("PnC not yet implemented in the Evse15118D20/libiso15118 SECC "
+                  "(part B); this happy-path PnC TC passes on EvseV2G.")
 
-async def test_tc_secc_cmn_vtb_payment_details_001():
+
+def _require_v2g(ev):
+    if not ev.has_v2g():
+        pics.skip_not_implemented(
+            "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+
+
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_001(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_001.
 
     Test objective: GoodCase; Test System sends PaymentDetailsReq with the current
     SessionID, a valid EMAID and contract certificate chain, and checks the SUT
     replies PaymentDetailsRes with the current SessionID, OK and a valid
     GenChallenge. PnC.
+
+    Runs against the PnC SUT config over TLS: select Contract, then send a
+    PaymentDetailsReq carrying the MO contract leaf + sub-CA chain and the eMAID
+    (== leaf CN) -> PaymentDetailsRes(OK) with a 16-byte GenChallenge.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    if iso_stack == "d20":
+        pytest.xfail(_D20_PNC_XFAIL)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+
+    ps, _ = await ev.payment_service_selection(
+        payment_option="Contract", selected_services=[{"ServiceID": 1}])
+    assert ps["msg"]["ResponseCode"] == "OK", \
+        f"PaymentServiceSelection(Contract) not OK: {ps}"
+
+    decoded, _ = await ev.payment_details(
+        emaid=pki.emaid, certificate=pki.leaf_der_hex,
+        sub_certificates=pki.sub_ca_der_hex)
+    assert decoded.get("name") == "PaymentDetailsRes", \
+        f"expected PaymentDetailsRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK, got {decoded['msg']['ResponseCode']}: {decoded}"
+    gen_challenge = decoded["msg"].get("GenChallenge", "")
+    challenge_len = len(bytes.fromhex(gen_challenge)) if gen_challenge else 0
+    assert challenge_len == 16, \
+        f"expected 16-byte GenChallenge, got {challenge_len} bytes: {decoded}"
+    ev.record_value("PaymentDetails GenChallenge length", challenge_len,
+                    "bytes", expected=16)
 
 
 async def test_tc_secc_cmn_vtb_payment_details_002():

@@ -20,6 +20,7 @@ messages, including the SupportedAppProtocol handshake, use V2GTP payload type
 
 import logging
 import socket
+import ssl
 import struct
 import time
 
@@ -189,11 +190,50 @@ class V2gtpConnection:
         self.ifindex = socket.if_nametoindex(ifname)
         self.sock = None
 
-    def connect(self, timeout_s=5.0):
+    def connect(self, timeout_s=5.0, tls=False, tls_root=None):
+        """Open the scoped TCP connection to the SECC endpoint.
+
+        When tls=True the TCP socket is wrapped in a TLS 1.2 client session that
+        matches the EvseV2G SECC server (cipher ECDHE-ECDSA-AES128-SHA256, TLS
+        1.3 disabled, server-auth only -- the contract certificate is handled
+        in-band in ISO 15118-2, so no TLS client certificate is presented). The
+        server certificate is verified against tls_root (the V2G root CA);
+        hostname verification is disabled (the SECC leaf CN is not the IPv6
+        link-local literal we connect to, as is normal for ISO 15118 TLS)."""
         sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         sock.settimeout(timeout_s)
+        if tls:
+            # The TLS ServerHello/Certificate flight is the first >~1.4 kB TCP
+            # transfer in the suite. Full-MSS (~1432 B) server->client segments
+            # are dropped by the receiver on these cb_plc TAP devices (GSO/offload
+            # on the virtual wire), so the handshake stalls with the server
+            # retransmitting an unacked segment forever. Clamp our advertised MSS
+            # so the SECC sends smaller segments that traverse the TAP intact.
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1000)
+            except OSError as exc:
+                logger.warning("could not set TCP_MAXSEG: %s", exc)
         # Link-local addresses require the scope id (sockaddr_in6.sin6_scope_id).
         sock.connect((self.addr, self.port, 0, self.ifindex))
+        if tls:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_REQUIRED if tls_root else ssl.CERT_NONE
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+            if tls_root:
+                ctx.load_verify_locations(tls_root)
+            # The ISO 15118-2 cipher suite falls below the default OpenSSL
+            # security level, so lower it for this test client.
+            try:
+                ctx.set_ciphers("ECDHE-ECDSA-AES128-SHA256:@SECLEVEL=0")
+            except ssl.SSLError:
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            # The SECC drives the handshake with second-scale internal waits; give
+            # it headroom (the per-message timeout is restored afterwards).
+            sock.settimeout(max(timeout_s, 20.0))
+            sock = ctx.wrap_socket(sock, server_hostname=None)
+            sock.settimeout(timeout_s)
         self.sock = sock
         return self
 
@@ -477,21 +517,44 @@ class Iso2Session:
         return decoded, time.monotonic() - t0
 
     def payment_details(self, emaid="DE0ABC1234567890", certificate="3082",
-                        session_id=None, timeout_s=5.0, **overrides):
-        """Send PaymentDetailsReq (PnC only) and return (decoded_res, latency_s).
-        Implemented for completeness; the eIM SUT's PaymentDetails TCs are N/A."""
-        body = {"PaymentDetailsReq": {"eMAID": emaid, "Certificate": certificate}}
+                        sub_certificates=None, session_id=None, timeout_s=5.0,
+                        **overrides):
+        """Send PaymentDetailsReq (PnC) and return (decoded_res, latency_s).
+
+        certificate is the contract leaf certificate as DER hex; sub_certificates
+        is a list of DER-hex intermediate (MO sub-CA) certificates, leaf-nearest
+        first, populating ContractSignatureCertChain.SubCertificates. On a valid
+        chain the SECC replies PaymentDetailsRes(OK) with a GenChallenge."""
+        req = {"eMAID": emaid, "Certificate": certificate}
+        if sub_certificates:
+            req["SubCertificates"] = list(sub_certificates)
+        body = {"PaymentDetailsReq": req}
         _deep_merge(body, overrides)
         t0 = time.monotonic()
         self.send_message(body, session_id=session_id)
         decoded, _ = self.expect(timeout_s)
         return decoded, time.monotonic() - t0
 
-    def authorization(self, session_id=None, timeout_s=5.0, **overrides):
+    def authorization(self, session_id=None, timeout_s=5.0, auth_id=None,
+                      gen_challenge=None, sign_key=None, sign_password="",
+                      **overrides):
         """Send a single AuthorizationReq and return (decoded_res, latency_s).
 
-        Defaults to eIM: an empty AuthorizationReq (no Id, no GenChallenge)."""
-        body = {"AuthorizationReq": {}}
+        eIM: an empty AuthorizationReq (no Id, no GenChallenge). PnC: pass
+        gen_challenge (the GenChallenge echoed from PaymentDetailsRes, hex str or
+        bytes) and sign_key (the contract leaf key path) + sign_password, so the
+        bridge fills Header.Signature over the AuthorizationReq. auth_id is the
+        signed element Id (defaults to "ID1" when signing)."""
+        req = {}
+        if auth_id is not None:
+            req["Id"] = auth_id
+        if gen_challenge is not None:
+            req["GenChallenge"] = (gen_challenge if isinstance(gen_challenge, str)
+                                   else bytes(gen_challenge).hex())
+        if sign_key is not None:
+            req.setdefault("Id", "ID1")
+            req["Sign"] = {"key_path": str(sign_key), "key_password": sign_password}
+        body = {"AuthorizationReq": req}
         _deep_merge(body, overrides)
         t0 = time.monotonic()
         self.send_message(body, session_id=session_id)
