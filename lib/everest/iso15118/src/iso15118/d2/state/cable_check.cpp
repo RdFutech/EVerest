@@ -72,6 +72,12 @@ Result CableCheck::feed(Event ev) {
         return {};
     }
 
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // CableCheckRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
+
     if (not cable_check_initiated) {
         m_ctx.feedback.signal(session::feedback::Signal::START_CABLE_CHECK);
         m_ctx.start_timeout(d20::TimeoutType::ONGOING, TIMEOUT_CABLE_CHECK_MS);

@@ -36,6 +36,12 @@ Result SessionStop::feed(Event ev) {
         return {};
     }
 
+    // The request is the expected type but must echo the assigned SessionID; a mismatch is answered with
+    // SessionStopRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
+
     const auto res = handle_request(*req, m_ctx.get_session_id());
     m_ctx.respond(res);
 

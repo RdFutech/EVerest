@@ -154,6 +154,12 @@ Result ChargeParameterDiscovery::feed(Event ev) {
         return {};
     }
 
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // ChargeParameterDiscoveryRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
+
     m_ctx.dc_charging = is_dc_mode(req->requested_energy_transfer_mode);
 
     forward_ev_limits(*req, m_ctx.dc_charging, m_ctx.feedback);

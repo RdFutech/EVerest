@@ -5,6 +5,7 @@
 #include <iso15118/d2/state/payment_service_selection.hpp>
 #include <iso15118/d2/state/session_stop.hpp>
 
+#include <iso15118/detail/d2/state/sequence_error.hpp>
 #include <iso15118/detail/d2/state/service_detail.hpp>
 #include <iso15118/detail/helper.hpp>
 
@@ -42,6 +43,12 @@ Result ServiceDetail::feed(Event ev) {
 
     const auto variant = m_ctx.pull_request();
     const auto req = variant->get<message_2::ServiceDetailRequest>();
+
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // ServiceDetailRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
 
     const auto res = handle_request(req, m_ctx.get_session_id(), m_ctx.session_config.charge_service_id);
     m_ctx.respond(res);

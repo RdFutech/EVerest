@@ -22,8 +22,6 @@ namespace iso15118::d2::state {
 
 namespace {
 
-constexpr auto SEQ_ERR = dt::ResponseCode::FAILED_SequenceError;
-
 // A minimally-populated DC_EVSEStatus that satisfies the DC_EVSEStatusType schema.
 dt::DC_EVSEStatus minimal_dc_evse_status() {
     dt::DC_EVSEStatus status;
@@ -50,14 +48,14 @@ dt::ChargeService minimal_charge_service(const Context& ctx) {
 
 } // namespace
 
-void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
+void respond_with_code(Context& ctx, const message_2::Variant& received, dt::ResponseCode code) {
     const auto& session_id = ctx.get_session_id();
 
     switch (received.get_type()) {
     case message_2::Type::SessionSetupReq: {
         message_2::SessionSetupResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.evse_id = ctx.session_config.evse_id;
         ctx.respond(res);
         return;
@@ -65,7 +63,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::ServiceDiscoveryReq: {
         message_2::ServiceDiscoveryResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.payment_option_list.push_back(dt::PaymentOption::ExternalPayment);
         res.charge_service = minimal_charge_service(ctx);
         ctx.respond(res);
@@ -74,7 +72,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::ServiceDetailReq: {
         message_2::ServiceDetailResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.service_id = ctx.session_config.charge_service_id;
         ctx.respond(res);
         return;
@@ -82,14 +80,14 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::PaymentServiceSelectionReq: {
         message_2::PaymentServiceSelectionResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         ctx.respond(res);
         return;
     }
     case message_2::Type::AuthorizationReq: {
         message_2::AuthorizationResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.evse_processing = dt::EVSEProcessing::Finished;
         ctx.respond(res);
         return;
@@ -97,7 +95,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::ChargeParameterDiscoveryReq: {
         message_2::ChargeParameterDiscoveryResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.evse_processing = dt::EVSEProcessing::Finished;
         ctx.respond(res);
         return;
@@ -105,7 +103,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::PowerDeliveryReq: {
         message_2::PowerDeliveryResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         // PowerDeliveryRes requires an EVSEStatus choice; the AC status is schema-valid for both.
         res.ac_evse_status = make_ac_evse_status();
         ctx.respond(res);
@@ -114,7 +112,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::ChargingStatusReq: {
         message_2::ChargingStatusResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.evse_id = ctx.session_config.evse_id;
         res.sa_schedule_tuple_id = ctx.sa_schedule_tuple_id;
         res.ac_evse_status = make_ac_evse_status();
@@ -124,7 +122,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::CableCheckReq: {
         message_2::CableCheckResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.dc_evse_status = minimal_dc_evse_status();
         res.evse_processing = dt::EVSEProcessing::Finished;
         ctx.respond(res);
@@ -133,7 +131,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::PreChargeReq: {
         message_2::PreChargeResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.dc_evse_status = minimal_dc_evse_status();
         res.evse_present_voltage = dt::to_physical_value(ctx.present_voltage, dt::Unit::V);
         ctx.respond(res);
@@ -142,7 +140,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::CurrentDemandReq: {
         message_2::CurrentDemandResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.dc_evse_status = minimal_dc_evse_status();
         res.evse_present_voltage = dt::to_physical_value(ctx.present_voltage, dt::Unit::V);
         res.evse_present_current = dt::to_physical_value(ctx.present_current, dt::Unit::A);
@@ -157,7 +155,7 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::WeldingDetectionReq: {
         message_2::WeldingDetectionResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         res.dc_evse_status = minimal_dc_evse_status();
         res.evse_present_voltage = dt::to_physical_value(ctx.present_voltage, dt::Unit::V);
         ctx.respond(res);
@@ -166,15 +164,30 @@ void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
     case message_2::Type::SessionStopReq: {
         message_2::SessionStopResponse res;
         res.header.session_id = session_id;
-        res.response_code = SEQ_ERR;
+        res.response_code = code;
         ctx.respond(res);
         return;
     }
     default:
         // Not a known request type (e.g. a response type or None); nothing valid to answer with.
-        ctx.log("cannot build a sequence-error response for received type id: %d", received.get_type());
+        ctx.log("cannot build a response for received type id: %d", received.get_type());
         return;
     }
+}
+
+void respond_sequence_error(Context& ctx, const message_2::Variant& received) {
+    respond_with_code(ctx, received, dt::ResponseCode::FAILED_SequenceError);
+}
+
+bool reject_unknown_session(Context& ctx, const message_2::Variant& received) {
+    if (received.get_session_id() == ctx.get_session_id()) {
+        return false;
+    }
+    // The received SessionID does not match the one assigned in SessionSetup: answer with the
+    // received-type response carrying FAILED_UnknownSession, then terminate the session.
+    respond_with_code(ctx, received, dt::ResponseCode::FAILED_UnknownSession);
+    ctx.session_stopped = true;
+    return true;
 }
 
 } // namespace iso15118::d2::state

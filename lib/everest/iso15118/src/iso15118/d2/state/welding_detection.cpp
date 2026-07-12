@@ -58,6 +58,12 @@ Result WeldingDetection::feed(Event ev) {
         return {};
     }
 
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // WeldingDetectionRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
+
     const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.present_voltage);
     m_ctx.respond(res);
 

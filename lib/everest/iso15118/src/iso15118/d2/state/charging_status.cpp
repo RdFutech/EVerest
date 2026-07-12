@@ -5,6 +5,7 @@
 #include <iso15118/d2/state/power_delivery.hpp>
 
 #include <iso15118/detail/d2/state/charging_status.hpp>
+#include <iso15118/detail/d2/state/sequence_error.hpp>
 #include <iso15118/detail/d2/state/state_helper.hpp>
 #include <iso15118/detail/helper.hpp>
 
@@ -52,6 +53,12 @@ Result ChargingStatus::feed(Event ev) {
 
     const auto variant = m_ctx.pull_request();
     const auto req = variant->get<message_2::ChargingStatusRequest>();
+
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // ChargingStatusRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
 
     if (first_response) {
         m_ctx.feedback.signal(session::feedback::Signal::CHARGE_LOOP_STARTED);

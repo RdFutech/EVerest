@@ -9,6 +9,7 @@
 #include <iso15118/message/dc_charge_loop.hpp>
 
 #include <iso15118/detail/d2/state/pre_charge.hpp>
+#include <iso15118/detail/d2/state/sequence_error.hpp>
 #include <iso15118/detail/d2/state/state_helper.hpp>
 #include <iso15118/detail/helper.hpp>
 
@@ -74,6 +75,12 @@ Result PreCharge::feed(Event ev) {
 
     const auto variant = m_ctx.pull_request();
     const auto req = variant->get<message_2::PreChargeRequest>();
+
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // PreChargeRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
 
     if (not pre_charge_initiated) {
         m_ctx.feedback.signal(session::feedback::Signal::PRE_CHARGE_STARTED);

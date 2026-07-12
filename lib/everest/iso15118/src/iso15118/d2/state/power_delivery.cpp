@@ -163,6 +163,12 @@ Result PowerDelivery::feed(Event ev) {
         return {};
     }
 
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // PowerDeliveryRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
+
     const bool is_dc = m_ctx.dc_charging;
 
     if (req->charge_progress == dt::ChargeProgress::Start) {

@@ -74,6 +74,12 @@ Result Authorization::feed(Event ev) {
         return {};
     }
 
+    // The request must echo the assigned SessionID [V2G2-388]; a mismatch is answered with
+    // AuthorizationRes/FAILED_UnknownSession and terminates the session.
+    if (reject_unknown_session(m_ctx, *variant)) {
+        return {};
+    }
+
     if (first_req_msg) {
         m_ctx.feedback.signal(session::feedback::Signal::REQUIRE_AUTH_EIM);
         m_ctx.start_timeout(d20::TimeoutType::ONGOING, TIMEOUT_EIM_ONGOING_MS);
