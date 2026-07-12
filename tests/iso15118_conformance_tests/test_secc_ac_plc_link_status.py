@@ -260,8 +260,17 @@ async def test_tc_secc_ac_vtb_plc_link_status_011():
 # ---------------------------------------------------------------------------
 # TC_SECC_AC_VTB_PLCLinkStatus_002/_003/_004/_008/_010/_012 -- V2G-session layer
 # ---------------------------------------------------------------------------
-_V2G_LAYER = ("requires the V2G-session test layer (planned with the ISO 15118-4 "
-              "test work)")
+_V2G_LAYER = (
+    "ISO 15118-3 physical link-status behaviour not observable in this SIL. "
+    "These TCs assert the SECC's logical-network teardown/re-detection on "
+    "pause/terminate plus physical signalling (+12 V held during the sleep "
+    "phase, CP State E/F, BCB-toggle detection, par_T_conn_resume timing, "
+    "CM_NW_STATS link-leave). This SUT keeps the PLC link MATCHED across a "
+    "SessionStop(Pause) (EvseSlac handle_dlink_pause is a no-op), so there is no "
+    "re-detection to observe, and the raw-SLAC harness has no instrumentation "
+    "for the +12 V level, CP-state timing or CM_NW_STATS. The observable "
+    "V2G-layer pause/resume (OK_OldSessionJoined) is covered by the "
+    "SessionSetup / ServiceDiscovery / ChargeParameterDiscovery pause TCs.")
 
 
 async def test_tc_secc_ac_vtb_plc_link_status_002():

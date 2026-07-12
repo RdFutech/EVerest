@@ -1077,6 +1077,122 @@ class ConformanceTestEv:
         result["session_stop_latency"] = ss_latency
         return result
 
+    # -- pause / resume (ISO 15118-2/-5 sleep-mode) -----------------------
+    async def pause(self, timeout_s=5.0, close_timeout_s=10.0, assert_ok=True):
+        """Send SessionStopReq(ChargingSession=Pause) at the current V2G state,
+        (optionally) assert SessionStopRes(OK), and observe the SUT tear down the
+        V2G session (TCP close). Returns (decoded_res, retained_session_id_bytes).
+
+        The SUT retains the SessionID of the paused session: libiso15118's d2
+        keeps the pause context by reference across the Session recreation, and
+        a later SessionSetupReq carrying this SessionID gets OK_OldSessionJoined.
+        The connection is closed here; call wake_and_resume() to re-join.
+
+        assert_ok=False returns the response without asserting OK so the caller
+        can gate a known deviation (the legacy EvseV2G stack rejects the pause
+        with ResponseCode FAILED). Even on a non-OK response the connection is
+        still torn down on our side.
+        """
+        retained = bytes(self.iso2.session_id)
+        decoded, _ = await self.session_stop(action="Pause", timeout_s=timeout_s)
+        ok = (decoded.get("name") == "SessionStopRes"
+              and decoded.get("msg", {}).get("ResponseCode") == "OK")
+        if assert_ok:
+            assert decoded.get("name") == "SessionStopRes", \
+                f"expected SessionStopRes, got {decoded.get('name')}: {decoded}"
+            assert decoded["msg"]["ResponseCode"] == "OK", \
+                f"SessionStop(Pause) not OK: {decoded['msg']['ResponseCode']}"
+        # On pause the SUT ends the V2G TCP session (oscillator off / logical
+        # network torn down). Observe the close best-effort, then drop our end.
+        if ok:
+            try:
+                await self.v2g_wait_closed(close_timeout_s)
+            except (TimeoutError, ConnectionError, OSError, ValueError):
+                pass
+        self.v2g_close()
+        return decoded, retained
+
+    async def wake(self, mode="bcb", sleep_s=3.0, pulses=3, pulse_ms=300,
+                   duty_timeout_s=30.0):
+        """Emulate the EV waking the paused SUT from its sleep phase.
+
+        ISO 15118-3 defines two EV-initiated wake mechanisms, distinguished by
+        the -4 pause TCs:
+          - "bcb"  : BCB toggle (PICS_CMN_CMN_WakeUp);
+          - "b1b2" : a CP B1<->B2 transition (PIXIT_CMN_CMN_WakeUp).
+        In this SIL the EVerest SUT implements only ONE wake path (EvseManager
+        ChargingPausedEV -> PrepareCharging on bcb_toggle_detected(), Charger.cpp)
+        and there is no true HomePlug BCB signalling path -- the EV's only
+        control-pilot actuator is ev_bsp set_cp_state, and cb_tandem_sim maps EV
+        CP state directly to the SECC BSP event. A BCB toggle and a B1/B2
+        transition are therefore both realised here as EV-initiated CP B<->C
+        pulses (B->C = CarRequestedPower, counted as a BCB pulse while the SECC
+        PWM is off). The virtual CP wire cannot physically distinguish the two
+        wake modes, but the observable V2G-layer resume (a fresh SDP/SessionSetup
+        joining the retained SessionID -> OK_OldSessionJoined) -- which is what
+        these SECC pause TCs assert -- is identical for both, so ``mode`` is
+        accepted for TC provenance and documented rather than behaviourally split.
+
+        On Pause the SUT keeps the PLC link MATCHED (EvseSlac handle_dlink_pause
+        is a no-op) and drops the CP PWM to X1 for the sleep phase; no fresh SLAC
+        match is needed. We wait out ``sleep_s`` (oscillator off), then apply
+        ``pulses`` B->C->B toggles (>=3 => bcb_toggle_detected fires immediately),
+        which returns EvseManager to PrepareCharging and re-applies the 5% HLC
+        PWM. Waits for that 5% PWM to reappear before returning.
+        """
+        # Sleep phase: the SUT has already dropped PWM to X1 (oscillator off) on
+        # entering ChargingPausedEV; the EV stays plugged at CP B. Just dwell.
+        await asyncio.sleep(sleep_s)
+        # Wake: BCB toggle -- pulse CP B->C->B while the SECC PWM is off. The
+        # EvseManager counts >=3 pulses (or a >=3.7 s train) as a wake.
+        step = pulse_ms / 1000.0
+        for _ in range(pulses):
+            await self.set_cp_state("C")
+            await asyncio.sleep(step)
+            await self.set_cp_state("B")
+            await asyncio.sleep(step)
+        # SUT re-arms PWM once it re-enters PrepareCharging: the 5% HLC signal on
+        # DC (and AC-HLC) or, on some AC configs, a nominal PWM. Accept any active
+        # PWM (excludes X1=100% and the E/F 0% step) as "awake".
+        await self._wait_for_pwm_active(timeout_s=duty_timeout_s)
+
+    async def _wait_for_pwm_active(self, timeout_s=30.0, lo=4.0, hi=97.0):
+        """Wait until the SUT drives an ACTIVE CP PWM duty (in [lo, hi] %),
+        i.e. it has left X1 (100%) / the sleep phase and re-armed HLC signalling.
+        Returns the observed duty."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            d = self.duty
+            if d is not None and lo <= d <= hi:
+                return d
+            await asyncio.sleep(0.1)
+        raise TimeoutError(
+            f"active CP PWM duty in [{lo},{hi}]% not observed within "
+            f"{timeout_s}s (last={self.duty})")
+
+    async def wake_and_resume(self, previous_session_id, wake="bcb",
+                              tls=False, tls_root=None, sleep_s=3.0,
+                              timeout_s=5.0):
+        """Resume a paused session end-to-end: wake the SUT (BCB toggle / B1-B2
+        CP transition), then a fresh SDP -> TCP -> SupportedAppProtocol ->
+        SessionSetup carrying ``previous_session_id`` (no fresh SLAC match -- the
+        PLC link stays MATCHED across a Pause). Returns the decoded
+        SessionSetupRes. The caller asserts the ResponseCode (OK_OldSessionJoined
+        when previous_session_id is the retained id; OK_NewSessionEstablished for
+        a new or zero id) and may then continue the sequence on the resumed
+        session (service_discovery / charge_parameter_discovery / ...).
+
+        ``wake`` selects the emulated wake mechanism ("bcb" | "b1b2"), see wake().
+        """
+        await self.wake(mode=wake, sleep_s=sleep_s)
+        await self.sdp_discover(
+            security=SECURITY_TLS if tls else SECURITY_NO_TRANSPORT)
+        await self.v2g_connect(tls=tls, tls_root=tls_root)
+        await self.supported_app_protocol()
+        decoded, _ = await self.session_setup(session_id=previous_session_id,
+                                              timeout_s=timeout_s)
+        return decoded
+
     # -- PnC (Plug-and-Charge) preconditions ------------------------------
     async def pnc_contract_selected(self, pki):
         """PnC precondition: run the GoodCase up to ServiceDiscovery over TLS,

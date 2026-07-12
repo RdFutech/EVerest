@@ -140,3 +140,31 @@ def skip_not_applicable(reason: str):
 def skip_not_implemented(reason: str):
     """Runtime skip for TCs needing not-yet-built infrastructure."""
     pytest.skip(f"NOT IMPLEMENTED: {reason}")
+
+
+# ---------------------------------------------------------------------------
+# Pause/resume: legacy-stack deviation gate
+# ---------------------------------------------------------------------------
+def xfail_if_pause_unsupported(iso_stack: str, session_stop_res: dict):
+    """Known-deviation gate for the ISO 15118-2 pause/resume TCs.
+
+    ISO 15118-2 pause/resume (SessionStopReq(ChargingSession=Pause) ->
+    OK_OldSessionJoined on resume) is implemented on the Evse15118D20
+    (libiso15118) SECC stack. The legacy EvseV2G stack does NOT implement it:
+    it answers SessionStopReq(ChargingSession=Pause) with ResponseCode FAILED.
+
+    Call this right after the pause SessionStopRes with the decoded response.
+    On the v2g stack, when the SUT rejected the pause, it xfails the TC with a
+    precise reason (so the pause/resume TC still records a per-TC row and passes
+    on the compliant d20 stack). On the d20 stack it is a no-op.
+    """
+    if iso_stack != "v2g":
+        return
+    msg = (session_stop_res or {}).get("msg", {}) if session_stop_res else {}
+    code = msg.get("ResponseCode")
+    if code != "OK":
+        pytest.xfail(
+            "EvseV2G (legacy) does not implement ISO 15118-2 pause/resume: "
+            f"SessionStopReq(ChargingSession=Pause) answered ResponseCode="
+            f"{code!r} (expected OK). Pause/resume is implemented on the "
+            "Evse15118D20 (libiso15118) SECC stack.")

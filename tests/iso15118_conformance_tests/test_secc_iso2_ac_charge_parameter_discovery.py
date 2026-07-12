@@ -119,6 +119,35 @@ async def _cpd_happy(ev, **cpd_overrides):
     _assert_cpd_finished(ev, decoded, polls)
 
 
+async def _resume_then_cpd(ev, iso_stack, wake):
+    """Body of the AC ChargeParameterDiscovery pause/resume TCs: GoodCase through
+    SessionSetup, SessionStop(Pause), wake (BCB toggle / B1-B2 CP transition),
+    rejoin the retained SessionID (OK_OldSessionJoined), re-drive the negotiation
+    sequence, then a valid AC ChargeParameterDiscoveryReq -> Finished + valid
+    SAScheduleList + AC_EVSEChargeParameter. xfails on the legacy v2g stack."""
+    _require_v2g(ev)
+    setup = await ev.good_case(up_to="session", ac=True)
+    assert setup["session_res"]["msg"]["ResponseCode"] \
+        == "OK_NewSessionEstablished", \
+        f"SessionSetup precondition not OK: {setup['session_res']}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    res, paused_id = await ev.pause(assert_ok=False)
+    pics.xfail_if_pause_unsupported(iso_stack, res)
+    assert res.get("name") == "SessionStopRes" and \
+        res["msg"]["ResponseCode"] == "OK", f"SessionStop(Pause) not OK: {res}"
+    joined = await ev.wake_and_resume(previous_session_id=paused_id, wake=wake)
+    assert joined.get("name") == "SessionSetupRes" and \
+        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        f"resume did not join the paused session: {joined}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    await ev.authorization_until_finished()
+    decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
+        energy_transfer_mode=AC_MODE)
+    _assert_cpd_finished(ev, decoded, polls)
+
+
 # ---------------------------------------------------------------------------
 # AC 001 -- primary happy path
 # ---------------------------------------------------------------------------
@@ -396,9 +425,28 @@ def _make_deferred(ordinal, reason):
     return _tc
 
 
+# Pause/resume wake mechanism per ordinal (mirrors the DC scheme):
+# 007/011/017-022 wake by BCB toggle, 029-036 wake by a B1/B2 CP transition.
+_PAUSE_BCB = {"007", "011", "017", "018", "019", "020", "021", "022"}
+
+
+def _make_pause_tc(ordinal, wake):
+    async def _tc(conformance_ev, iso_stack):
+        await _resume_then_cpd(conformance_ev, iso_stack, wake)
+    _tc.__name__ = f"test_tc_secc_ac_vtb_charge_parameter_discovery_{ordinal}"
+    _kind = "BCB toggle" if wake == "bcb" else "B1/B2 transition"
+    _tc.__doc__ = (
+        f"TC_SECC_AC_VTB_ChargeParameterDiscovery_{ordinal}.\n\n"
+        f"    Test objective: pause/resume ({_kind}); GoodCase -> "
+        f"SessionStop(Pause) -> sleep -> wake -> resume -> "
+        f"ChargeParameterDiscoveryReq reusing the paused session's "
+        f"SAScheduleTuple. AC config.")
+    return _tc
+
+
 for _ord in _RENEG_ORDINALS:
     globals()[f"test_tc_secc_ac_vtb_charge_parameter_discovery_{_ord}"] = \
         _make_deferred(_ord, _RENEG_DEFERRED)
 for _ord in _PAUSE_ORDINALS:
     globals()[f"test_tc_secc_ac_vtb_charge_parameter_discovery_{_ord}"] = \
-        _make_deferred(_ord, _PAUSE_DEFERRED)
+        _make_pause_tc(_ord, "bcb" if _ord in _PAUSE_BCB else "b1b2")

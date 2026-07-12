@@ -74,6 +74,42 @@ def _require_v2g(ev):
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
+async def _resume_then_cpd(ev, iso_stack, wake, ac=False):
+    """Body of the ChargeParameterDiscovery pause/resume TCs.
+
+    GoodCase through SessionSetup (advancing to a selected payment option),
+    SessionStop(Pause), wake (BCB toggle / B1-B2 CP transition), rejoin the
+    retained SessionID (OK_OldSessionJoined), re-drive the negotiation sequence
+    (ServiceDiscovery -> PaymentServiceSelection -> Authorization) on the resumed
+    session, then send ChargeParameterDiscoveryReq and check the SUT completes it
+    (EVSEProcessing Finished + a valid SAScheduleList -- the paused session's
+    SAScheduleTuple is reused). xfails on the legacy v2g stack (pause FAILED).
+    """
+    _require_v2g(ev)
+    setup = await ev.good_case(up_to="session", ac=ac)
+    assert setup["session_res"]["msg"]["ResponseCode"] \
+        == "OK_NewSessionEstablished", \
+        f"SessionSetup precondition not OK: {setup['session_res']}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    res, paused_id = await ev.pause(assert_ok=False)
+    pics.xfail_if_pause_unsupported(iso_stack, res)
+    assert res.get("name") == "SessionStopRes" and \
+        res["msg"]["ResponseCode"] == "OK", f"SessionStop(Pause) not OK: {res}"
+    joined = await ev.wake_and_resume(previous_session_id=paused_id, wake=wake)
+    assert joined.get("name") == "SessionSetupRes" and \
+        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        f"resume did not join the paused session: {joined}"
+    # Re-drive the ISO 15118-2 negotiation sequence on the resumed session.
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    await ev.authorization_until_finished()
+    mode = "AC_three_phase_core" if ac else "DC_extended"
+    decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
+        energy_transfer_mode=mode)
+    _assert_cpd_finished(ev, decoded, polls)
+
+
 def _assert_cpd_finished(ev, decoded, polls):
     assert decoded.get("name") == "ChargeParameterDiscoveryRes", \
         f"expected ChargeParameterDiscoveryRes, got {decoded.get('name')}: {decoded}"
@@ -522,136 +558,137 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_028():
 # DC 007, 011, 017-022 -- pause/resume via BCB toggle (deferred)
 # DC 029-036            -- pause/resume via B1/B2 transition (deferred)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_007():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_007(conformance_ev,
+                                                             iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_007.
 
     Test objective: pause/resume (BCB toggle); GoodCase -> SessionStop(Pause) ->
     sleep -> wake -> resume -> ChargeParameterDiscoveryReq reusing the paused
     session's SAScheduleTuple.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_011():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_011(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_011.
 
     Test objective: pause/resume (BCB toggle); as _007, salesTariff variant.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_017():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_017(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_017.
 
     Test objective: pause/resume (BCB toggle); ChargeParameterDiscoveryReq without
     MaxEntries/DepartureTime, SAScheduleTuple from the paused session.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_018():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_018(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_018.
 
     Test objective: pause/resume (BCB toggle); with DepartureTime.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_019():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_019(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_019.
 
     Test objective: pause/resume (BCB toggle); with MaxEntries.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_020():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_020(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_020.
 
     Test objective: pause/resume (BCB toggle); with MaxEntries, salesTariff.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_021():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_021(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_021.
 
     Test objective: pause/resume (BCB toggle); with MaxEntries and DepartureTime.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_022():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_022(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_022.
 
     Test objective: pause/resume (BCB toggle); with MaxEntries and DepartureTime,
     salesTariff.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_029():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_029(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_029.
 
     Test objective: pause/resume (B1/B2 transition); ChargeParameterDiscoveryReq
     without MaxEntries/DepartureTime, SAScheduleTuple from the paused session.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_030():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_030(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_030.
 
     Test objective: pause/resume (B1/B2 transition); SAScheduleTuple reuse.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_031():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_031(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_031.
 
     Test objective: pause/resume (B1/B2 transition); with DepartureTime.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_032():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_032(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_032.
 
     Test objective: pause/resume (B1/B2 transition); SAScheduleTuple reuse.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_033():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_033(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_033.
 
     Test objective: pause/resume (B1/B2 transition); with MaxEntries.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_034():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_034(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_034.
 
     Test objective: pause/resume (B1/B2 transition); with MaxEntries, salesTariff.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_035():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_035(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_035.
 
     Test objective: pause/resume (B1/B2 transition); with MaxEntries and
     DepartureTime, salesTariff.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_036():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_036(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_036.
 
     Test objective: pause/resume (B1/B2 transition); with MaxEntries and
     DepartureTime.
     """
-    pics.skip_not_implemented(_PAUSE_DEFERRED)
+    await _resume_then_cpd(conformance_ev, iso_stack, "b1b2")

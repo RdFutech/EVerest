@@ -327,8 +327,17 @@ async def test_tc_secc_cmn_vtb_plc_link_status_005(conformance_ev):
 # CP pilot / duty-cycle observation that the current SLAC-only rig does not
 # provide. Runtime-gated NOT IMPLEMENTED so they appear as NOT RUN rows.
 _DC_NOT_IMPLEMENTED = (
-    "requires the V2G-session test layer (SessionStop pause/terminate, SDP, "
-    "BCB-toggle wake-up) planned with the ISO 15118-4 test work")
+    "ISO 15118-3 physical link-status behaviour not observable in this SIL. "
+    "These TCs assert the SECC's logical-network teardown and re-detection on "
+    "pause/terminate plus the associated physical signalling (+12 V held during "
+    "the sleep phase, CP State E/F for T_step_EF, par_T_conn_resume / "
+    "par_SECC_T_step_X1 timing, the CM_NW_STATS link-leave sequence). This SUT "
+    "keeps the PLC link MATCHED across a SessionStop(Pause) -- EvseSlac "
+    "handle_dlink_pause is a no-op -- so there is no logical-network re-detection "
+    "to observe, and the raw-SLAC harness has no instrumentation for the +12 V "
+    "level, CP-state timing or CM_NW_STATS. The observable V2G-layer pause/resume "
+    "(SessionStop(Pause) -> BCB/B1-B2 wake -> OK_OldSessionJoined) IS now covered "
+    "by the SessionSetup / ServiceDiscovery / ChargeParameterDiscovery pause TCs.")
 
 
 async def test_tc_secc_dc_vtb_plc_link_status_001():

@@ -39,11 +39,62 @@ TCP_TERMINATION_S = 5.0
 V2G_SEQUENCE_TIMEOUT_S = 60.0
 V2G_COMM_SETUP_TIMEOUT_S = 20.0
 
+# SessionID variants a resume SessionSetupReq carries: the retained (paused) id
+# joins the old session; a different non-zero id or the all-zero id starts a new
+# one (SUT assigns a fresh id, OK_NewSessionEstablished).
+NEW_SESSION_ID = bytes.fromhex("a1b2c3d4e5f60718")
+ZERO_SESSION_ID = b"\x00" * 8
+AC_CONFIG = "config-test-conformance-ac.yaml"
+
 
 def _require_v2g(ev):
     if not ev.has_v2g():
         pics.skip_not_implemented(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+
+
+async def _pause_after_session_setup(ev, iso_stack, ac=False):
+    """Pause/resume precondition shared by the SessionSetup pause TCs: run the
+    GoodCase through SessionSetup, advance to a selected payment option, then
+    SessionStop(ChargingSession=Pause). Returns the retained (paused) SessionID
+    bytes. xfails on the legacy v2g stack (which rejects the pause with FAILED).
+    """
+    setup = await ev.good_case(up_to="session", ac=ac)
+    assert setup["session_res"]["msg"]["ResponseCode"] \
+        == "OK_NewSessionEstablished", \
+        f"SessionSetup precondition not OK_NewSessionEstablished: {setup['session_res']}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    res, paused_id = await ev.pause(assert_ok=False)
+    pics.xfail_if_pause_unsupported(iso_stack, res)
+    assert res.get("name") == "SessionStopRes" and \
+        res["msg"]["ResponseCode"] == "OK", \
+        f"SessionStop(Pause) not OK: {res}"
+    return paused_id
+
+
+def _assert_old_session_joined(decoded, paused_id):
+    assert decoded.get("name") == "SessionSetupRes", \
+        f"expected SessionSetupRes, got {decoded.get('name')}: {decoded}"
+    msg = decoded["msg"]
+    assert msg["ResponseCode"] == "OK_OldSessionJoined", \
+        f"expected OK_OldSessionJoined, got {msg['ResponseCode']}"
+    assert bytes.fromhex(decoded["session_id"]) == paused_id, \
+        f"resumed SessionID {decoded['session_id']} != paused {paused_id.hex()}"
+
+
+def _assert_new_session(decoded, paused_id=None):
+    assert decoded.get("name") == "SessionSetupRes", \
+        f"expected SessionSetupRes, got {decoded.get('name')}: {decoded}"
+    msg = decoded["msg"]
+    assert msg["ResponseCode"] == "OK_NewSessionEstablished", \
+        f"expected OK_NewSessionEstablished, got {msg['ResponseCode']}"
+    new_id = bytes.fromhex(decoded["session_id"])
+    assert any(b != 0 for b in new_id), \
+        f"SessionSetupRes must carry a new non-zero SessionID, got {new_id.hex()}"
+    if paused_id is not None:
+        assert new_id != paused_id, \
+            "a new session must not reuse the paused SessionID"
 
 
 # ---------------------------------------------------------------------------
@@ -161,123 +212,177 @@ async def test_tc_secc_cmn_vtb_session_setup_004(conformance_ev):
 # Runtime skip_not_implemented (first statement, no conformance_ev boot) keeps
 # each as a proper NOT RUN row in the conformance report.
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_session_setup_001():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_session_setup_001(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_SessionSetup_001.
 
     Test objective: pause/resume; GoodCase -> SessionStop(Pause) -> sleep phase
     -> wake (BCB toggle) -> resume -> SessionSetup with the previous SessionID,
     expecting OK_OldSessionJoined. AC config.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack, ac=True)
+    decoded = await ev.wake_and_resume(previous_session_id=paused_id, wake="bcb")
+    _assert_old_session_joined(decoded, paused_id)
 
 
-async def test_tc_secc_ac_vtb_session_setup_002():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_session_setup_002(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_SessionSetup_002.
 
     Test objective: pause/resume; as _001 but resume with a NEW SessionID,
     expecting OK_NewSessionEstablished (wake by BCB toggle). AC config.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack, ac=True)
+    decoded = await ev.wake_and_resume(previous_session_id=NEW_SESSION_ID,
+                                       wake="bcb")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_ac_vtb_session_setup_003():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_session_setup_003(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_SessionSetup_003.
 
     Test objective: pause/resume; as _001 but resume with SessionID 0, expecting
     OK_NewSessionEstablished (wake by BCB toggle). AC config.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack, ac=True)
+    decoded = await ev.wake_and_resume(previous_session_id=ZERO_SESSION_ID,
+                                       wake="bcb")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_ac_vtb_session_setup_004():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_session_setup_004(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_SessionSetup_004.
 
     Test objective: pause/resume; resume with the previous SessionID (wake by a
     B1/B2 transition), expecting OK_OldSessionJoined. AC config.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack, ac=True)
+    decoded = await ev.wake_and_resume(previous_session_id=paused_id,
+                                       wake="b1b2")
+    _assert_old_session_joined(decoded, paused_id)
 
 
-async def test_tc_secc_ac_vtb_session_setup_005():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_session_setup_005(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_SessionSetup_005.
 
     Test objective: pause/resume; resume with a NEW SessionID (wake by a B1/B2
     transition), expecting OK_NewSessionEstablished. AC config.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack, ac=True)
+    decoded = await ev.wake_and_resume(previous_session_id=NEW_SESSION_ID,
+                                       wake="b1b2")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_ac_vtb_session_setup_006():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_session_setup_006(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_SessionSetup_006.
 
     Test objective: pause/resume; resume with SessionID 0 (wake by a B1/B2
     transition), expecting OK_NewSessionEstablished. AC config.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack, ac=True)
+    decoded = await ev.wake_and_resume(previous_session_id=ZERO_SESSION_ID,
+                                       wake="b1b2")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_dc_vtb_session_setup_001():
+async def test_tc_secc_dc_vtb_session_setup_001(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_SessionSetup_001.
 
     Test objective: pause/resume; GoodCase -> SessionStop(Pause) -> sleep phase
     -> wake (BCB toggle) -> resume -> SessionSetup with the previous SessionID,
     expecting OK_OldSessionJoined.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack)
+
+    # Wake (BCB toggle) -> resume -> SessionSetup(previous SessionID).
+    decoded = await ev.wake_and_resume(previous_session_id=paused_id, wake="bcb")
+    _assert_old_session_joined(decoded, paused_id)
 
 
-async def test_tc_secc_dc_vtb_session_setup_002():
+async def test_tc_secc_dc_vtb_session_setup_002(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_SessionSetup_002.
 
     Test objective: pause/resume; as _001 but resume with a NEW SessionID,
     expecting OK_NewSessionEstablished (wake by BCB toggle).
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack)
+    decoded = await ev.wake_and_resume(previous_session_id=NEW_SESSION_ID,
+                                       wake="bcb")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_dc_vtb_session_setup_003():
+async def test_tc_secc_dc_vtb_session_setup_003(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_SessionSetup_003.
 
     Test objective: pause/resume; as _001 but resume with SessionID 0, expecting
     OK_NewSessionEstablished (wake by BCB toggle).
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack)
+    decoded = await ev.wake_and_resume(previous_session_id=ZERO_SESSION_ID,
+                                       wake="bcb")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_dc_vtb_session_setup_004():
+async def test_tc_secc_dc_vtb_session_setup_004(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_SessionSetup_004.
 
     Test objective: pause/resume; resume with the previous SessionID (wake by a
     B1/B2 transition), expecting OK_OldSessionJoined.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack)
+    decoded = await ev.wake_and_resume(previous_session_id=paused_id,
+                                       wake="b1b2")
+    _assert_old_session_joined(decoded, paused_id)
 
 
-async def test_tc_secc_dc_vtb_session_setup_005():
+async def test_tc_secc_dc_vtb_session_setup_005(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_SessionSetup_005.
 
     Test objective: pause/resume; resume with a NEW SessionID (wake by a B1/B2
     transition), expecting OK_NewSessionEstablished.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack)
+    decoded = await ev.wake_and_resume(previous_session_id=NEW_SESSION_ID,
+                                       wake="b1b2")
+    _assert_new_session(decoded, paused_id)
 
 
-async def test_tc_secc_dc_vtb_session_setup_006():
+async def test_tc_secc_dc_vtb_session_setup_006(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_SessionSetup_006.
 
     Test objective: pause/resume; resume with SessionID 0 (wake by a B1/B2
     transition), expecting OK_NewSessionEstablished.
     """
-    pics.skip_not_implemented(
-        "SessionSetup pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    ev = conformance_ev
+    _require_v2g(ev)
+    paused_id = await _pause_after_session_setup(ev, iso_stack)
+    decoded = await ev.wake_and_resume(previous_session_id=ZERO_SESSION_ID,
+                                       wake="b1b2")
+    _assert_new_session(decoded, paused_id)

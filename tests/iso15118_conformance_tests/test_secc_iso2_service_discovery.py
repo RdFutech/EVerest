@@ -70,10 +70,37 @@ _NO_CLOSE_DEVIATION = (
     "expects the session to be terminated. Observed on the EvseV2G stack.")
 
 
+AC_CONFIG = "config-test-conformance-ac.yaml"
+
+
 def _require_v2g(ev):
     if not ev.has_v2g():
         pics.skip_not_implemented(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+
+
+async def _resume_paused_session(ev, iso_stack, wake, ac=False):
+    """Pause/resume precondition: GoodCase through SessionSetup (advancing to a
+    selected payment option), SessionStop(Pause), then wake and rejoin the
+    retained SessionID (OK_OldSessionJoined). Leaves the resumed session
+    positioned to send the next request. Returns the retained SessionID bytes.
+    xfails on the legacy v2g stack (which rejects the pause with FAILED)."""
+    setup = await ev.good_case(up_to="session", ac=ac)
+    assert setup["session_res"]["msg"]["ResponseCode"] \
+        == "OK_NewSessionEstablished", \
+        f"SessionSetup precondition not OK: {setup['session_res']}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    res, paused_id = await ev.pause(assert_ok=False)
+    pics.xfail_if_pause_unsupported(iso_stack, res)
+    assert res.get("name") == "SessionStopRes" and \
+        res["msg"]["ResponseCode"] == "OK", f"SessionStop(Pause) not OK: {res}"
+    decoded = await ev.wake_and_resume(previous_session_id=paused_id, wake=wake)
+    assert decoded.get("name") == "SessionSetupRes" and \
+        decoded["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        f"resume did not join the paused session: {decoded}"
+    assert bytes.fromhex(decoded["session_id"]) == paused_id
+    return paused_id
 
 
 # ---------------------------------------------------------------------------
@@ -196,41 +223,59 @@ async def test_tc_secc_cmn_vtb_service_discovery_004(conformance_ev):
 # and SUT pause/sleep support (PICS_SECC_CMN_Pause + PICS_CMN_CMN_CombinedTesting),
 # a known hard area; deferred. AC additionally needs the AC SUT config.
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_service_discovery_001():
+async def _resume_then_service_discovery(ev, iso_stack, wake, ac=False):
+    """Shared body of the ServiceDiscovery pause/resume TCs: rejoin the paused
+    session, then send ServiceDiscoveryReq and check the resumed session still
+    offers the ChargeService and PaymentOptionList."""
+    _require_v2g(ev)
+    paused_id = await _resume_paused_session(ev, iso_stack, wake, ac=ac)
+    decoded, _ = await ev.service_discovery()
+    assert decoded.get("name") == "ServiceDiscoveryRes", \
+        f"expected ServiceDiscoveryRes, got {decoded.get('name')}: {decoded}"
+    msg = decoded["msg"]
+    assert msg["ResponseCode"] == "OK", \
+        f"expected OK, got {msg['ResponseCode']}"
+    assert msg.get("ChargeService"), \
+        "resumed ServiceDiscoveryRes must still offer the ChargeService"
+    assert msg.get("PaymentOptionList"), \
+        "resumed ServiceDiscoveryRes must still offer the PaymentOptionList"
+
+
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_service_discovery_001(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_ServiceDiscovery_001.
 
     Test objective: pause/resume; GoodCase -> SessionStop(Pause) -> sleep phase
     -> wake (BCB toggle) -> resume -> ServiceDiscovery, expecting the
     PaymentOption/ChargeService selected in the previous (paused) session. AC config.
     """
-    pics.skip_not_implemented(
-        "ServiceDiscovery pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    await _resume_then_service_discovery(conformance_ev, iso_stack, "bcb",
+                                         ac=True)
 
 
-async def test_tc_secc_ac_vtb_service_discovery_002():
+@pytest.mark.everest_core_config(AC_CONFIG)
+async def test_tc_secc_ac_vtb_service_discovery_002(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_ServiceDiscovery_002.
 
     Test objective: pause/resume; as _001 but wake by a B1/B2 transition. AC config.
     """
-    pics.skip_not_implemented(
-        "ServiceDiscovery pause/resume: cross-layer SLAC + SUT sleep-mode + AC config")
+    await _resume_then_service_discovery(conformance_ev, iso_stack, "b1b2",
+                                         ac=True)
 
 
-async def test_tc_secc_dc_vtb_service_discovery_001():
+async def test_tc_secc_dc_vtb_service_discovery_001(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ServiceDiscovery_001.
 
     Test objective: pause/resume; GoodCase -> SessionStop(Pause) -> sleep phase
     -> wake (BCB toggle) -> resume -> ServiceDiscovery, expecting the previously
     paused session's PaymentOption/ChargeService.
     """
-    pics.skip_not_implemented(
-        "ServiceDiscovery pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    await _resume_then_service_discovery(conformance_ev, iso_stack, "bcb")
 
 
-async def test_tc_secc_dc_vtb_service_discovery_002():
+async def test_tc_secc_dc_vtb_service_discovery_002(conformance_ev, iso_stack):
     """TC_SECC_DC_VTB_ServiceDiscovery_002.
 
     Test objective: pause/resume; as DC _001 but wake by a B1/B2 transition.
     """
-    pics.skip_not_implemented(
-        "ServiceDiscovery pause/resume: cross-layer SLAC + SUT sleep-mode support")
+    await _resume_then_service_discovery(conformance_ev, iso_stack, "b1b2")
