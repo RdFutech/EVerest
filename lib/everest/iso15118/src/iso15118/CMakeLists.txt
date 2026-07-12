@@ -108,6 +108,7 @@ target_sources(iso15118
         d2/ev/state/session_stop.cpp
 
         # d2 (ISO 15118-2) SECC state machine
+        d2/state/sequence_error.cpp
         d2/state/session_setup.cpp
         d2/state/service_discovery.cpp
         d2/state/service_detail.cpp

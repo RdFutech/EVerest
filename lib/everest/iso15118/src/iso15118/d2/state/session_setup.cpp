@@ -7,6 +7,7 @@
 
 #include <iso15118/d2/state/service_discovery.hpp>
 
+#include <iso15118/detail/d2/state/sequence_error.hpp>
 #include <iso15118/detail/d2/state/session_setup.hpp>
 #include <iso15118/detail/helper.hpp>
 
@@ -56,12 +57,8 @@ Result SessionSetup::feed(Event ev) {
     const auto req = variant->get_if<message_2::SessionSetupRequest>();
     if (req == nullptr) {
         m_ctx.log("expected SessionSetupReq! But code type id: %d", variant->get_type());
-        // NOTE: per [V2G2-539] the SECC must answer an out-of-sequence request
-        // with the response *corresponding to the received request type* (e.g.
-        // ServiceDiscoveryRes) carrying FAILED_SequenceError, then close. That
-        // received-type error-response mechanism (shared across all states and
-        // response types) is handled as a dedicated follow-up wave; today the
-        // session is just stopped.
+        // [V2G2-539]: answer with the received-type response carrying FAILED_SequenceError, then close.
+        respond_sequence_error(m_ctx, *variant);
         m_ctx.session_stopped = true;
         return {};
     }

@@ -8,6 +8,7 @@
 #include <iso15118/d2/state/session_stop.hpp>
 
 #include <iso15118/detail/d2/state/payment_service_selection.hpp>
+#include <iso15118/detail/d2/state/sequence_error.hpp>
 #include <iso15118/detail/helper.hpp>
 
 namespace iso15118::d2::state {
@@ -55,10 +56,8 @@ Result PaymentServiceSelection::feed(Event ev) {
     const auto req = variant->get_if<message_2::PaymentServiceSelectionRequest>();
     if (req == nullptr) {
         m_ctx.log("expected PaymentServiceSelectionReq! But code type id: %d", variant->get_type());
-        message_2::PaymentServiceSelectionResponse res;
-        res.header.session_id = m_ctx.get_session_id();
-        res.response_code = dt::ResponseCode::FAILED_SequenceError;
-        m_ctx.respond(res);
+        // [V2G2-539]: answer with the received-type response carrying FAILED_SequenceError, then close.
+        respond_sequence_error(m_ctx, *variant);
         m_ctx.session_stopped = true;
         return {};
     }
