@@ -553,6 +553,31 @@ class Iso2Session:
         decoded, _ = self.expect(timeout_s)
         return decoded, time.monotonic() - t0
 
+    def certificate_installation(self, oem_cert, oem_key_path, oem_key_password="",
+                                 root_certificate_ids=None, cert_id="id1",
+                                 session_id=None, timeout_s=5.0, **overrides):
+        """Send a CertificateInstallationReq (PnC provisioning) and return
+        (decoded_res, latency_s).
+
+        oem_cert is the OEM provisioning leaf certificate as DER hex; the request
+        is signed over its EXI fragment with the OEM provisioning leaf key
+        (oem_key_path/oem_key_password). The SECC relays the request to its
+        provisioning backend (a CPS/CSMS) and relays the CertificateInstallationRes
+        back verbatim; on success the EV sees CertificateInstallationRes(OK)."""
+        req = {
+            "Id": cert_id,
+            "OEMProvisioningCert": oem_cert,
+            "ListOfRootCertificateIDs": root_certificate_ids
+            or [{"X509IssuerName": "CN=V2G Root CA", "X509SerialNumber": 0}],
+            "Sign": {"key_path": str(oem_key_path), "key_password": oem_key_password},
+        }
+        body = {"CertificateInstallationReq": req}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
     def authorization(self, session_id=None, timeout_s=5.0, auth_id=None,
                       gen_challenge=None, sign_key=None, sign_password="",
                       **overrides):

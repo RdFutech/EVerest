@@ -31,6 +31,9 @@ pytestmark = [
         "ev_bsp": [Requirement("ev_bsp", "main")],
         "slac": [Requirement("slac", "main")],
         "evse_manager": [Requirement("connector_1", "evse")],
+        # SIL PnC provisioning responder: the probe answers the SECC's forwarded
+        # CertificateInstallationReq via iso15118_charger's extensions interface.
+        "iso15118_extensions": [Requirement("iso15118_charger", "extensions")],
     }),
 ]
 
@@ -53,6 +56,57 @@ _NO_CLOSE_DEVIATION = (
     "SUT sent the mandated FAILED_* ResponseCode but kept the TCP connection "
     "open past par_CMN_TCP_Connection_Termination_Timeout (5 s); the -4 ATS "
     "expects the session to be terminated. Observed on the EvseV2G stack.")
+_D20_NO_CERTINSTALL = (
+    "Evse15118D20/libiso15118 does not relay CertificateInstallation: the d2 "
+    "message layer (src/iso15118/message_2/variant.cpp) treats "
+    "CertificateInstallation/Update as out of scope, so the d2 SECC engine has "
+    "no provisioning-forward path (unlike EvseV2G, which forwards the EXI stream "
+    "to its extensions interface). Provisioning passes on the EvseV2G stack.")
+_UPDATE_UNSUPPORTED = (
+    "requires CertificateUpdate provisioning, which neither SUT implements: "
+    "EvseV2G's handle_iso_certificate_update (iso_server.cpp) is an unimplemented "
+    "stub returning V2G_EVENT_NO_EVENT, and libiso15118 treats CertificateUpdate "
+    "as out of scope (message_2/variant.cpp). The signed-AuthorizationReq happy "
+    "path after provisioning is covered by _012 (CertificateInstallation).")
+_ONGOING_TIMER_UNSTIMULABLE = (
+    "V2G_SECC_Ongoing_Timer expiry cannot be stimulated: the SUT authorizes the "
+    "in-band contract token immediately (EVSEProcessing Finished) rather than "
+    "dwelling in Ongoing_WaitingForCustomerInteraction until the SECC Ongoing "
+    "timer expires. Same limitation as _014/_015; the CertificateInstallation "
+    "provisioning precondition itself succeeds on the EvseV2G stack.")
+
+
+async def _pnc_certificate_installation(ev, pki, iso_stack):
+    """Shared PnC precondition for the CertificateInstallation-variant TCs: reach
+    Contract selection over TLS, run a CertificateInstallation, then a
+    PaymentDetails with the installed contract chain. Returns the GenChallenge.
+    xfails on the d20 stack (no provisioning relay)."""
+    ev.enable_pnc_provisioning(pki)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    ps, _ = await ev.payment_service_selection(
+        payment_option="Contract", selected_services=[{"ServiceID": 1}])
+    assert ps["msg"]["ResponseCode"] == "OK", \
+        f"PaymentServiceSelection(Contract) not OK: {ps}"
+    try:
+        ci, _ = await ev.certificate_installation(
+            oem_cert=pki.oem_leaf_der_hex, oem_key_path=pki.oem_leaf_key_path,
+            oem_key_password=pki.oem_leaf_key_password)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        if iso_stack == "d20":
+            pytest.xfail(_D20_NO_CERTINSTALL)
+        raise
+    if ci.get("name") != "CertificateInstallationRes" or \
+            ci["msg"]["ResponseCode"] != "OK":
+        if iso_stack == "d20":
+            pytest.xfail(_D20_NO_CERTINSTALL)
+        assert False, f"CertificateInstallationRes not OK: {ci}"
+    pd, _ = await ev.payment_details(
+        emaid=pki.emaid, certificate=pki.leaf_der_hex,
+        sub_certificates=pki.sub_ca_der_hex)
+    assert pd.get("name") == "PaymentDetailsRes" and \
+        pd["msg"]["ResponseCode"] == "OK", f"PaymentDetails not OK: {pd}"
+    return pd["msg"]["GenChallenge"]
 
 
 def _require_v2g(ev):
@@ -400,16 +454,34 @@ async def test_tc_secc_cmn_vtb_authorization_011():
         "path is exercised by _010.")
 
 
-async def test_tc_secc_cmn_vtb_authorization_012():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_authorization_012(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_Authorization_012.
 
     Test objective: PnC happy path (valid signature, GenChallenge -> OK, Finished)
     after a certificate installation provisioning.
+
+    Runs a CertificateInstallation provisioning first (the EV signs a
+    CertificateInstallationReq with its OEM provisioning key; the SIL provisioning
+    responder answers via the SECC extensions interface), then a PaymentDetails to
+    obtain the GenChallenge, then a signed AuthorizationReq -> OK / Finished.
     """
-    pics.skip_not_implemented(
-        "requires CertificateInstallation (contract provisioning): the "
-        "exi_codec_bridge does not encode CertificateInstallationReq/Res. The "
-        "signed-AuthorizationReq happy path is covered by _002.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    gen_challenge = await _pnc_certificate_installation(ev, pki, iso_stack)
+
+    decoded, _, polls = await ev.authorization_until_finished(
+        gen_challenge=gen_challenge, sign_key=pki.leaf_key_path,
+        sign_password=pki.leaf_key_password, auth_id="ID1")
+    assert decoded.get("name") == "AuthorizationRes", \
+        f"expected AuthorizationRes, got {decoded.get('name')}: {decoded}"
+    msg = decoded["msg"]
+    assert msg["ResponseCode"] == "OK", \
+        f"expected OK, got {msg['ResponseCode']}: {decoded}"
+    assert msg["EVSEProcessing"] == "Finished", \
+        f"expected EVSEProcessing Finished (after {polls} poll(s)), got " \
+        f"{msg['EVSEProcessing']}: {decoded}"
+    ev.record_value("PnC Authorization polls to Finished (post-install)", polls)
 
 
 async def test_tc_secc_cmn_vtb_authorization_013():
@@ -418,9 +490,7 @@ async def test_tc_secc_cmn_vtb_authorization_013():
     Test objective: as _012 but after a certificate update provisioning -> OK,
     Finished. PnC.
     """
-    pics.skip_not_implemented(
-        "requires CertificateUpdate (contract provisioning): the exi_codec_bridge "
-        "does not encode CertificateUpdateReq/Res.")
+    pics.skip_not_implemented(_UPDATE_UNSUPPORTED)
 
 
 async def test_tc_secc_cmn_vtb_authorization_014(conformance_ev):
@@ -486,16 +556,30 @@ async def test_tc_secc_cmn_vtb_authorization_015(conformance_ev, pki, iso_stack)
         "until the SECC Ongoing timer expires. Same limitation as _014 (eIM).")
 
 
-async def test_tc_secc_cmn_vtb_authorization_016():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_authorization_016(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_Authorization_016.
 
     Test objective: as _015 (Ongoing repetition -> V2G_SECC_Ongoing_Timer expiry
     -> TCP close), PnC after a certificate installation provisioning.
+
+    The CertificateInstallation provisioning precondition is exercised (and passes
+    on EvseV2G / xfails on d20), but the second objective -- driving
+    V2G_SECC_Ongoing_Timer to expiry -- is not stimulable on this SUT (same as
+    _014/_015), so the TC xfails on that limitation after reaching Finished.
     """
-    pics.skip_not_implemented(
-        "requires CertificateInstallation (contract provisioning): the "
-        "exi_codec_bridge does not encode CertificateInstallationReq/Res. The "
-        "Ongoing-timer limitation is documented on _014/_015.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    gen_challenge = await _pnc_certificate_installation(ev, pki, iso_stack)
+
+    decoded, _, polls = await ev.authorization_until_finished(
+        gen_challenge=gen_challenge, sign_key=pki.leaf_key_path,
+        sign_password=pki.leaf_key_password, auth_id="ID1")
+    assert decoded.get("name") == "AuthorizationRes" and \
+        decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected AuthorizationRes(OK), got {decoded}"
+    ev.record_value("PnC Authorization polls to Finished (post-install)", polls)
+    pytest.xfail(_ONGOING_TIMER_UNSTIMULABLE)
 
 
 async def test_tc_secc_cmn_vtb_authorization_017():
@@ -504,6 +588,4 @@ async def test_tc_secc_cmn_vtb_authorization_017():
     Test objective: as _015/_016 (Ongoing repetition -> V2G_SECC_Ongoing_Timer
     expiry -> TCP close), PnC (certificate update provisioning variant).
     """
-    pics.skip_not_implemented(
-        "requires CertificateUpdate (contract provisioning): the exi_codec_bridge "
-        "does not encode CertificateUpdateReq/Res.")
+    pics.skip_not_implemented(_UPDATE_UNSUPPORTED)

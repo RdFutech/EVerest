@@ -14,6 +14,7 @@ nothing from it.
 """
 
 import asyncio
+import base64
 import logging
 import os
 import threading
@@ -86,6 +87,11 @@ class ConformanceTestEv:
         self.sdp_response = None
         self.v2g_conn = None
         self.iso2 = None
+
+        # PnC provisioning responder state (see enable_pnc_provisioning): the
+        # connection id of the SECC extensions interface and the PKI to answer with.
+        self._pnc_connection_id = "iso15118_extensions"
+        self._pnc_pki = None
 
         self._lock = threading.Lock()
         self._duty = None
@@ -227,6 +233,14 @@ class ConformanceTestEv:
         self.probe.subscribe_variable(self._slac, "state", self._on_slac_state)
         self.probe.subscribe_variable(self._evse_manager, "session_event",
                                       self._on_session_event)
+        # PnC provisioning responder: subscribe to the SECC's forwarded
+        # CertificateInstallationReq iff the test wired the extensions connection.
+        # The subscription MUST be registered here (pre-start); the actual PKI is
+        # supplied later by enable_pnc_provisioning(). Handler is a no-op until then.
+        if self._pnc_connection_id in getattr(self.probe, "_setup").connections:
+            self.probe.subscribe_variable(
+                self._pnc_connection_id, "iso15118_certificate_request",
+                self._on_iso15118_certificate_request)
 
     # Duty deltas below this (%) are treated as float noise, not a real change.
     _DUTY_EPS = 0.01
@@ -696,6 +710,75 @@ class ConformanceTestEv:
         return await asyncio.to_thread(
             self.iso2.payment_details, emaid, certificate, sub_certificates,
             session_id, timeout_s, **overrides)
+
+    # -- PnC CertificateInstallation (provisioning) -----------------------
+    def enable_pnc_provisioning(self, pki):
+        """Arm the SIL provisioning responder with the PKI to answer with.
+
+        The subscription to the SECC's iso15118_certificate_request (published by
+        the HLC module when it receives a CertificateInstallationReq) is registered
+        pre-start in setup_subscriptions(); this stands in for the CSMS/CPS backend
+        that a production SECC forwards the provisioning request to (the SECC itself
+        only relays the EXI stream). The test's probe_module marker must declare a
+        connection ``iso15118_extensions`` -> iso15118_charger:extensions."""
+        self._pnc_pki = pki
+
+    def _on_iso15118_certificate_request(self, request):
+        """Handler (runs in a ProbeModule thread) for a forwarded
+        CertificateInstallationReq/CertificateUpdateReq. Builds the response EXI
+        and hands it back to the SECC via set_get_certificate_response."""
+        if self._pnc_pki is None:
+            logger.warning("iso15118_certificate_request received but PnC "
+                           "provisioning responder not armed; answering Failed")
+            try:
+                self._send_certificate_response(status="Failed", action="Install")
+            except Exception:
+                pass
+            return
+        try:
+            action = (request or {}).get("certificate_action", "Install")
+            logger.info("PnC provisioning responder: certificate_request action=%s", action)
+            if action != "Install":
+                # CertificateUpdate provisioning is not supported by the SUT(s).
+                self._send_certificate_response(status="Failed", action=action)
+                return
+            sid = None
+            if self.iso2 is not None and self.iso2.session_id:
+                sid = bytes(self.iso2.session_id).hex()
+            body = self._pnc_pki.certificate_installation_response()
+            msg = {"Header": {"SessionID": sid or "00" * 8}, "Body": body}
+            exi = self._exi.encode("iso2", msg)
+            self._send_certificate_response(
+                status="Accepted", action="Install",
+                exi_response=base64.b64encode(exi).decode("ascii"))
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("PnC provisioning responder failed: %s", exc)
+            try:
+                self._send_certificate_response(status="Failed", action="Install")
+            except Exception:
+                pass
+
+    def _send_certificate_response(self, *, status, action, exi_response=None):
+        cert_response = {"status": status, "certificate_action": action}
+        if exi_response is not None:
+            cert_response["exi_response"] = exi_response
+        interface = self.probe._setup.connections[self._pnc_connection_id][0]
+        self.probe._mod.call_command(
+            interface, "set_get_certificate_response",
+            {"certificate_response": cert_response})
+
+    async def certificate_installation(self, oem_cert, oem_key_path,
+                                       oem_key_password="", timeout_s=10.0,
+                                       **overrides):
+        """Send a CertificateInstallationReq (PnC provisioning) -> (decoded_res,
+        latency_s). Requires enable_pnc_provisioning() to have registered the SIL
+        provisioning responder so the SECC can be answered."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.certificate_installation, oem_cert, oem_key_path,
+            oem_key_password, None, "id1", None, timeout_s, **overrides)
+        self.record_measurement("CertificateInstallationRes response time",
+                                latency, "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
 
     async def authorization(self, session_id=None, timeout_s=5.0, **overrides):
         """Send a single AuthorizationReq -> (decoded_res, latency_s). PnC:

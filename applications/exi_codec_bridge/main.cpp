@@ -40,6 +40,7 @@
 #include <cbv2g/app_handshake/appHand_Datatypes.h>
 #include <cbv2g/app_handshake/appHand_Decoder.h>
 #include <cbv2g/app_handshake/appHand_Encoder.h>
+#include <cbv2g/common/exi_basetypes.h>
 #include <cbv2g/common/exi_bitstream.h>
 #include <cbv2g/common/exi_error_codes.h>
 #include <cbv2g/iso_2/iso2_msgDefDatatypes.h>
@@ -56,7 +57,11 @@ using json = nlohmann::json;
 
 namespace {
 
-constexpr std::size_t EXI_BUFFER_SIZE = 4096;
+// Large enough for a signed CertificateInstallationRes: two full certificate
+// chains (SA provisioning + contract, leaf + sub-CAs) plus the four-reference
+// xmldsig signature can exceed 4 KiB. The ResponseExiStreamStatus.exi_response
+// schema cap is 5600 base64 chars (~4200 raw bytes); 8 KiB leaves headroom.
+constexpr std::size_t EXI_BUFFER_SIZE = 8192;
 
 // -- hex helpers ------------------------------------------------------------
 std::string to_hex(const std::uint8_t* data, std::size_t len) {
@@ -116,6 +121,19 @@ const char* iso2_response_code_name(iso2_responseCodeType code) {
     case iso2_responseCodeType_FAILED_CertificateRevoked: return "FAILED_CertificateRevoked";
     }
     return "UNKNOWN";
+}
+
+// String -> responseCode parse (only the values the CPS-side CertificateInstallationRes
+// encoder needs; the SUT relays the raw stream so OK is the common case).
+iso2_responseCodeType iso2_response_code_from(const std::string& s) {
+    if (s == "OK") return iso2_responseCodeType_OK;
+    if (s == "OK_CertificateExpiresSoon") return iso2_responseCodeType_OK_CertificateExpiresSoon;
+    if (s == "FAILED") return iso2_responseCodeType_FAILED;
+    if (s == "FAILED_NoCertificateAvailable") return iso2_responseCodeType_FAILED_NoCertificateAvailable;
+    if (s == "FAILED_CertChainError") return iso2_responseCodeType_FAILED_CertChainError;
+    if (s == "FAILED_CertificateExpired") return iso2_responseCodeType_FAILED_CertificateExpired;
+    if (s == "FAILED_SequenceError") return iso2_responseCodeType_FAILED_SequenceError;
+    throw std::runtime_error("unknown iso2 ResponseCode '" + s + "'");
 }
 
 const char* apphand_response_code_name(appHand_responseCodeType code) {
@@ -751,6 +769,169 @@ void sign_authorization_req(iso2_MessageHeaderType& header, const iso2_Authoriza
     header.Signature_isUsed = 1;
 }
 
+// ---------------------------------------------------------------------------
+// ISO 15118-2 PnC CertificateInstallation signing
+// ---------------------------------------------------------------------------
+// SHA-256 over an already-populated iso2_exiFragment (the value that becomes a
+// SignedInfo Reference DigestValue).
+std::vector<std::uint8_t> exi_fragment_digest(iso2_exiFragment frag) {
+    std::uint8_t buffer[EXI_BUFFER_SIZE];
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, buffer, sizeof(buffer), 0, nullptr);
+    if (encode_iso2_exiFragment(&stream, &frag) != EXI_ERROR__NO_ERROR) {
+        throw std::runtime_error("encode_iso2_exiFragment failed");
+    }
+    return sha256(buffer, exi_bitstream_get_length(&stream));
+}
+
+// Build a multi-reference SignedInfo (one Reference per signed element) and
+// return its canonical-EXI SHA-256 (the value that gets ECDSA-signed). Mirrors
+// signed_info_digest but for the CertificateInstallationRes signature, which
+// covers four elements. refs is a list of (reference_uri, fragment_digest).
+std::vector<std::uint8_t> signed_info_digest_multi(
+    iso2_SignedInfoType& signed_info,
+    const std::vector<std::pair<std::string, std::vector<std::uint8_t>>>& refs) {
+    if (refs.empty() || refs.size() > iso2_ReferenceType_4_ARRAY_SIZE) {
+        throw std::runtime_error("signed_info_digest_multi: bad reference count");
+    }
+    set_cb_string(signed_info.CanonicalizationMethod.Algorithm, "http://www.w3.org/TR/canonical-exi/");
+    set_cb_string(signed_info.SignatureMethod.Algorithm, "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256");
+    signed_info.Reference.arrayLen = static_cast<std::uint16_t>(refs.size());
+    for (std::size_t i = 0; i < refs.size(); ++i) {
+        auto& ref = signed_info.Reference.array[i];
+        ref.URI_isUsed = 1;
+        set_cb_string(ref.URI, refs[i].first);
+        ref.Transforms_isUsed = 1;
+        set_cb_string(ref.Transforms.Transform.Algorithm, "http://www.w3.org/TR/canonical-exi/");
+        set_cb_string(ref.DigestMethod.Algorithm, "http://www.w3.org/2001/04/xmlenc#sha256");
+        set_cb_bytes(ref.DigestValue, refs[i].second);
+    }
+
+    iso2_xmldsigFragment sigfrag{}; // value-init clears the union _isUsed flags
+    sigfrag.SignedInfo_isUsed = 1;
+    sigfrag.SignedInfo = signed_info;
+    sigfrag.SignedInfo.Id_isUsed = 0;
+    sigfrag.SignedInfo.CanonicalizationMethod.ANY_isUsed = 0;
+    sigfrag.SignedInfo.SignatureMethod.HMACOutputLength_isUsed = 0;
+    sigfrag.SignedInfo.SignatureMethod.ANY_isUsed = 0;
+    for (std::uint16_t i = 0; i < sigfrag.SignedInfo.Reference.arrayLen; ++i) {
+        auto& r = sigfrag.SignedInfo.Reference.array[i];
+        r.Type_isUsed = 0;
+        r.Transforms.Transform.ANY_isUsed = 0;
+        r.Transforms.Transform.XPath_isUsed = 0;
+        r.DigestMethod.ANY_isUsed = 0;
+    }
+    std::uint8_t buffer[EXI_BUFFER_SIZE];
+    exi_bitstream_t stream;
+    exi_bitstream_init(&stream, buffer, sizeof(buffer), 0, nullptr);
+    if (encode_iso2_xmldsigFragment(&stream, &sigfrag) != EXI_ERROR__NO_ERROR) {
+        throw std::runtime_error("encode_iso2_xmldsigFragment(SignedInfo, multi) failed");
+    }
+    return sha256(buffer, exi_bitstream_get_length(&stream));
+}
+
+// SHA-256 over the EXI fragment of a filled CertificateInstallationReq (the
+// SECC's Reference[0].DigestValue input when verifying the OEM-prov signature).
+std::vector<std::uint8_t> cert_install_req_fragment_digest(const iso2_CertificateInstallationReqType& req) {
+    iso2_exiFragment frag{};
+    frag.CertificateInstallationReq_isUsed = 1;
+    frag.CertificateInstallationReq = req;
+    return exi_fragment_digest(frag);
+}
+
+// Fill Header.Signature so a signed CertificateInstallationReq verifies (signed
+// with the OEM provisioning leaf key -- same one-reference scheme as the signed
+// AuthorizationReq).
+void sign_certificate_installation_req(iso2_MessageHeaderType& header,
+                                       const iso2_CertificateInstallationReqType& req,
+                                       const std::string& reference_id, EVP_PKEY* pkey) {
+    auto& sig = header.Signature;
+    const auto ref_digest = cert_install_req_fragment_digest(req);
+    const auto si_digest = signed_info_digest(sig.SignedInfo, "#" + reference_id, ref_digest);
+    const auto rs = ecdsa_sign_rs(pkey, si_digest);
+    set_cb_bytes(sig.SignatureValue.CONTENT, rs);
+    header.Signature_isUsed = 1;
+}
+
+// Fill Header.Signature for a CertificateInstallationRes as a CPS/SA would: the
+// signature covers four elements (ContractSignatureCertChain,
+// ContractSignatureEncryptedPrivateKey, DHpublickey, eMAID), each hashed as its
+// own exiFragment and referenced by its Id, signed with the CPS/provisioning
+// leaf key.
+void sign_certificate_installation_res(iso2_MessageHeaderType& header,
+                                       const iso2_CertificateInstallationResType& res, EVP_PKEY* pkey) {
+    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> refs;
+    {
+        iso2_exiFragment f{};
+        f.ContractSignatureCertChain_isUsed = 1;
+        f.ContractSignatureCertChain = res.ContractSignatureCertChain;
+        refs.emplace_back("#" + std::string(res.ContractSignatureCertChain.Id.characters,
+                                            res.ContractSignatureCertChain.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    {
+        iso2_exiFragment f{};
+        f.ContractSignatureEncryptedPrivateKey_isUsed = 1;
+        f.ContractSignatureEncryptedPrivateKey = res.ContractSignatureEncryptedPrivateKey;
+        refs.emplace_back("#" + std::string(res.ContractSignatureEncryptedPrivateKey.Id.characters,
+                                            res.ContractSignatureEncryptedPrivateKey.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    {
+        iso2_exiFragment f{};
+        f.DHpublickey_isUsed = 1;
+        f.DHpublickey = res.DHpublickey;
+        refs.emplace_back("#" + std::string(res.DHpublickey.Id.characters, res.DHpublickey.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    {
+        iso2_exiFragment f{};
+        f.eMAID_isUsed = 1;
+        f.eMAID = res.eMAID;
+        refs.emplace_back("#" + std::string(res.eMAID.Id.characters, res.eMAID.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    auto& sig = header.Signature;
+    const auto si_digest = signed_info_digest_multi(sig.SignedInfo, refs);
+    const auto rs = ecdsa_sign_rs(pkey, si_digest);
+    set_cb_bytes(sig.SignatureValue.CONTENT, rs);
+    header.Signature_isUsed = 1;
+}
+
+// -- CertificateInstallation JSON<->cbv2g field helpers ---------------------
+void fill_cert_chain(iso2_CertificateChainType& out, const json& j) {
+    if (j.contains("Id")) {
+        set_cb_string(out.Id, j.at("Id").get<std::string>());
+        out.Id_isUsed = 1;
+    }
+    set_cb_bytes(out.Certificate, from_hex(j.at("Certificate").get<std::string>()));
+    if (j.contains("SubCertificates")) {
+        const auto& subs = j.at("SubCertificates");
+        if (subs.size() > iso2_certificateType_4_ARRAY_SIZE) {
+            throw std::runtime_error("SubCertificates exceeds schema maximum (4)");
+        }
+        auto& sub = out.SubCertificates;
+        sub.Certificate.arrayLen = static_cast<std::uint16_t>(subs.size());
+        for (std::size_t i = 0; i < subs.size(); ++i) {
+            set_cb_bytes(sub.Certificate.array[i], from_hex(subs[i].get<std::string>()));
+        }
+        out.SubCertificates_isUsed = 1;
+    }
+}
+
+void fill_root_cert_ids(iso2_ListOfRootCertificateIDsType& out, const json& arr) {
+    if (arr.size() > iso2_X509IssuerSerialType_5_ARRAY_SIZE) {
+        throw std::runtime_error("ListOfRootCertificateIDs exceeds schema maximum (5)");
+    }
+    out.RootCertificateID.arrayLen = static_cast<std::uint16_t>(arr.size());
+    for (std::size_t i = 0; i < arr.size(); ++i) {
+        auto& id = out.RootCertificateID.array[i];
+        set_cb_string(id.X509IssuerName, arr[i].at("X509IssuerName").get<std::string>());
+        const std::int64_t serial = arr[i].value("X509SerialNumber", std::int64_t{0});
+        exi_basetypes_convert_64_to_signed(&id.X509SerialNumber, serial);
+    }
+}
+
 // ===========================================================================
 // app-handshake (SupportedAppProtocol)
 // ===========================================================================
@@ -970,6 +1151,57 @@ json encode_iso2(const json& msg) {
             auto pkey = load_private_key(s.at("key_path").get<std::string>(),
                                          s.value("key_password", std::string("")));
             sign_authorization_req(doc.V2G_Message.Header, body.AuthorizationReq, ref_id, pkey.get());
+        }
+    } else if (body_in.contains("CertificateInstallationReq")) {
+        // PnC provisioning (EV side): OEMProvisioningCert + ListOfRootCertificateIDs,
+        // Header.Signature over the CertificateInstallationReq fragment signed with
+        // the OEM provisioning leaf key (Sign block). The SECC relays this request
+        // to its provisioning backend (CPS) verbatim.
+        const auto& req = body_in.at("CertificateInstallationReq");
+        auto& ci = body.CertificateInstallationReq;
+        const std::string id = req.value("Id", std::string("id1"));
+        set_cb_string(ci.Id, id);
+        set_cb_bytes(ci.OEMProvisioningCert, from_hex(req.at("OEMProvisioningCert").get<std::string>()));
+        fill_root_cert_ids(ci.ListOfRootCertificateIDs, req.at("ListOfRootCertificateIDs"));
+        body.CertificateInstallationReq_isUsed = 1;
+        if (req.contains("Sign")) {
+            const auto& s = req.at("Sign");
+            auto pkey = load_private_key(s.at("key_path").get<std::string>(),
+                                         s.value("key_password", std::string("")));
+            sign_certificate_installation_req(doc.V2G_Message.Header, ci, id, pkey.get());
+        }
+    } else if (body_in.contains("CertificateInstallationRes")) {
+        // PnC provisioning (CPS/SA side, used by the SIL provisioning responder):
+        // the full CertificateInstallationRes the SECC relays back to the EV.
+        // Optional Sign block signs it with the CPS/provisioning leaf key.
+        const auto& res = body_in.at("CertificateInstallationRes");
+        auto& ci = body.CertificateInstallationRes;
+        ci.ResponseCode = iso2_response_code_from(res.value("ResponseCode", std::string("OK")));
+        fill_cert_chain(ci.SAProvisioningCertificateChain, res.at("SAProvisioningCertificateChain"));
+        fill_cert_chain(ci.ContractSignatureCertChain, res.at("ContractSignatureCertChain"));
+        {
+            const auto& k = res.at("ContractSignatureEncryptedPrivateKey");
+            set_cb_string(ci.ContractSignatureEncryptedPrivateKey.Id,
+                          k.value("Id", std::string("contractkey")));
+            set_cb_bytes(ci.ContractSignatureEncryptedPrivateKey.CONTENT,
+                         from_hex(k.at("CONTENT").get<std::string>()));
+        }
+        {
+            const auto& d = res.at("DHpublickey");
+            set_cb_string(ci.DHpublickey.Id, d.value("Id", std::string("dhpublickey")));
+            set_cb_bytes(ci.DHpublickey.CONTENT, from_hex(d.at("CONTENT").get<std::string>()));
+        }
+        {
+            const auto& e = res.at("eMAID");
+            set_cb_string(ci.eMAID.Id, e.value("Id", std::string("emaid")));
+            set_cb_string(ci.eMAID.CONTENT, e.at("CONTENT").get<std::string>());
+        }
+        body.CertificateInstallationRes_isUsed = 1;
+        if (res.contains("Sign")) {
+            const auto& s = res.at("Sign");
+            auto pkey = load_private_key(s.at("key_path").get<std::string>(),
+                                         s.value("key_password", std::string("")));
+            sign_certificate_installation_res(doc.V2G_Message.Header, ci, pkey.get());
         }
     } else if (body_in.contains("ChargeParameterDiscoveryReq")) {
         // DC ChargeParameterDiscoveryReq: RequestedEnergyTransferMode (mandatory)
@@ -1320,6 +1552,40 @@ json decode_iso2(const std::string& hex) {
             m["GenChallenge"] = to_hex(req.GenChallenge.bytes, req.GenChallenge.bytesLen);
         out["name"] = "AuthorizationReq";
         out["msg"] = m;
+    } else if (body.CertificateInstallationRes_isUsed) {
+        // PnC provisioning response (EV side): the installed contract cert chain,
+        // the encrypted private key, DH public key and eMAID. The test EV checks
+        // ResponseCode; the crypto material is opaque to it (the SUT relayed it).
+        const auto& res = body.CertificateInstallationRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"eMAID", std::string(res.eMAID.CONTENT.characters, res.eMAID.CONTENT.charactersLen)},
+            {"ContractCertificate", to_hex(res.ContractSignatureCertChain.Certificate.bytes,
+                                           res.ContractSignatureCertChain.Certificate.bytesLen)},
+        };
+        out["name"] = "CertificateInstallationRes";
+        out["msg"] = m;
+    } else if (body.CertificateInstallationReq_isUsed) {
+        // PnC provisioning request (CPS side, decoded by the SIL provisioning
+        // responder): the OEM provisioning cert + the roots the EV trusts.
+        const auto& req = body.CertificateInstallationReq;
+        json ids = json::array();
+        for (std::uint16_t i = 0; i < req.ListOfRootCertificateIDs.RootCertificateID.arrayLen; ++i) {
+            const auto& id = req.ListOfRootCertificateIDs.RootCertificateID.array[i];
+            std::int64_t serial = 0;
+            exi_basetypes_convert_64_from_signed(&id.X509SerialNumber, &serial);
+            ids.push_back({
+                {"X509IssuerName", std::string(id.X509IssuerName.characters, id.X509IssuerName.charactersLen)},
+                {"X509SerialNumber", serial},
+            });
+        }
+        out["name"] = "CertificateInstallationReq";
+        out["msg"] = {
+            {"Id", std::string(req.Id.characters, req.Id.charactersLen)},
+            {"OEMProvisioningCert", to_hex(req.OEMProvisioningCert.bytes, req.OEMProvisioningCert.bytesLen)},
+            {"ListOfRootCertificateIDs", ids},
+        };
     } else if (body.ChargeParameterDiscoveryRes_isUsed) {
         const auto& res = body.ChargeParameterDiscoveryRes;
         json m{
@@ -1611,6 +1877,47 @@ int run_selftest() {
              return dec.value("name", "") == "PaymentDetailsReq" &&
                     dec["msg"]["eMAID"] == "DEABC1234567890";
          }},
+        {"CertificateInstallationReq",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"CertificateInstallationReq",
+                              {{"Id", "id1"},
+                               {"OEMProvisioningCert", "30820102"},
+                               {"ListOfRootCertificateIDs",
+                                json::array({{{"X509IssuerName", "CN=V2G Root CA"},
+                                              {"X509SerialNumber", 12345}}})}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "CertificateInstallationReq" &&
+                    dec["msg"]["OEMProvisioningCert"] == "30820102" &&
+                    dec["msg"]["ListOfRootCertificateIDs"].size() == 1 &&
+                    dec["msg"]["ListOfRootCertificateIDs"][0]["X509SerialNumber"] == 12345;
+         }},
+        {"CertificateInstallationRes",
+         {{"op", "encode"}, {"proto", "iso2"},
+          {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
+                   {"Body", {{"CertificateInstallationRes",
+                              {{"ResponseCode", "OK"},
+                               {"SAProvisioningCertificateChain",
+                                {{"Certificate", "30820111"},
+                                 {"SubCertificates", json::array({"30820222"})}}},
+                               {"ContractSignatureCertChain",
+                                {{"Id", "contractcert"},
+                                 {"Certificate", "30820333"},
+                                 {"SubCertificates", json::array({"30820444"})}}},
+                               {"ContractSignatureEncryptedPrivateKey",
+                                {{"Id", "contractkey"},
+                                 {"CONTENT", "00112233445566778899aabbccddeeff"}}},
+                               {"DHpublickey",
+                                {{"Id", "dhpublickey"},
+                                 {"CONTENT", "04"
+                                  "0000000000000000000000000000000000000000000000000000000000000000"
+                                  "1111111111111111111111111111111111111111111111111111111111111111"}}},
+                               {"eMAID", {{"Id", "emaid"}, {"CONTENT", "DEABC1234567890"}}}}}}}}}},
+         [](const json& dec) {
+             return dec.value("name", "") == "CertificateInstallationRes" &&
+                    dec["msg"]["ResponseCode"] == "OK" &&
+                    dec["msg"]["eMAID"] == "DEABC1234567890";
+         }},
         {"ChargeParameterDiscoveryReq",
          {{"op", "encode"}, {"proto", "iso2"},
           {"msg", {{"Header", {{"SessionID", "0102030405060708"}}},
@@ -1774,6 +2081,47 @@ int run_selftest() {
             } else {
                 std::cerr << "selftest FAIL (PnC sign+selfverify): digest_match=" << digest_match
                           << " sig_ok=" << sig_ok << std::endl;
+                sign_ok = false;
+            }
+        }
+    }
+
+    // Sign + self-verify a CertificateInstallationReq (same one-reference xmldsig
+    // scheme, signed with the OEM provisioning key).
+    {
+        pkey_ptr pkey(EVP_EC_gen("P-256"));
+        if (pkey == nullptr) {
+            std::cerr << "selftest FAIL (CertInstallReq sign): EVP_EC_gen failed" << std::endl;
+            sign_ok = false;
+        } else {
+            iso2_CertificateInstallationReqType req{};
+            set_cb_string(req.Id, "id1");
+            set_cb_bytes(req.OEMProvisioningCert, from_hex("3082010203040506"));
+            req.ListOfRootCertificateIDs.RootCertificateID.arrayLen = 1;
+            set_cb_string(req.ListOfRootCertificateIDs.RootCertificateID.array[0].X509IssuerName,
+                          "CN=V2G Root CA");
+            exi_basetypes_convert_64_to_signed(
+                &req.ListOfRootCertificateIDs.RootCertificateID.array[0].X509SerialNumber, 12345);
+
+            iso2_MessageHeaderType header{};
+            sign_certificate_installation_req(header, req, "id1", pkey.get());
+
+            const auto ref_digest = cert_install_req_fragment_digest(req);
+            const auto& sref = header.Signature.SignedInfo.Reference.array[0];
+            const bool digest_match =
+                header.Signature_isUsed == 1 && sref.DigestValue.bytesLen == ref_digest.size() &&
+                std::memcmp(sref.DigestValue.bytes, ref_digest.data(), ref_digest.size()) == 0;
+            iso2_SignedInfoType si_copy = header.Signature.SignedInfo;
+            const auto si_digest = signed_info_digest(si_copy, "#id1", ref_digest);
+            const std::vector<std::uint8_t> rs(
+                header.Signature.SignatureValue.CONTENT.bytes,
+                header.Signature.SignatureValue.CONTENT.bytes + header.Signature.SignatureValue.CONTENT.bytesLen);
+            if (digest_match && ecdsa_verify_rs(pkey.get(), si_digest, rs)) {
+                std::cout << "selftest OK  (PnC sign+selfverify): CertificateInstallationReq signed and verified"
+                          << std::endl;
+            } else {
+                std::cerr << "selftest FAIL (CertInstallReq sign+selfverify): digest_match=" << digest_match
+                          << std::endl;
                 sign_ok = false;
             }
         }

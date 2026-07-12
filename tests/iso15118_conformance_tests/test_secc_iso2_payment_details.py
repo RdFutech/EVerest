@@ -38,6 +38,18 @@ _NO_CLOSE_DEVIATION = (
     "SUT sent the mandated FAILED_* ResponseCode but kept the TCP connection "
     "open past par_CMN_TCP_Connection_Termination_Timeout (5 s); the -4 ATS "
     "expects the session to be terminated. Observed on the EvseV2G stack.")
+_D20_NO_CERTINSTALL = (
+    "Evse15118D20/libiso15118 does not relay CertificateInstallation: the d2 "
+    "message layer (src/iso15118/message_2/variant.cpp) treats "
+    "CertificateInstallation/Update as out of scope, so the d2 SECC engine has "
+    "no provisioning-forward path (unlike EvseV2G, which forwards the EXI stream "
+    "to its extensions interface). Provisioning passes on the EvseV2G stack.")
+_UPDATE_UNSUPPORTED = (
+    "requires CertificateUpdate provisioning, which neither SUT implements: "
+    "EvseV2G's handle_iso_certificate_update (iso_server.cpp) is an unimplemented "
+    "stub returning V2G_EVENT_NO_EVENT, and libiso15118 treats CertificateUpdate "
+    "as out of scope (message_2/variant.cpp). CertificateInstallation is covered "
+    "by _002; the exi_codec_bridge does not encode CertificateUpdateReq/Res.")
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -47,6 +59,9 @@ pytestmark = [
         "ev_bsp": [Requirement("ev_bsp", "main")],
         "slac": [Requirement("slac", "main")],
         "evse_manager": [Requirement("connector_1", "evse")],
+        # SIL PnC provisioning responder: the probe answers the SECC's forwarded
+        # CertificateInstallationReq via iso15118_charger's extensions interface.
+        "iso15118_extensions": [Requirement("iso15118_charger", "extensions")],
     }),
 ]
 
@@ -95,15 +110,59 @@ async def test_tc_secc_cmn_vtb_payment_details_001(conformance_ev, pki, iso_stac
                     "bytes", expected=16)
 
 
-async def test_tc_secc_cmn_vtb_payment_details_002():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_002(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_002.
 
     Test objective: as _001 but after a certificate installation provisioning. PnC.
+
+    Over TLS: select Contract, run a CertificateInstallation (the EV signs a
+    CertificateInstallationReq with its OEM provisioning key; the SIL provisioning
+    responder answers via the SECC's extensions interface with a
+    CertificateInstallationRes carrying the contract chain), then send a
+    PaymentDetailsReq with the installed contract chain -> PaymentDetailsRes(OK)
+    with a 16-byte GenChallenge.
     """
-    pics.skip_not_implemented(
-        "requires CertificateInstallation (contract provisioning): the "
-        "exi_codec_bridge does not encode CertificateInstallationReq/Res and the "
-        "SUT-side provisioning flow is not exercised here.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    ev.enable_pnc_provisioning(pki)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+
+    ps, _ = await ev.payment_service_selection(
+        payment_option="Contract", selected_services=[{"ServiceID": 1}])
+    assert ps["msg"]["ResponseCode"] == "OK", \
+        f"PaymentServiceSelection(Contract) not OK: {ps}"
+
+    # CertificateInstallation provisioning.
+    try:
+        ci, _ = await ev.certificate_installation(
+            oem_cert=pki.oem_leaf_der_hex, oem_key_path=pki.oem_leaf_key_path,
+            oem_key_password=pki.oem_leaf_key_password)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        if iso_stack == "d20":
+            pytest.xfail(_D20_NO_CERTINSTALL)
+        raise
+    if ci.get("name") != "CertificateInstallationRes" or \
+            ci["msg"]["ResponseCode"] != "OK":
+        if iso_stack == "d20":
+            pytest.xfail(_D20_NO_CERTINSTALL)
+        assert False, f"CertificateInstallationRes not OK: {ci}"
+
+    # PaymentDetails with the (installed) contract chain.
+    decoded, _ = await ev.payment_details(
+        emaid=pki.emaid, certificate=pki.leaf_der_hex,
+        sub_certificates=pki.sub_ca_der_hex)
+    assert decoded.get("name") == "PaymentDetailsRes", \
+        f"expected PaymentDetailsRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK, got {decoded['msg']['ResponseCode']}: {decoded}"
+    gen_challenge = decoded["msg"].get("GenChallenge", "")
+    challenge_len = len(bytes.fromhex(gen_challenge)) if gen_challenge else 0
+    assert challenge_len == 16, \
+        f"expected 16-byte GenChallenge, got {challenge_len} bytes: {decoded}"
+    ev.record_value("PaymentDetails GenChallenge length (post-install)",
+                    challenge_len, "bytes", expected=16)
 
 
 async def test_tc_secc_cmn_vtb_payment_details_003():
@@ -111,9 +170,7 @@ async def test_tc_secc_cmn_vtb_payment_details_003():
 
     Test objective: as _001 but after a certificate update provisioning. PnC.
     """
-    pics.skip_not_implemented(
-        "requires CertificateUpdate (contract provisioning): the exi_codec_bridge "
-        "does not encode CertificateUpdateReq/Res.")
+    pics.skip_not_implemented(_UPDATE_UNSUPPORTED)
 
 
 @pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")

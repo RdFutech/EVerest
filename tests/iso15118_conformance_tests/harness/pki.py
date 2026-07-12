@@ -109,6 +109,96 @@ class ContractChain:
     def v2g_root_pem(self) -> str:
         return str(self.certs_dir / "ca" / "v2g" / "V2G_ROOT_CA.pem")
 
+    # -- OEM provisioning material (CertificateInstallationReq) -----------
+    # The EV signs the CertificateInstallationReq with its OEM provisioning leaf
+    # key and presents the OEM provisioning leaf certificate (OEMProvisioningCert).
+    @property
+    def oem_leaf_der_hex(self) -> str:
+        return (self.certs_dir / "client" / "oem" / "OEM_LEAF.der").read_bytes().hex()
+
+    @property
+    def oem_leaf_key_path(self) -> str:
+        return str(self.certs_dir / "client" / "oem" / "OEM_LEAF.key")
+
+    @property
+    def oem_leaf_key_password(self) -> str:
+        pw = self.certs_dir / "client" / "oem" / "OEM_LEAF_PASSWORD.txt"
+        if pw.is_file():
+            return pw.read_text().strip()
+        return DEFAULT_KEY_PASSWORD
+
+    @property
+    def root_certificate_ids(self) -> list:
+        """ListOfRootCertificateIDs for the CertificateInstallationReq (the roots
+        the EV trusts for the SA provisioning chain). The SECC relays the request
+        verbatim to its provisioning backend, so a single representative entry
+        suffices for the SIL flow."""
+        return [{"X509IssuerName": "CN=V2G Root CA, DC=iso15118, DC=V2G",
+                 "X509SerialNumber": 12345}]
+
+    # -- CPS / SA provisioning material (CertificateInstallationRes) ------
+    # The SIL provisioning responder (standing in for the CSMS/CPS) returns the
+    # SAProvisioningCertificateChain (CPS leaf + CPS sub-CAs) and signs the
+    # CertificateInstallationRes with the CPS leaf key.
+    @property
+    def cps_leaf_der_hex(self) -> str:
+        return (self.certs_dir / "client" / "cps" / "CPS_LEAF.der").read_bytes().hex()
+
+    @property
+    def cps_leaf_key_path(self) -> str:
+        return str(self.certs_dir / "client" / "cps" / "CPS_LEAF.key")
+
+    @property
+    def cps_leaf_key_password(self) -> str:
+        pw = self.certs_dir / "client" / "cps" / "CPS_LEAF_PASSWORD.txt"
+        if pw.is_file():
+            return pw.read_text().strip()
+        return DEFAULT_KEY_PASSWORD
+
+    @property
+    def cps_sub_ca_der_hex(self) -> list:
+        subs = []
+        for name in ("CPS_SUB_CA2.der", "CPS_SUB_CA1.der"):
+            p = self.certs_dir / "ca" / "cps" / name
+            if p.is_file():
+                subs.append(p.read_bytes().hex())
+        return subs
+
+    def certificate_installation_response(self, *, sign=True) -> dict:
+        """Build the CertificateInstallationRes Body dict the SIL provisioning
+        responder relays back through the SECC. Uses the CPS chain for the SA
+        provisioning chain and the MO contract chain as the "installed" contract
+        (the same chain the EV then presents in PaymentDetails). The encrypted
+        private key and DH public key are opaque placeholders (the SECC relays the
+        stream verbatim and the test EV does not decrypt them). When ``sign`` the
+        response is signed with the CPS leaf key."""
+        import os
+        res = {
+            "ResponseCode": "OK",
+            "SAProvisioningCertificateChain": {
+                "Certificate": self.cps_leaf_der_hex,
+                "SubCertificates": self.cps_sub_ca_der_hex,
+            },
+            "ContractSignatureCertChain": {
+                "Id": "contractcert",
+                "Certificate": self.leaf_der_hex,
+                "SubCertificates": self.sub_ca_der_hex,
+            },
+            "ContractSignatureEncryptedPrivateKey": {
+                "Id": "contractkey",
+                "CONTENT": os.urandom(48).hex(),
+            },
+            "DHpublickey": {
+                "Id": "dhpublickey",
+                "CONTENT": "04" + os.urandom(64).hex(),
+            },
+            "eMAID": {"Id": "emaid", "CONTENT": self.emaid},
+        }
+        if sign:
+            res["Sign"] = {"key_path": self.cps_leaf_key_path,
+                           "key_password": self.cps_leaf_key_password}
+        return {"CertificateInstallationRes": res}
+
     # -- throwaway wrong key (invalid-signature negatives) ----------------
     @property
     def wrong_leaf_key_path(self) -> str:
