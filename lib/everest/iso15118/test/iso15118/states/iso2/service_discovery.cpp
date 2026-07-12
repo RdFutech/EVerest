@@ -17,7 +17,7 @@ SCENARIO("ISO 15118-2 SECC ServiceDiscovery handling") {
     modes.push_back(dt::EnergyTransferMode::DC_extended);
     modes.push_back(dt::EnergyTransferMode::DC_core);
 
-    const auto res = d2::state::handle_request(req, id, 1, modes);
+    const auto res = d2::state::handle_request(req, id, 1, modes, false);
 
     THEN("OK, EIM-only payment options and DC ChargeService advertised") {
         REQUIRE(res.response_code == dt::ResponseCode::OK);

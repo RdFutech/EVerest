@@ -14,7 +14,7 @@ SCENARIO("ISO 15118-2 SECC PaymentServiceSelection handling") {
         message_2::PaymentServiceSelectionRequest req;
         req.selected_payment_option = dt::PaymentOption::ExternalPayment;
         req.selected_service_list.push_back(dt::SelectedService{1, std::nullopt});
-        const auto res = d2::state::handle_request(req, id, 1);
+        const auto res = d2::state::handle_request(req, id, 1, false);
         THEN("OK") {
             REQUIRE(res.response_code == dt::ResponseCode::OK);
         }
@@ -24,7 +24,7 @@ SCENARIO("ISO 15118-2 SECC PaymentServiceSelection handling") {
         message_2::PaymentServiceSelectionRequest req;
         req.selected_payment_option = dt::PaymentOption::Contract;
         req.selected_service_list.push_back(dt::SelectedService{1, std::nullopt});
-        const auto res = d2::state::handle_request(req, id, 1);
+        const auto res = d2::state::handle_request(req, id, 1, false);
         THEN("FAILED_PaymentSelectionInvalid") {
             REQUIRE(res.response_code == dt::ResponseCode::FAILED_PaymentSelectionInvalid);
         }
@@ -33,7 +33,7 @@ SCENARIO("ISO 15118-2 SECC PaymentServiceSelection handling") {
     GIVEN("The charge service is not selected") {
         message_2::PaymentServiceSelectionRequest req;
         req.selected_payment_option = dt::PaymentOption::ExternalPayment;
-        const auto res = d2::state::handle_request(req, id, 1);
+        const auto res = d2::state::handle_request(req, id, 1, false);
         THEN("FAILED_NoChargeServiceSelected") {
             REQUIRE(res.response_code == dt::ResponseCode::FAILED_NoChargeServiceSelected);
         }
