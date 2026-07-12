@@ -305,11 +305,48 @@ async def test_tc_secc_cmn_vtb_payment_service_selection_009(conformance_ev):
         pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
-async def test_tc_secc_cmn_vtb_payment_service_selection_010():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_service_selection_010(conformance_ev, pki,
+                                                             iso_stack):
     """TC_SECC_CMN_VTB_PaymentServiceSelection_010.
 
     Test objective: mirror of _009; Test System selects externalPayment while the
     SUT is configured for contract/PnC -> FAILED_PaymentSelectionInvalid, TCP
     close. Requires the SUT configured for contract/PnC.
+
+    Runs against the PnC config over TLS. The mismatch is only exercisable if the
+    SUT does NOT offer ExternalPayment on this (TLS/PnC) connection; if it offers
+    both options the payment-option-mismatch case is not applicable.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    if "ExternalPayment" in ev.iso2.payment_options:
+        pics.skip_not_applicable(
+            "SUT offers both ExternalPayment and Contract over TLS "
+            f"({ev.iso2.payment_options}); selecting ExternalPayment is valid, so "
+            "the contract-only payment-option mismatch cannot be exercised "
+            "without a contract-only SUT config.")
+        return
+
+    try:
+        decoded, _ = await ev.payment_service_selection(
+            payment_option="ExternalPayment",
+            selected_services=[{"ServiceID": CHARGE_SERVICE_ID}])
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(
+            "SUT accepted SelectedPaymentOption ExternalPayment with OK although "
+            "only Contract is offered over TLS; the -4 ATS expects "
+            "FAILED_PaymentSelectionInvalid.")
+        return
+    assert code == "FAILED_PaymentSelectionInvalid", \
+        f"expected FAILED_PaymentSelectionInvalid, got {code}: {decoded}"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)

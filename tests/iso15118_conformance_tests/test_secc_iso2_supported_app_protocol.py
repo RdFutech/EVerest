@@ -57,7 +57,9 @@ def _response_code(decoded):
     return decoded["msg"]["ResponseCode"]
 
 
-async def test_tc_secc_cmn_vtb_supported_app_protocol_001(conformance_ev):
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_supported_app_protocol_001(conformance_ev, pki,
+                                                          iso_stack):
     """TC_SECC_CMN_VTB_SupportedAppProtocol_001.
 
     Test objective: GoodCase; Test System sends SupportedAppProtocolReq with a
@@ -65,9 +67,21 @@ async def test_tc_secc_cmn_vtb_supported_app_protocol_001(conformance_ev):
     SUT replies SupportedAppProtocolRes with ResponseCode OK_SuccessfulNegotiation
     or OK_SuccessfulNegotiationWithMinorDeviation. This variant negotiates over
     TLS (PIXIT_SECC_CMN_TLS := true); the TLS-off twin is _004.
+
+    Runs against the PnC SUT config (TLS on): SDP-TLS + TLS 1.2 connect, then the
+    SupportedAppProtocol handshake over the TLS channel.
     """
-    pics.skip_not_implemented(
-        "TLS transport planned (later phase); SUT runs TLS-off. Use _004.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="connected", tls=True, tls_root=pki.v2g_root_pem)
+
+    decoded, latency = await ev.supported_app_protocol()
+    code = _response_code(decoded)
+    assert code in OK_CODES, \
+        f"expected an OK_* negotiation code over TLS, got {code}: {decoded}"
+    assert "SchemaID" in decoded["msg"], \
+        f"SupportedAppProtocolRes must carry the negotiated SchemaID: {decoded}"
+    ev.record_value("Negotiated SchemaID (TLS)", decoded["msg"]["SchemaID"])
 
 
 async def test_tc_secc_cmn_vtb_supported_app_protocol_002(conformance_ev):

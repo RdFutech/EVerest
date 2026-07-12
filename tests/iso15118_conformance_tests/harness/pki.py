@@ -108,3 +108,24 @@ class ContractChain:
     @property
     def v2g_root_pem(self) -> str:
         return str(self.certs_dir / "ca" / "v2g" / "V2G_ROOT_CA.pem")
+
+    # -- throwaway wrong key (invalid-signature negatives) ----------------
+    @property
+    def wrong_leaf_key_path(self) -> str:
+        """Path to a freshly minted P-256 private key that does NOT match the
+        contract leaf. Used to sign an AuthorizationReq with the wrong key so the
+        SECC's signature verification (against the contract leaf public key from
+        the in-band chain) fails -> FAILED_SignatureError. Minted once (cached);
+        unencrypted, so sign_password="" at the bridge."""
+        if getattr(self, "_wrong_key", None) is None:
+            import subprocess
+            import tempfile
+            fd = tempfile.NamedTemporaryFile(
+                prefix="mo_wrong_leaf_", suffix=".key", delete=False)
+            fd.close()
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "EC",
+                 "-pkeyopt", "ec_paramgen_curve:P-256", "-out", fd.name],
+                check=True, capture_output=True)
+            self._wrong_key = fd.name
+        return self._wrong_key

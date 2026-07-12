@@ -317,29 +317,54 @@ async def test_tc_secc_cmn_vtb_sdp_001(conformance_ev):
     ev.record_value("SDP advertised TCP port", resp.port)
 
 
-async def test_tc_secc_cmn_vtb_sdp_002():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_sdp_002(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_SDP_002.
 
     Test objective: GoodCase; SDP request with Security=0x00 (TLS) and
     TransportProtocol=0x00, expecting an SDP response announcing Security=0x00
-    (TLS). Requires PIXIT_SECC_CMN_TLS := true; the SUT runs TLS-off, so this
-    variant is not applicable (its TLS-off security-mismatch twin is SDP_007).
+    (TLS). Requires PIXIT_SECC_CMN_TLS := true.
+
+    Runs against the PnC/TLS SUT config: the SUT runs a TLS server, so a
+    TLS-requesting SDP must be answered with Security=0x00 and the TLS port.
     """
-    pics.skip_not_implemented(
-        "SDP over TLS: SUT runs TLS-off (PIXIT_SECC_CMN_TLS := false). The "
-        "TLS-off security-negotiation twin is SDP_007.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="matched")
+
+    resp = await ev.sdp_discover(security=SECURITY_TLS, transport=TRANSPORT_TCP)
+    assert resp.transport == TRANSPORT_TCP, \
+        f"expected TransportProtocol=0x00 (TCP), got 0x{resp.transport:02x}"
+    assert resp.security == SECURITY_TLS, \
+        f"expected Security=0x00 (TLS) from the TLS-configured SUT, got " \
+        f"0x{resp.security:02x}: {resp}"
+    assert resp.port and resp.addr, \
+        f"SDP response must carry a valid port + IP, got {resp}"
+    ev.record_value("SDP advertised TLS port", resp.port)
 
 
-async def test_tc_secc_cmn_vtb_sdp_003():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_sdp_003(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_SDP_003.
 
     Test objective: GoodCase; SDP request with Security=0x00 (TLS) and
     TransportProtocol=0x00 under Plug-and-Charge (PICS IdentificationMode :=
-    pnC), expecting an SDP response announcing Security=0x00 (TLS). The eIM SUT
-    runs no PnC and no TLS, so this is not applicable.
+    pnC), expecting an SDP response announcing Security=0x00 (TLS).
+
+    Runs against the PnC/TLS SUT config (Contract + TLS): same TLS SDP
+    advertisement as _002, under the Plug-and-Charge configuration.
     """
-    pics.skip_not_applicable(
-        "SDP TLS under Plug-and-Charge: SUT is eIM / TLS-off (no PnC, no TLS).")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="matched")
+
+    resp = await ev.sdp_discover(security=SECURITY_TLS, transport=TRANSPORT_TCP)
+    assert resp.transport == TRANSPORT_TCP, \
+        f"expected TransportProtocol=0x00 (TCP), got 0x{resp.transport:02x}"
+    assert resp.security == SECURITY_TLS, \
+        f"expected Security=0x00 (TLS) under PnC, got 0x{resp.security:02x}: {resp}"
+    assert resp.port and resp.addr, \
+        f"SDP response must carry a valid port + IP, got {resp}"
 
 
 async def test_tc_secc_cmn_vtb_sdp_004(conformance_ev):
@@ -367,27 +392,48 @@ async def test_tc_secc_cmn_vtb_sdp_004(conformance_ev):
             "comm-setup timeout is not enforced at the SDP layer.)")
 
 
-async def test_tc_secc_cmn_vtb_sdp_005():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_sdp_005(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_SDP_005.
 
     Test objective: as SDP_004 (comm-setup-timeout -> SDP server stops) but for
-    the TLS-configured run (Security=0x00, PIXIT_SECC_CMN_TLS := true). The SUT
-    runs TLS-off, so this variant is not applicable (SDP_004 is its TLS-off
-    equivalent).
+    the TLS-configured run (Security=0x00, PIXIT_SECC_CMN_TLS := true). LONG TEST.
     """
-    pics.skip_not_implemented(
-        "SDP comm-setup-timeout over TLS: SUT runs TLS-off. Covered by SDP_004.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="matched")
+
+    await asyncio.sleep(V2G_COMM_SETUP_TIMEOUT_S + SIL_TIMING_MARGIN_S)
+    if not await _assert_no_sdp_response(ev, security=SECURITY_TLS,
+                                         transport=TRANSPORT_TCP):
+        pytest.xfail(
+            "SUT still answered a TLS SDP request after "
+            "V2G_SECC_CommunicationSetup_Timeout (20 s) elapsed with no TCP "
+            "connection; the -4 ATS expects it to stop the SDP server. (Wave-6 "
+            "finding #3: both stacks keep the SDP multicast server up for the "
+            "whole module lifetime -- the comm-setup timeout is not enforced at "
+            "the SDP layer.)")
 
 
-async def test_tc_secc_cmn_vtb_sdp_006():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_sdp_006(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_SDP_006.
 
     Test objective: as SDP_004 (comm-setup-timeout -> SDP server stops) but under
-    Plug-and-Charge (PICS IdentificationMode := pnC). The eIM SUT runs no PnC, so
-    this is not applicable.
+    Plug-and-Charge (PICS IdentificationMode := pnC). LONG TEST.
     """
-    pics.skip_not_applicable(
-        "SDP comm-setup-timeout under Plug-and-Charge: SUT is eIM (no PnC).")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="matched")
+
+    await asyncio.sleep(V2G_COMM_SETUP_TIMEOUT_S + SIL_TIMING_MARGIN_S)
+    if not await _assert_no_sdp_response(ev, security=SECURITY_TLS,
+                                         transport=TRANSPORT_TCP):
+        pytest.xfail(
+            "SUT still answered a TLS SDP request under PnC after "
+            "V2G_SECC_CommunicationSetup_Timeout (20 s) elapsed; the -4 ATS "
+            "expects it to stop the SDP server. (Wave-6 finding #3: both stacks "
+            "keep the SDP multicast server up for the whole module lifetime.)")
 
 
 async def test_tc_secc_cmn_vtb_sdp_007(conformance_ev):

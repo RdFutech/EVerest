@@ -190,7 +190,7 @@ class V2gtpConnection:
         self.ifindex = socket.if_nametoindex(ifname)
         self.sock = None
 
-    def connect(self, timeout_s=5.0, tls=False, tls_root=None):
+    def connect(self, timeout_s=5.0, tls=False, tls_root=None, tls_retries=3):
         """Open the scoped TCP connection to the SECC endpoint.
 
         When tls=True the TCP socket is wrapped in a TLS 1.2 client session that
@@ -199,7 +199,25 @@ class V2gtpConnection:
         in-band in ISO 15118-2, so no TLS client certificate is presented). The
         server certificate is verified against tls_root (the V2G root CA);
         hostname verification is disabled (the SECC leaf CN is not the IPv6
-        link-local literal we connect to, as is normal for ISO 15118 TLS)."""
+        link-local literal we connect to, as is normal for ISO 15118 TLS).
+
+        The TLS handshake over the cb_plc TAP occasionally aborts with an
+        UNEXPECTED_EOF before any V2G bytes are exchanged (virtual-wire GSO /
+        timing jitter). Since no session state exists yet, the whole connect is
+        retried up to tls_retries times on such a transient handshake failure."""
+        last_exc = None
+        for attempt in range(max(tls_retries, 1) if tls else 1):
+            try:
+                return self._connect_once(timeout_s, tls, tls_root)
+            except (ssl.SSLError, ConnectionError, TimeoutError) as exc:
+                last_exc = exc
+                logger.warning("TLS connect attempt %d/%d failed: %s",
+                               attempt + 1, tls_retries, exc)
+                self.close()
+                time.sleep(0.5)
+        raise last_exc
+
+    def _connect_once(self, timeout_s=5.0, tls=False, tls_root=None):
         sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         sock.settimeout(timeout_s)
         if tls:

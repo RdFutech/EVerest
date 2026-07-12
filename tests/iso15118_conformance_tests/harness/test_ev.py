@@ -1077,6 +1077,33 @@ class ConformanceTestEv:
         result["session_stop_latency"] = ss_latency
         return result
 
+    # -- PnC (Plug-and-Charge) preconditions ------------------------------
+    async def pnc_contract_selected(self, pki):
+        """PnC precondition: run the GoodCase up to ServiceDiscovery over TLS,
+        then select the Contract payment option (asserting OK). Leaves the
+        session positioned to send a PaymentDetailsReq. Returns the
+        PaymentServiceSelectionRes."""
+        await self.good_case(up_to="service_discovery", tls=True,
+                             tls_root=pki.v2g_root_pem)
+        ps, _ = await self.payment_service_selection(
+            payment_option="Contract", selected_services=[{"ServiceID": 1}])
+        assert ps["msg"]["ResponseCode"] == "OK", \
+            f"PaymentServiceSelection(Contract) not OK: {ps}"
+        return ps
+
+    async def pnc_payment_details_ok(self, pki):
+        """PnC precondition: pnc_contract_selected() + a valid PaymentDetailsReq
+        with the MO contract chain. Asserts PaymentDetailsRes(OK) and returns its
+        GenChallenge (hex). Leaves the session positioned to send an
+        AuthorizationReq."""
+        await self.pnc_contract_selected(pki)
+        pd, _ = await self.payment_details(
+            emaid=pki.emaid, certificate=pki.leaf_der_hex,
+            sub_certificates=pki.sub_ca_der_hex)
+        assert pd.get("name") == "PaymentDetailsRes" and \
+            pd["msg"]["ResponseCode"] == "OK", f"PaymentDetails not OK: {pd}"
+        return pd["msg"]["GenChallenge"]
+
     # -- multi-EV spoofing --------------------------------------------------
     def session(self, mac: bytes, run_id=DEFAULT_RUN_ID):
         """Create a VirtualEvSession sharing this EV's PlcLink but with its own

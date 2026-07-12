@@ -43,7 +43,12 @@ _PNC_NOTE = (
     "PIXIT_SECC_CMN_ReceiptRequired=true (a signed metering receipt the SUT "
     "requests via ReceiptRequired). This is an eIM free-service SUT "
     "(identification_mode=eIM) that never sets ReceiptRequired -- MeteringReceipt "
-    "is out of sequence and unreachable. See DC_001 for the empirical evidence.")
+    "is out of sequence and unreachable. See DC_001 for the empirical evidence. "
+    "NB: even a PnC config cannot exercise this group here -- EvseManager honours "
+    "ev_receipt_required only on EvseV2G (ReceiptRequired=true when the Contract "
+    "payment option is selected), Evse15118D20 stubs handle_receipt_is_required "
+    "as a no-op, and the exi_codec_bridge does not sign a MeteringReceiptReq, so "
+    "the signed-receipt flow cannot be driven on this SUT/harness.")
 
 
 def _require_v2g(ev):

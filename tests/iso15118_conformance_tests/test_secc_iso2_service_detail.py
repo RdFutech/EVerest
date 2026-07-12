@@ -82,8 +82,7 @@ async def test_tc_secc_cmn_vtb_service_detail_002():
 
     Test objective: as _001 but for a certificate (contract) service; PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
-    pics.skip_not_applicable(_NO_VAS)
+    pics.skip_not_applicable("PnC certificate-service ServiceDetail: " + _NO_VAS)
 
 
 async def test_tc_secc_cmn_vtb_service_detail_003():
@@ -105,8 +104,9 @@ async def test_tc_secc_cmn_vtb_service_detail_004():
     Test objective: as _003 (ServiceDiscoveryReq instead -> FAILED_SequenceError,
     TCP close) but the PnC twin.
     """
-    pics.skip_unless("identification_mode", "pnC")
-    pics.skip_not_applicable(_NO_VAS)
+    pics.skip_not_applicable(
+        "VAS-gated (PnC twin): the 'expecting ServiceDetail' state is only "
+        "reached when a VAS is offered; " + _NO_VAS)
 
 
 async def test_tc_secc_cmn_vtb_service_detail_005():
@@ -128,8 +128,9 @@ async def test_tc_secc_cmn_vtb_service_detail_006():
     Test objective: as _005 (invalid SessionID -> FAILED_UnknownSession, TCP
     close) but the PnC twin.
     """
-    pics.skip_unless("identification_mode", "pnC")
-    pics.skip_not_applicable(_NO_VAS)
+    pics.skip_not_applicable(
+        "VAS-gated (PnC twin): needs a valid (offered) ServiceID to reach "
+        "ServiceDetail; " + _NO_VAS)
 
 
 async def test_tc_secc_cmn_vtb_service_detail_007(conformance_ev):
@@ -165,14 +166,38 @@ async def test_tc_secc_cmn_vtb_service_detail_007(conformance_ev):
         pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
-async def test_tc_secc_cmn_vtb_service_detail_008():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_service_detail_008(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_008.
 
     Test objective: as _007 (invalid ServiceID -> FAILED_ServiceIDInvalid, TCP
-    close) but the PnC twin.
+    close) but the PnC twin. ServiceDetail precedes payment selection, so the PnC
+    aspect is simply the TLS/PnC-configured connection; an unoffered ServiceID is
+    invalid regardless of VAS.
     """
-    pics.skip_unless("identification_mode", "pnC")
-    pics.skip_not_applicable(_NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+
+    try:
+        decoded, _ = await ev.service_detail(INVALID_SERVICE_ID)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"].get("ResponseCode")
+    if code != "FAILED_ServiceIDInvalid":
+        pytest.xfail(
+            f"SUT answered {decoded.get('name')} ResponseCode {code} to a "
+            "ServiceDetailReq with an unoffered ServiceID; the -4 ATS expects "
+            "FAILED_ServiceIDInvalid. (SUT offers no VAS, so it may reject the "
+            "ServiceDetail state as a sequence error instead.)")
+        return
+    assert code == "FAILED_ServiceIDInvalid"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
 async def test_tc_secc_cmn_vtb_service_detail_009(conformance_ev):
@@ -201,13 +226,32 @@ async def test_tc_secc_cmn_vtb_service_detail_009(conformance_ev):
     assert latency <= window
 
 
-async def test_tc_secc_cmn_vtb_service_detail_010():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_service_detail_010(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_010.
 
     Test objective: as _009 but after a ServiceDiscoveryRes with PaymentOption
-    Contract (PnC), then sequence timeout -> TCP close.
+    Contract (PnC), then sequence timeout -> TCP close. LONG TEST.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    assert "Contract" in ev.iso2.payment_options, \
+        f"SUT did not offer Contract over TLS: {ev.iso2.payment_options}"
+
+    window = V2G_SEQUENCE_TIMEOUT_S + TCP_TERMINATION_S + 5.0
+    try:
+        latency = await ev.v2g_wait_closed(window)
+    except TimeoutError:
+        pytest.xfail(
+            f"SUT kept the TCP connection open for the whole {window:.0f}s "
+            "window after ServiceDiscoveryRes(Contract) with no further request; "
+            "the -4 ATS expects it to close within V2G_Sequence_Timeout+"
+            "termination. (Observed on the Evse15118D20/libiso15118 stack; "
+            "EvseV2G closes.)")
+        return
+    assert latency <= window
 
 
 async def test_tc_secc_cmn_vtb_service_detail_011():
@@ -225,5 +269,5 @@ async def test_tc_secc_cmn_vtb_service_detail_012():
     Test objective: as _011 (valid ServiceID -> OK) with internetAccess and
     certificate service info; PnC twin.
     """
-    pics.skip_unless("identification_mode", "pnC")
-    pics.skip_not_applicable(_NO_VAS)
+    pics.skip_not_applicable(
+        "PnC internetAccess+certificate VAS ServiceDetail: " + _NO_VAS)

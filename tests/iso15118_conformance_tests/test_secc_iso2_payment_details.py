@@ -18,6 +18,26 @@ import pytest
 from everest.testing.core_utils.common import Requirement
 
 from harness import pics
+from harness.v2g import ConnectionClosed
+
+SIL_TIMING_MARGIN_S = 1.0
+TCP_TERMINATION_S = 5.0
+V2G_SEQUENCE_TIMEOUT_S = 60.0
+BAD_SESSION_ID = bytes.fromhex("ffffffffffffffff")
+
+_CLOSE_DEVIATION = (
+    "SUT closed the TCP connection without first sending the received-type "
+    "message carrying the mandated FAILED_* ResponseCode; the -4 ATS expects a "
+    "response first. (Observed on the Evse15118D20/libiso15118 stack; EvseV2G "
+    "replies with the FAILED_* code.)")
+_UNKNOWN_SESSION_DEVIATION = (
+    "SUT did not validate the (unknown) SessionID and answered OK instead of "
+    "FAILED_UnknownSession; the -4 ATS requires FAILED_UnknownSession and a TCP "
+    "close. Observed on BOTH stacks in this SIL build.")
+_NO_CLOSE_DEVIATION = (
+    "SUT sent the mandated FAILED_* ResponseCode but kept the TCP connection "
+    "open past par_CMN_TCP_Connection_Termination_Timeout (5 s); the -4 ATS "
+    "expects the session to be terminated. Observed on the EvseV2G stack.")
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -80,7 +100,10 @@ async def test_tc_secc_cmn_vtb_payment_details_002():
 
     Test objective: as _001 but after a certificate installation provisioning. PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    pics.skip_not_implemented(
+        "requires CertificateInstallation (contract provisioning): the "
+        "exi_codec_bridge does not encode CertificateInstallationReq/Res and the "
+        "SUT-side provisioning flow is not exercised here.")
 
 
 async def test_tc_secc_cmn_vtb_payment_details_003():
@@ -88,35 +111,93 @@ async def test_tc_secc_cmn_vtb_payment_details_003():
 
     Test objective: as _001 but after a certificate update provisioning. PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    pics.skip_not_implemented(
+        "requires CertificateUpdate (contract provisioning): the exi_codec_bridge "
+        "does not encode CertificateUpdateReq/Res.")
 
 
-async def test_tc_secc_cmn_vtb_payment_details_004():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_004(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_004.
 
     Test objective: GoodCase; Test System sends a valid ServiceDiscoveryReq
     instead of PaymentDetailsReq -> ServiceDiscoveryRes, FAILED_SequenceError, TCP
     close. PnC (reachable only via the contract PaymentServiceSelection path).
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    try:
+        decoded, _ = await ev.service_discovery()
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(
+            "SUT accepted an out-of-sequence ServiceDiscoveryReq (after selecting "
+            "Contract) with OK instead of FAILED_SequenceError; the -4 ATS "
+            "expects FAILED_SequenceError + TCP close.")
+        return
+    assert code == "FAILED_SequenceError", \
+        f"expected FAILED_SequenceError, got {code}: {decoded}"
+    await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_payment_details_005():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_005(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_005.
 
     Test objective: GoodCase; PaymentDetailsReq with an invalid SessionID ->
     FAILED_UnknownSession, TCP close. PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    try:
+        decoded, _ = await ev.payment_details(
+            emaid=pki.emaid, certificate=pki.leaf_der_hex,
+            sub_certificates=pki.sub_ca_der_hex, session_id=BAD_SESSION_ID)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(_UNKNOWN_SESSION_DEVIATION)
+        return
+    assert code == "FAILED_UnknownSession", \
+        f"expected FAILED_UnknownSession, got {code}: {decoded}"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
-async def test_tc_secc_cmn_vtb_payment_details_006():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_006(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_006.
 
     Test objective: GoodCase; wait until V2G_Sequence_Timeout expires after a
-    PaymentServiceSelectionRes (OK) -> SUT terminates the session. PnC.
+    PaymentServiceSelectionRes (OK) -> SUT terminates the session. PnC. LONG TEST.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    window = V2G_SEQUENCE_TIMEOUT_S + TCP_TERMINATION_S + 5.0
+    try:
+        latency = await ev.v2g_wait_closed(window)
+    except TimeoutError:
+        pytest.xfail(
+            f"SUT kept the TCP connection open for the whole {window:.0f}s "
+            "window after PaymentServiceSelectionRes(Contract) with no "
+            "PaymentDetailsReq; the -4 ATS expects it to close within "
+            "V2G_Sequence_Timeout+termination. (Observed on the "
+            "Evse15118D20/libiso15118 stack; EvseV2G closes.)")
+        return
+    assert latency <= window
 
 
 async def test_tc_secc_cmn_vtb_payment_details_007():
@@ -125,17 +206,54 @@ async def test_tc_secc_cmn_vtb_payment_details_007():
     Test objective: GoodCase; PaymentDetailsReq with a valid EMAID but an invalid
     (Expired) contract certificate chain -> FAILED_CertificateExpired, TCP close. PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    pics.skip_not_implemented(
+        "needs an EXPIRED MO contract leaf certificate: the repo PKI ships only "
+        "valid-dated MO certs, so FAILED_CertificateExpired cannot be provoked "
+        "without minting an expired leaf under the MO Sub-CA 2.")
 
 
-async def test_tc_secc_cmn_vtb_payment_details_008():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_008(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_008.
 
     Test objective: GoodCase; invalid contract certificate chain (invalid content)
     -> one of FAILED / FAILED_NoCertificateAvailable /
     FAILED_CertificateNotAllowedAtThisEVSE, TCP close. PnC.
+
+    A byte in the middle of the real MO leaf DER is flipped so the leaf no longer
+    verifies against its issuer (MO Sub-CA 2): the contract chain is well-formed
+    but its content is invalid.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    raw = bytearray(pki.leaf_der)
+    raw[len(raw) // 2] ^= 0xFF  # corrupt the leaf certificate content
+    bad_cert = bytes(raw).hex()
+
+    accepted = ("FAILED", "FAILED_NoCertificateAvailable",
+                "FAILED_CertificateNotAllowedAtThisEVSE",
+                "FAILED_CertChainError")
+    try:
+        decoded, _ = await ev.payment_details(
+            emaid=pki.emaid, certificate=bad_cert,
+            sub_certificates=pki.sub_ca_der_hex)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(
+            "SUT accepted a contract chain whose leaf content is corrupt with "
+            "OK; the -4 ATS expects a FAILED_* rejection + TCP close.")
+        return
+    assert code in accepted, \
+        f"expected one of {accepted}, got {code}: {decoded}"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
 async def test_tc_secc_cmn_vtb_payment_details_009():
@@ -145,7 +263,10 @@ async def test_tc_secc_cmn_vtb_payment_details_009():
     Sub CA 1) -> one of FAILED / FAILED_NoCertificateAvailable /
     FAILED_CertificateNotAllowedAtThisEVSE, TCP close. PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    pics.skip_not_implemented(
+        "needs an EXPIRED MO Sub-CA 1 in the contract chain: the repo PKI ships "
+        "only valid-dated MO sub-CAs. Generic invalid-content rejection is "
+        "covered by _008.")
 
 
 async def test_tc_secc_cmn_vtb_payment_details_010():
@@ -155,4 +276,7 @@ async def test_tc_secc_cmn_vtb_payment_details_010():
     Sub CA 2) -> one of FAILED / FAILED_NoCertificateAvailable /
     FAILED_CertificateNotAllowedAtThisEVSE, TCP close. PnC.
     """
-    pics.skip_unless("identification_mode", "pnC")
+    pics.skip_not_implemented(
+        "needs an EXPIRED MO Sub-CA 2 in the contract chain: the repo PKI ships "
+        "only valid-dated MO sub-CAs. Generic invalid-content rejection is "
+        "covered by _008.")
