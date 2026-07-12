@@ -115,6 +115,7 @@ target_sources(iso15118
         d2/state/service_detail.cpp
         d2/state/payment_service_selection.cpp
         d2/state/payment_details.cpp
+        d2/state/certificate_installation.cpp
         d2/state/authorization.cpp
         d2/state/charge_parameter_discovery.cpp
         d2/state/cable_check.cpp

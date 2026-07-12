@@ -97,8 +97,13 @@ Variant::Variant(const io::StreamInputView& buffer_view) {
         insert_type(va, body.SessionStopReq);
     } else if (body.SessionStopRes_isUsed) {
         insert_type(va, body.SessionStopRes);
+    } else if (body.CertificateInstallationReq_isUsed) {
+        // Relay-only: mark the type so the d2 SECC engine can forward the raw request EXI
+        // (get_exi_payload()) to the module and splice the raw CertificateInstallationRes back. No
+        // message struct is decoded here (data stays null, no custom deleter).
+        type = Type::CertificateInstallationReq;
     } else {
-        // CertificateInstallation, CertificateUpdate, MeteringReceipt are out of scope
+        // CertificateUpdate, MeteringReceipt are out of scope
         error = "chosen message type unhandled";
     }
 
@@ -106,7 +111,9 @@ Variant::Variant(const io::StreamInputView& buffer_view) {
         // in case data was set, make sure the custom deleter and the type were set!
         assert(custom_deleter != nullptr);
         assert(type != Type::None);
-    } else {
+    } else if (type == Type::None) {
+        // A relay-only type (e.g. CertificateInstallationReq) carries no data but a valid type; only a
+        // genuinely unhandled message (type still None) is an error.
         logf_error("Failed due to: %s\n", error.c_str());
     }
 }

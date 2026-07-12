@@ -134,20 +134,14 @@ async def test_tc_secc_cmn_vtb_payment_details_002(conformance_ev, pki, iso_stac
     assert ps["msg"]["ResponseCode"] == "OK", \
         f"PaymentServiceSelection(Contract) not OK: {ps}"
 
-    # CertificateInstallation provisioning.
-    try:
-        ci, _ = await ev.certificate_installation(
-            oem_cert=pki.oem_leaf_der_hex, oem_key_path=pki.oem_leaf_key_path,
-            oem_key_password=pki.oem_leaf_key_password)
-    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
-        if iso_stack == "d20":
-            pytest.xfail(_D20_NO_CERTINSTALL)
-        raise
-    if ci.get("name") != "CertificateInstallationRes" or \
-            ci["msg"]["ResponseCode"] != "OK":
-        if iso_stack == "d20":
-            pytest.xfail(_D20_NO_CERTINSTALL)
-        assert False, f"CertificateInstallationRes not OK: {ci}"
+    # CertificateInstallation provisioning. Relayed by both SECC stacks (EvseV2G forwards the EXI to its
+    # extensions interface; Evse15118D20/libiso15118 relays it through the d2 CertificateInstallation state).
+    ci, _ = await ev.certificate_installation(
+        oem_cert=pki.oem_leaf_der_hex, oem_key_path=pki.oem_leaf_key_path,
+        oem_key_password=pki.oem_leaf_key_password)
+    assert ci.get("name") == "CertificateInstallationRes" and \
+        ci["msg"]["ResponseCode"] == "OK", \
+        f"CertificateInstallationRes not OK: {ci}"
 
     # PaymentDetails with the (installed) contract chain.
     decoded, _ = await ev.payment_details(

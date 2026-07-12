@@ -38,6 +38,10 @@ enum class Type {
     WeldingDetectionRes,
     SessionStopReq,
     SessionStopRes,
+    // Relay-only: the SECC does not decode/verify CertificateInstallation (Plug-and-Charge
+    // provisioning). The raw request EXI is forwarded to the module and the raw response EXI is
+    // spliced back verbatim, so only the request type is tracked here (no message struct / TypeTrait).
+    CertificateInstallationReq,
 };
 
 template <typename T> struct TypeTrait {

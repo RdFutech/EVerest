@@ -95,6 +95,11 @@ struct Callbacks {
     // ISO 15118-2 Plug-and-Charge: the SECC verified a signed AuthorizationReq and requests PnC
     // authorization for the given eMAID (and PEM contract certificate chain) from the higher layer.
     std::function<void(const std::string& emaid, const std::string& contract_chain_pem)> require_auth_pnc;
+
+    // ISO 15118-2 Plug-and-Charge CertificateInstallation relay: the SECC received a
+    // CertificateInstallationReq and forwards the raw request EXI (base64) to the higher layer (CSMS/CPS
+    // backend). The response is injected back asynchronously via a CertificateResponse control event.
+    std::function<void(const std::string& exi_request_base64)> certificate_request;
 };
 
 } // namespace feedback
@@ -124,6 +129,7 @@ public:
     void ac_limits(const feedback::AcLimits&) const;
     void ev_termination(const std::string&, const std::string&) const;
     void require_auth_pnc(const std::string& emaid, const std::string& contract_chain_pem) const;
+    void certificate_request(const std::string& exi_request_base64) const;
 
 private:
     feedback::Callbacks callbacks;

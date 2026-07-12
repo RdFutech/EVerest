@@ -2,6 +2,7 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #include <iso15118/d2/context.hpp>
 
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -52,6 +53,23 @@ std::unique_ptr<message_2::Variant> MessageExchange::pull_request() {
         throw std::runtime_error("Tried to access V2G message, but there is none");
     }
     return std::move(request);
+}
+
+void MessageExchange::set_raw_response(const uint8_t* data, size_t len) {
+    if (data == nullptr or len == 0) {
+        logf_error("Refusing to stage an empty raw relay response");
+        return;
+    }
+    if (len > response.payload_len) {
+        logf_error("Raw relay response (%zu bytes) exceeds the output buffer (%zu bytes)", len,
+                   response.payload_len);
+        return;
+    }
+    std::memcpy(response.payload, data, len);
+    response_size = len;
+    response_available = true;
+    payload_type = io::v2gtp::PayloadType::SAP;
+    response_type = message_2::Type::None;
 }
 
 std::tuple<bool, size_t, io::v2gtp::PayloadType, message_2::Type> MessageExchange::check_and_clear_response() {

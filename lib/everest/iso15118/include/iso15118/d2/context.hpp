@@ -60,6 +60,11 @@ public:
         }
     }
 
+    // Relay-only splice: stage an already-encoded response EXI verbatim (Plug-and-Charge
+    // CertificateInstallationRes delivered by the backend). Bypasses the message_2 codec; the payload
+    // type is the shared SAP type and the message type stays None (protocol-neutral, like every d2 response).
+    void set_raw_response(const uint8_t* data, size_t len);
+
     std::tuple<bool, size_t, io::v2gtp::PayloadType, message_2::Type> check_and_clear_response();
     bool has_response() const {
         return response_available;
@@ -101,6 +106,11 @@ public:
 
     template <typename MessageType> void respond(const MessageType& msg) {
         message_exchange.set_response(msg);
+    }
+
+    // Relay-only splice for the CertificateInstallation pass-through (see MessageExchange::set_raw_response).
+    void respond_raw(const std::vector<uint8_t>& exi) {
+        message_exchange.set_raw_response(exi.data(), exi.size());
     }
 
     template <typename Msg> std::optional<Msg> get_response() {

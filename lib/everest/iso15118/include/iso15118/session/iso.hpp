@@ -74,8 +74,10 @@ private:
     // input buffer
     io::SdpPacket packet;
 
-    // output buffer, shared with the engine (the SupportedAppProtocol response is staged here too)
-    uint8_t response_buffer[1028];
+    // output buffer, shared with the engine (the SupportedAppProtocol response is staged here too).
+    // Sized to hold a full ISO 15118-2 Plug-and-Charge CertificateInstallationRes (contract certificate
+    // chains push the EXI well past 1 kB; ~4.2 kB observed). Matches EvseV2G's DEFAULT_BUFFER_SIZE.
+    uint8_t response_buffer[8192];
 
     // control event buffer
     d20::ControlEventQueue control_event_queue;

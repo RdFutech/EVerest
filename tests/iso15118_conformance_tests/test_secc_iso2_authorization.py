@@ -80,7 +80,9 @@ async def _pnc_certificate_installation(ev, pki, iso_stack):
     """Shared PnC precondition for the CertificateInstallation-variant TCs: reach
     Contract selection over TLS, run a CertificateInstallation, then a
     PaymentDetails with the installed contract chain. Returns the GenChallenge.
-    xfails on the d20 stack (no provisioning relay)."""
+    Relayed by both SECC stacks (EvseV2G forwards the EXI to its extensions
+    interface; Evse15118D20/libiso15118 relays it through the d2
+    CertificateInstallation state)."""
     ev.enable_pnc_provisioning(pki)
     await ev.good_case(up_to="service_discovery", tls=True,
                        tls_root=pki.v2g_root_pem)
@@ -88,19 +90,12 @@ async def _pnc_certificate_installation(ev, pki, iso_stack):
         payment_option="Contract", selected_services=[{"ServiceID": 1}])
     assert ps["msg"]["ResponseCode"] == "OK", \
         f"PaymentServiceSelection(Contract) not OK: {ps}"
-    try:
-        ci, _ = await ev.certificate_installation(
-            oem_cert=pki.oem_leaf_der_hex, oem_key_path=pki.oem_leaf_key_path,
-            oem_key_password=pki.oem_leaf_key_password)
-    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
-        if iso_stack == "d20":
-            pytest.xfail(_D20_NO_CERTINSTALL)
-        raise
-    if ci.get("name") != "CertificateInstallationRes" or \
-            ci["msg"]["ResponseCode"] != "OK":
-        if iso_stack == "d20":
-            pytest.xfail(_D20_NO_CERTINSTALL)
-        assert False, f"CertificateInstallationRes not OK: {ci}"
+    ci, _ = await ev.certificate_installation(
+        oem_cert=pki.oem_leaf_der_hex, oem_key_path=pki.oem_leaf_key_path,
+        oem_key_password=pki.oem_leaf_key_password)
+    assert ci.get("name") == "CertificateInstallationRes" and \
+        ci["msg"]["ResponseCode"] == "OK", \
+        f"CertificateInstallationRes not OK: {ci}"
     pd, _ = await ev.payment_details(
         emaid=pki.emaid, certificate=pki.leaf_der_hex,
         sub_certificates=pki.sub_ca_der_hex)

@@ -6,6 +6,7 @@
 #include <random>
 
 #include <iso15118/d2/state/authorization.hpp>
+#include <iso15118/d2/state/certificate_installation.hpp>
 #include <iso15118/d2/state/session_stop.hpp>
 
 #include <iso15118/detail/d2/crypto.hpp>
@@ -38,6 +39,12 @@ Result PaymentDetails::feed(Event ev) {
     // An EV aborting mid-handshake sends SessionStopReq; hand it to SessionStop for a clean SessionStopRes.
     if (m_ctx.peek_request_type() == message_2::Type::SessionStopReq) {
         return m_ctx.create_state<SessionStop>();
+    }
+
+    // Plug-and-Charge: after PaymentServiceSelection(Contract) the EV may run a CertificateInstallation
+    // before PaymentDetails. Relay it (raw pass-through), then return here for the PaymentDetailsReq.
+    if (m_ctx.peek_request_type() == message_2::Type::CertificateInstallationReq) {
+        return m_ctx.create_state<CertificateInstallation>();
     }
 
     const auto variant = m_ctx.pull_request();

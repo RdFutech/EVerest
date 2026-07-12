@@ -86,4 +86,8 @@ void Feedback::require_auth_pnc(const std::string& emaid, const std::string& con
     call_if_available(callbacks.require_auth_pnc, emaid, contract_chain_pem);
 }
 
+void Feedback::certificate_request(const std::string& exi_request_base64) const {
+    call_if_available(callbacks.certificate_request, exi_request_base64);
+}
+
 } // namespace iso15118::session

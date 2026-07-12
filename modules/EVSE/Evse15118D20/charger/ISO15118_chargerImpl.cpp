@@ -280,6 +280,23 @@ void ISO15118_chargerImpl::ready() {
 
     controller = std::make_unique<iso15118::TbdController>(tbd_config, callbacks, setup_config);
 
+    // ISO 15118-2 Plug-and-Charge CertificateInstallation relay: forward the backend's
+    // CertificateInstallationRes (received by the extensions impl) into libiso15118 as a control event.
+    // Registered after the controller exists so the extensions impl (a separate command thread) can
+    // safely inject the response into the running session (the control-event queue is mutex-protected).
+    mod->on_certificate_response = [this](const types::iso15118::ResponseExiStreamStatus& response) {
+        std::scoped_lock lock(GEL);
+        if (not controller) {
+            return;
+        }
+        iso15118::d20::CertificateResponse event;
+        event.status_accepted = (response.status == types::iso15118::Status::Accepted);
+        if (response.exi_response.has_value()) {
+            event.exi_response_base64 = response.exi_response.value();
+        }
+        controller->send_control_event(event);
+    };
+
     // if the vas providers report their supported vas services before the controller exists,
     // we need to update the controller with the supported vas services after instantiation
     {
@@ -760,6 +777,18 @@ iso15118::session::feedback::Callbacks ISO15118_chargerImpl::create_callbacks() 
             token.certificate = contract_chain_pem;
         }
         this->mod->p_charger->publish_require_auth_pnc(token);
+    };
+
+    // ISO 15118-2 Plug-and-Charge CertificateInstallation relay: libiso15118 forwards the raw
+    // CertificateInstallationReq EXI (base64). Republish it verbatim on the iso15118_extensions
+    // interface (iso15118_certificate_request) so the CSMS/CPS backend can build the response. The
+    // response is delivered async via handle_set_get_certificate_response (see on_certificate_response).
+    callbacks.certificate_request = [this](const std::string& exi_request_base64) {
+        types::iso15118::RequestExiStreamSchema request;
+        request.exi_request = exi_request_base64;
+        request.iso15118_schema_version = "urn:iso:15118:2:2013:MsgDef";
+        request.certificate_action = types::iso15118::CertificateActionEnum::Install;
+        this->mod->p_extensions->publish_iso15118_certificate_request(request);
     };
 
     return callbacks;
