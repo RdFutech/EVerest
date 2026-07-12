@@ -287,21 +287,3 @@ async def test_tc_secc_dc_vtb_session_stop_009(conformance_ev):
     _require_v2g(ev)
     await ev.good_case(up_to="welding_detection")
     await _sequence_timeout(ev)
-
-
-# ---------------------------------------------------------------------------
-# AC 001-004 -- AC-config-wave-later (need config-test-conformance-ac.yaml)
-# ---------------------------------------------------------------------------
-_AC_NOTE = ("AC SessionStop: needs config-test-conformance-ac.yaml "
-            "(AC-config-wave-later)")
-
-
-@pytest.mark.parametrize("n", [f"{i:03d}" for i in range(1, 5)])
-async def test_tc_secc_ac_vtb_session_stop(n):
-    """TC_SECC_AC_VTB_SessionStop_0NN.
-
-    Test objective: AC SessionStop (Terminate happy path + sequence error,
-    unknown session and sequence timeout negatives) for AC energy transfer.
-    Requires the AC SUT config; AC-config-wave-later.
-    """
-    pics.skip_not_applicable(f"{_AC_NOTE} [_{n}]")

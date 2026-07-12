@@ -9,7 +9,8 @@ eIM, TLS off, run against BOTH SECC HLC stacks (Evse15118D20 and EvseV2G). See
 doc/tc_catalog_iso4_wave5.md for the per-TC objectives.
 
 PowerDelivery has 0 CMN, 14 AC and 21 DC test cases; only the DC set is in scope
-for this DC SUT (the 14 AC are AC-config-wave-later). ChargeProgress=Start makes
+for this DC SUT (the 14 AC live in test_secc_iso2_ac_power_delivery.py against
+config-test-conformance-ac.yaml). ChargeProgress=Start makes
 the SUT close its contactors (EvseManager allow_power_on round trip) and enter
 the DC charge loop; ChargeProgress=Stop ends it. The happy paths drive
 Start (DC_001) and Stop (DC_002, plus DC_014-021 which set a DC_EVStatus
@@ -528,21 +529,3 @@ async def test_tc_secc_dc_vtb_power_delivery_021(conformance_ev):
     """
     _require_v2g(conformance_ev)
     await _stop_with_ev_error_code(conformance_ev, "NoData")
-
-
-# ---------------------------------------------------------------------------
-# AC 001-014 -- AC-config-wave-later (need config-test-conformance-ac.yaml)
-# ---------------------------------------------------------------------------
-_AC_NOTE = ("AC PowerDelivery: needs config-test-conformance-ac.yaml "
-            "(AC-config-wave-later)")
-
-
-@pytest.mark.parametrize("n", [f"{i:03d}" for i in range(1, 15)])
-async def test_tc_secc_ac_vtb_power_delivery(n):
-    """TC_SECC_AC_VTB_PowerDelivery_0NN.
-
-    Test objective: AC PowerDelivery (Start/Stop/Renegotiate + charge-profile and
-    tariff/session negatives, mirroring the DC set) for AC energy transfer.
-    Requires the AC SUT config; AC-config-wave-later.
-    """
-    pics.skip_not_applicable(f"{_AC_NOTE} [_{n}]")

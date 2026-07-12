@@ -14,8 +14,9 @@ error) + 002 (sequence timeout), and the DC plain happy paths (001, 006, 008,
 energy-transfer mode, 004 wrong charge parameter) + 014 (SECC Ongoing-timer, not
 stimulable). The DC renegotiation set (005/009/023-028) needs a charge-loop
 precondition and the DC pause set (007/011/017-022/029-036) needs sleep-mode; both
-are deferred. All 36 AC TCs need the AC config (AC-config-wave-later). Deferred /
-AC TCs are runtime skips so each still appears as a NOT RUN row in the report.
+are deferred. The 36 AC TCs live in test_secc_iso2_ac_charge_parameter_discovery.py
+(against config-test-conformance-ac.yaml). Deferred DC TCs are runtime skips so
+each still appears as a NOT RUN row in the report.
 """
 
 import pytest
@@ -654,21 +655,3 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_036():
     DepartureTime.
     """
     pics.skip_not_implemented(_PAUSE_DEFERRED)
-
-
-# ---------------------------------------------------------------------------
-# AC 001-036 -- AC-config-wave-later (need config-test-conformance-ac.yaml)
-# ---------------------------------------------------------------------------
-_AC_NOTE = ("AC ChargeParameterDiscovery: needs config-test-conformance-ac.yaml "
-            "(AC-config-wave-later)")
-
-
-@pytest.mark.parametrize("n", [f"{i:03d}" for i in range(1, 37)])
-async def test_tc_secc_ac_vtb_charge_parameter_discovery(n):
-    """TC_SECC_AC_VTB_ChargeParameterDiscovery_0NN.
-
-    Test objective: AC ChargeParameterDiscovery (charge-parameter + SASchedule
-    negotiation for AC energy transfer, mirroring the DC set). Requires the AC SUT
-    config; AC-config-wave-later.
-    """
-    pics.skip_not_applicable(f"{_AC_NOTE} [_{n}]")

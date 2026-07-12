@@ -206,14 +206,3 @@ async def test_tc_secc_cmn_vtb_supported_app_protocol_006(conformance_ev):
             "OK_SuccessfulNegotiationWithMinorDeviation.")
     assert code == "OK_SuccessfulNegotiationWithMinorDeviation", \
         f"expected minor-deviation code, got {code}: {decoded}"
-
-
-async def test_tc_secc_ac_vtb_supported_app_protocol_001(conformance_ev):
-    """TC_SECC_AC_VTB_SupportedAppProtocol_001.
-
-    Test objective: AC-profile SupportedAppProtocol GoodCase. AC-config only:
-    requires the AC SUT config (config-test-conformance-ac.yaml), brought up in a
-    later wave.
-    """
-    pics.skip_not_implemented(
-        "AC SupportedAppProtocol needs the AC SUT config (later wave)")

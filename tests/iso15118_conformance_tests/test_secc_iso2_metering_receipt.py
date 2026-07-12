@@ -148,21 +148,3 @@ async def test_tc_secc_dc_vtb_metering_receipt_007():
     FAILED_MeteringSignatureNotValid + TCP close. N/A (pnC / ReceiptRequired).
     """
     pics.skip_not_applicable(_PNC_NOTE)
-
-
-# ---------------------------------------------------------------------------
-# AC 001-007 -- AC-config + pnC/ReceiptRequired (N/A)
-# ---------------------------------------------------------------------------
-_AC_NOTE = ("AC MeteringReceipt: needs config-test-conformance-ac.yaml AND "
-            "pnC/ReceiptRequired (AC-config-wave-later + pnC N/A)")
-
-
-@pytest.mark.parametrize("n", [f"{i:03d}" for i in range(1, 8)])
-async def test_tc_secc_ac_vtb_metering_receipt(n):
-    """TC_SECC_AC_VTB_MeteringReceipt_0NN.
-
-    Test objective: AC MeteringReceipt (signed receipt in the AC charge loop,
-    happy + sequence/unknown-session/signature negatives). Requires the AC SUT
-    config and pnC/ReceiptRequired; AC-config-wave-later + N/A on this eIM SUT.
-    """
-    pics.skip_not_applicable(f"{_AC_NOTE} [_{n}]")
