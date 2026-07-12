@@ -5,8 +5,10 @@
 #include <any>
 #include <memory>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <variant>
+#include <vector>
 
 #include <iso15118/io/sdp.hpp>
 #include <iso15118/io/stream_view.hpp>
@@ -158,6 +160,15 @@ public:
     float present_voltage{0.0f};
     float present_current{0.0f};
     bool authorized{false};
+
+    // Plug-and-Charge (Contract) session state. Set in PaymentServiceSelection (contract_selected) and
+    // PaymentDetails (leaf DER + eMAID + chain PEM + GenChallenge); consumed by the Authorization state
+    // to verify the AuthorizationReq signature and challenge and to publish the require_auth_pnc token.
+    bool contract_selected{false};
+    std::vector<uint8_t> contract_leaf_der{};
+    std::string contract_emaid{};
+    std::string contract_chain_pem{};
+    dt::GenChallenge gen_challenge{};
     bool cable_check_done{false};
     bool dc_charging{true};
     bool charger_stop_requested{false};

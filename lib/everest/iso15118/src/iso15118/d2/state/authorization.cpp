@@ -5,6 +5,7 @@
 #include <iso15118/d2/state/charge_parameter_discovery.hpp>
 #include <iso15118/d2/state/session_stop.hpp>
 
+#include <iso15118/detail/d2/crypto.hpp>
 #include <iso15118/detail/d2/state/authorization.hpp>
 #include <iso15118/detail/d2/state/sequence_error.hpp>
 #include <iso15118/detail/helper.hpp>
@@ -81,7 +82,38 @@ Result Authorization::feed(Event ev) {
     }
 
     if (first_req_msg) {
-        m_ctx.feedback.signal(session::feedback::Signal::REQUIRE_AUTH_EIM);
+        if (m_ctx.contract_selected) {
+            // Plug-and-Charge [V2G2-684]: verify the GenChallenge echo and the AuthorizationReq signature
+            // against the contract public key before requesting authorization from the higher layer.
+            const bool challenge_ok =
+                req->gen_challenge.has_value() and req->gen_challenge.value() == m_ctx.gen_challenge;
+            if (not challenge_ok) {
+                m_ctx.log("PnC Authorization: GenChallenge invalid or missing");
+                message_2::AuthorizationResponse res;
+                res.header.session_id = m_ctx.get_session_id();
+                res.response_code = dt::ResponseCode::FAILED_ChallengeInvalid;
+                res.evse_processing = dt::EVSEProcessing::Finished;
+                m_ctx.respond(res);
+                m_ctx.session_stopped = true;
+                return {};
+            }
+
+            if (not crypto::verify_authorization_signature(variant->get_exi_payload(), m_ctx.contract_leaf_der)) {
+                m_ctx.log("PnC Authorization: signature verification failed");
+                message_2::AuthorizationResponse res;
+                res.header.session_id = m_ctx.get_session_id();
+                res.response_code = dt::ResponseCode::FAILED_SignatureError;
+                res.evse_processing = dt::EVSEProcessing::Finished;
+                m_ctx.respond(res);
+                m_ctx.session_stopped = true;
+                return {};
+            }
+
+            // Signature verified: request PnC authorization for the contract eMAID from the higher layer.
+            m_ctx.feedback.require_auth_pnc(m_ctx.contract_emaid, m_ctx.contract_chain_pem);
+        } else {
+            m_ctx.feedback.signal(session::feedback::Signal::REQUIRE_AUTH_EIM);
+        }
         m_ctx.start_timeout(d20::TimeoutType::ONGOING, TIMEOUT_EIM_ONGOING_MS);
         first_req_msg = false;
     }

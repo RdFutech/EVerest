@@ -91,6 +91,10 @@ struct Callbacks {
     std::function<void(const dt::VasSelectedServiceList&)> selected_vas_services;
     std::function<void(const AcLimits&)> ac_limits;
     std::function<void(const std::string&, const std::string&)> ev_termination;
+
+    // ISO 15118-2 Plug-and-Charge: the SECC verified a signed AuthorizationReq and requests PnC
+    // authorization for the given eMAID (and PEM contract certificate chain) from the higher layer.
+    std::function<void(const std::string& emaid, const std::string& contract_chain_pem)> require_auth_pnc;
 };
 
 } // namespace feedback
@@ -119,6 +123,7 @@ public:
     void selected_vas_services(const dt::VasSelectedServiceList&) const;
     void ac_limits(const feedback::AcLimits&) const;
     void ev_termination(const std::string&, const std::string&) const;
+    void require_auth_pnc(const std::string& emaid, const std::string& contract_chain_pem) const;
 
 private:
     feedback::Callbacks callbacks;

@@ -32,6 +32,8 @@ CREATE_TYPE_TRAIT(ServiceDetailRequest, SAP);
 CREATE_TYPE_TRAIT(ServiceDetailResponse, SAP);
 CREATE_TYPE_TRAIT(PaymentServiceSelectionRequest, SAP);
 CREATE_TYPE_TRAIT(PaymentServiceSelectionResponse, SAP);
+CREATE_TYPE_TRAIT(PaymentDetailsRequest, SAP);
+CREATE_TYPE_TRAIT(PaymentDetailsResponse, SAP);
 CREATE_TYPE_TRAIT(AuthorizationRequest, SAP);
 CREATE_TYPE_TRAIT(AuthorizationResponse, SAP);
 CREATE_TYPE_TRAIT(ChargeParameterDiscoveryRequest, SAP);

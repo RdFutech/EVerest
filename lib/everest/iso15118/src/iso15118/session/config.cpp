@@ -223,7 +223,10 @@ SessionConfig::SessionConfig(EvseSetupConfig config) :
     supported_control_mobility_modes(std::move(config.control_mobility_modes)),
     custom_protocol(std::move(config.custom_protocol)),
     selecting_sap_based_on_energy_service(config.selecting_sap_based_on_energy_service),
-    supported_protocols(std::move(config.supported_protocols)) {
+    supported_protocols(std::move(config.supported_protocols)),
+    iso2_pnc_enabled(config.iso2_pnc_enabled),
+    contract_mo_root_path(std::move(config.contract_mo_root_path)),
+    contract_v2g_root_path(std::move(config.contract_v2g_root_path)) {
 
     // TODO(SL): How to handle this probaly
     const auto is_dc_bpt_service = [](dt::ServiceCategory service) {

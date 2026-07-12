@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include <iso15118/d2/state/authorization.hpp>
+#include <iso15118/d2/state/payment_details.hpp>
 #include <iso15118/d2/state/session_stop.hpp>
 
 #include <iso15118/detail/d2/state/payment_service_selection.hpp>
@@ -14,12 +15,15 @@
 namespace iso15118::d2::state {
 
 message_2::PaymentServiceSelectionResponse handle_request(const message_2::PaymentServiceSelectionRequest& req,
-                                                          const dt::SessionId& session_id, uint16_t charge_service_id) {
+                                                          const dt::SessionId& session_id, uint16_t charge_service_id,
+                                                          bool pnc_enabled) {
     message_2::PaymentServiceSelectionResponse res;
     res.header.session_id = session_id;
 
-    // EIM only: accept ExternalPayment, reject Contract [V2G2-465].
-    if (req.selected_payment_option != dt::PaymentOption::ExternalPayment) {
+    // Accept ExternalPayment (EIM) always, and Contract (PnC) only when Plug-and-Charge is enabled;
+    // otherwise reject [V2G2-465].
+    const bool contract_allowed = pnc_enabled and req.selected_payment_option == dt::PaymentOption::Contract;
+    if (req.selected_payment_option != dt::PaymentOption::ExternalPayment and not contract_allowed) {
         res.response_code = dt::ResponseCode::FAILED_PaymentSelectionInvalid;
         return res;
     }
@@ -68,12 +72,20 @@ Result PaymentServiceSelection::feed(Event ev) {
         return {};
     }
 
-    const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.session_config.charge_service_id);
+    const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.session_config.charge_service_id,
+                                    m_ctx.session_config.pnc_enabled);
     m_ctx.respond(res);
 
     if (res.response_code >= dt::ResponseCode::FAILED) {
         m_ctx.session_stopped = true;
         return {};
+    }
+
+    // Contract (PnC) selected: run PaymentDetails (contract chain validation, GenChallenge) before
+    // Authorization. ExternalPayment (EIM) goes straight to Authorization.
+    if (req->selected_payment_option == dt::PaymentOption::Contract) {
+        m_ctx.contract_selected = true;
+        return m_ctx.create_state<PaymentDetails>();
     }
 
     return m_ctx.create_state<Authorization>();

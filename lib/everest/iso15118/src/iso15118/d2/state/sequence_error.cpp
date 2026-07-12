@@ -7,6 +7,7 @@
 #include <iso15118/message_2/charge_parameter_discovery.hpp>
 #include <iso15118/message_2/charging_status.hpp>
 #include <iso15118/message_2/current_demand.hpp>
+#include <iso15118/message_2/payment_details.hpp>
 #include <iso15118/message_2/payment_service_selection.hpp>
 #include <iso15118/message_2/power_delivery.hpp>
 #include <iso15118/message_2/pre_charge.hpp>
@@ -81,6 +82,15 @@ void respond_with_code(Context& ctx, const message_2::Variant& received, dt::Res
         message_2::PaymentServiceSelectionResponse res;
         res.header.session_id = session_id;
         res.response_code = code;
+        ctx.respond(res);
+        return;
+    }
+    case message_2::Type::PaymentDetailsReq: {
+        message_2::PaymentDetailsResponse res;
+        res.header.session_id = session_id;
+        res.response_code = code;
+        // GenChallenge and EVSETimeStamp are schema-mandatory (fixed 16-byte challenge).
+        res.gen_challenge = ctx.gen_challenge;
         ctx.respond(res);
         return;
     }

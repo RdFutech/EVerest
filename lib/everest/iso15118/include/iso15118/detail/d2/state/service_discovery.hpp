@@ -16,6 +16,6 @@ namespace dt = message_2::datatypes;
 message_2::ServiceDiscoveryResponse
 handle_request(const message_2::ServiceDiscoveryRequest& req, const dt::SessionId& session_id,
                uint16_t charge_service_id,
-               const everest::lib::util::fixed_vector<dt::EnergyTransferMode, 6>& supported_modes);
+               const everest::lib::util::fixed_vector<dt::EnergyTransferMode, 6>& supported_modes, bool pnc_enabled);
 
 } // namespace iso15118::d2::state

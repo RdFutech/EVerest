@@ -18,6 +18,8 @@ enum class Type {
     ServiceDetailRes,
     PaymentServiceSelectionReq,
     PaymentServiceSelectionRes,
+    PaymentDetailsReq,
+    PaymentDetailsRes,
     AuthorizationReq,
     AuthorizationRes,
     ChargeParameterDiscoveryReq,
@@ -67,6 +69,8 @@ CREATE_TYPE_TRAIT(ServiceDetailRequest, ServiceDetailReq);
 CREATE_TYPE_TRAIT(ServiceDetailResponse, ServiceDetailRes);
 CREATE_TYPE_TRAIT(PaymentServiceSelectionRequest, PaymentServiceSelectionReq);
 CREATE_TYPE_TRAIT(PaymentServiceSelectionResponse, PaymentServiceSelectionRes);
+CREATE_TYPE_TRAIT(PaymentDetailsRequest, PaymentDetailsReq);
+CREATE_TYPE_TRAIT(PaymentDetailsResponse, PaymentDetailsRes);
 CREATE_TYPE_TRAIT(AuthorizationRequest, AuthorizationReq);
 CREATE_TYPE_TRAIT(AuthorizationResponse, AuthorizationRes);
 CREATE_TYPE_TRAIT(ChargeParameterDiscoveryRequest, ChargeParameterDiscoveryReq);

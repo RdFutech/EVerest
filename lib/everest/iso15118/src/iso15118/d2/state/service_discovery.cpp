@@ -14,13 +14,16 @@ namespace iso15118::d2::state {
 message_2::ServiceDiscoveryResponse
 handle_request([[maybe_unused]] const message_2::ServiceDiscoveryRequest& req, const dt::SessionId& session_id,
                uint16_t charge_service_id,
-               const everest::lib::util::fixed_vector<dt::EnergyTransferMode, 6>& supported_modes) {
+               const everest::lib::util::fixed_vector<dt::EnergyTransferMode, 6>& supported_modes, bool pnc_enabled) {
     message_2::ServiceDiscoveryResponse res;
     res.header.session_id = session_id;
     res.response_code = dt::ResponseCode::OK;
 
-    // EIM only: advertise ExternalPayment.
+    // Always advertise ExternalPayment (EIM); advertise Contract too when Plug-and-Charge is enabled.
     res.payment_option_list.push_back(dt::PaymentOption::ExternalPayment);
+    if (pnc_enabled) {
+        res.payment_option_list.push_back(dt::PaymentOption::Contract);
+    }
 
     auto& charge_service = res.charge_service;
     charge_service.service_id = charge_service_id;
@@ -63,7 +66,8 @@ Result ServiceDiscovery::feed(Event ev) {
     }
 
     const auto res = handle_request(*req, m_ctx.get_session_id(), m_ctx.session_config.charge_service_id,
-                                    m_ctx.session_config.supported_energy_transfer_modes);
+                                    m_ctx.session_config.supported_energy_transfer_modes,
+                                    m_ctx.session_config.pnc_enabled);
     m_ctx.respond(res);
 
     return m_ctx.create_state<ServiceDetail>();

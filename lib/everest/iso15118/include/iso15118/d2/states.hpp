@@ -23,6 +23,7 @@ enum class StateID {
     ServiceDiscovery,
     ServiceDetail,
     PaymentServiceSelection,
+    PaymentDetails,
     Authorization,
     ChargeParameterDiscovery,
     PowerDelivery,

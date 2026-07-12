@@ -15,6 +15,10 @@ namespace iso15118::message_2 {
 
 Variant::Variant(const io::StreamInputView& buffer_view) {
 
+    // Retain the raw EXI payload so PnC signature verification can re-decode the request into the
+    // cbv2g iso2 structs (needed to rebuild the signed AuthorizationReq fragment).
+    exi_payload.assign(buffer_view.payload, buffer_view.payload + buffer_view.payload_len);
+
     auto input_stream = get_exi_input_stream(buffer_view);
 
     iso2_exiDocument doc{};
@@ -53,6 +57,10 @@ Variant::Variant(const io::StreamInputView& buffer_view) {
         insert_type(va, body.PaymentServiceSelectionReq);
     } else if (body.PaymentServiceSelectionRes_isUsed) {
         insert_type(va, body.PaymentServiceSelectionRes);
+    } else if (body.PaymentDetailsReq_isUsed) {
+        insert_type(va, body.PaymentDetailsReq);
+    } else if (body.PaymentDetailsRes_isUsed) {
+        insert_type(va, body.PaymentDetailsRes);
     } else if (body.AuthorizationReq_isUsed) {
         insert_type(va, body.AuthorizationReq);
     } else if (body.AuthorizationRes_isUsed) {
@@ -90,7 +98,7 @@ Variant::Variant(const io::StreamInputView& buffer_view) {
     } else if (body.SessionStopRes_isUsed) {
         insert_type(va, body.SessionStopRes);
     } else {
-        // PaymentDetails, CertificateInstallation, CertificateUpdate, MeteringReceipt are out of scope
+        // CertificateInstallation, CertificateUpdate, MeteringReceipt are out of scope
         error = "chosen message type unhandled";
     }
 

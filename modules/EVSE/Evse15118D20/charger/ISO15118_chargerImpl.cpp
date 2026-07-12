@@ -230,6 +230,10 @@ void ISO15118_chargerImpl::ready() {
     const auto v2g_root_cert_path = mod->r_security->call_get_verify_file(types::evse_security::CaCertificateType::V2G);
     const auto mo_root_cert_path = mod->r_security->call_get_verify_file(types::evse_security::CaCertificateType::MO);
 
+    // Contract certificate chain roots for the ISO 15118-2 Plug-and-Charge PaymentDetails validation.
+    setup_config.contract_mo_root_path = mo_root_cert_path;
+    setup_config.contract_v2g_root_path = v2g_root_cert_path;
+
     // TODO(mlitre): Should be updated once libiso supports service renegotiation
     this->mod->p_extensions->publish_service_renegotiation_supported(false);
 
@@ -745,6 +749,19 @@ iso15118::session::feedback::Callbacks ISO15118_chargerImpl::create_callbacks() 
         this->mod->p_charger->publish_ev_termination(termination_ctx);
     };
 
+    // ISO 15118-2 Plug-and-Charge: the library verified a signed AuthorizationReq and asks the higher
+    // layer to authorize the contract eMAID. Republish it as a PnC ProvidedIdToken (EvseManager forwards
+    // it to Auth, which validates it and answers via handle_authorization_response).
+    callbacks.require_auth_pnc = [this](const std::string& emaid, const std::string& contract_chain_pem) {
+        types::authorization::ProvidedIdToken token;
+        token.id_token = {emaid, types::authorization::IdTokenType::eMAID};
+        token.authorization_type = types::authorization::AuthorizationType::PlugAndCharge;
+        if (not contract_chain_pem.empty()) {
+            token.certificate = contract_chain_pem;
+        }
+        this->mod->p_charger->publish_require_auth_pnc(token);
+    };
+
     return callbacks;
 }
 
@@ -769,16 +786,19 @@ void ISO15118_chargerImpl::handle_session_setup(std::vector<types::iso15118::Pay
 
     std::vector<dt::Authorization> auth_services;
 
+    bool contract_offered = false;
     for (auto& option : payment_options) {
         if (option == types::iso15118::PaymentOption::ExternalPayment) {
             auth_services.push_back(dt::Authorization::EIM);
         } else if (option == types::iso15118::PaymentOption::Contract) {
-            // auth_services.push_back(iso15118::message_20::Authorization::PnC);
-            EVLOG_warning << "Currently Plug&Charge is not supported and ignored";
+            // ISO 15118-20 PnC is not yet wired; the ISO 15118-2 SECC engine does support Plug-and-Charge
+            // (Contract payment) and is enabled via setup_config.iso2_pnc_enabled below.
+            contract_offered = true;
         }
     }
 
     setup_config.authorization_services = auth_services;
+    setup_config.iso2_pnc_enabled = contract_offered;
     setup_config.enable_certificate_install_service = supported_certificate_service;
 
     setup_steps_done.set(to_underlying_value(SetupStep::AUTH_SETUP));

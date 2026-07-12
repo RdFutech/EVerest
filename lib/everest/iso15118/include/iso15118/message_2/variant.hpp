@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <iso15118/io/sdp.hpp>
 #include <iso15118/io/stream_view.hpp>
@@ -35,6 +36,13 @@ public:
 
     const datatypes::SessionId& get_session_id() const;
 
+    // Raw EXI payload the variant was decoded from (empty for a variant built directly from a C++
+    // message). Used by the PnC signature verification, which must re-decode the request to recover
+    // the cbv2g iso2 structs needed to rebuild the signed EXI fragment.
+    const std::vector<uint8_t>& get_exi_payload() const {
+        return exi_payload;
+    }
+
     template <typename T> const T& get() const {
         static_assert(TypeTrait<T>::type != Type::None, "Unhandled type!");
         if (TypeTrait<T>::type != type) {
@@ -59,5 +67,6 @@ private:
     Type type{Type::None};
     datatypes::SessionId session_id{};
     std::string error;
+    std::vector<uint8_t> exi_payload;
 };
 } // namespace iso15118::message_2

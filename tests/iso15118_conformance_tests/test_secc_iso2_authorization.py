@@ -40,9 +40,6 @@ V2G_SEQUENCE_TIMEOUT_S = 60.0
 
 BAD_SESSION_ID = bytes.fromhex("ffffffffffffffff")
 
-_D20_PNC_XFAIL = ("PnC not yet implemented in the Evse15118D20/libiso15118 SECC "
-                  "(part B); this happy-path PnC TC passes on EvseV2G.")
-
 _CLOSE_DEVIATION = (
     "SUT closed the TCP connection without first sending the received-type "
     "message carrying the mandated FAILED_* ResponseCode; the -4 ATS expects a "
@@ -109,8 +106,6 @@ async def test_tc_secc_cmn_vtb_authorization_002(conformance_ev, pki, iso_stack)
     """
     ev = conformance_ev
     _require_v2g(ev)
-    if iso_stack == "d20":
-        pytest.xfail(_D20_PNC_XFAIL)
     await ev.good_case(up_to="service_discovery", tls=True,
                        tls_root=pki.v2g_root_pem)
 

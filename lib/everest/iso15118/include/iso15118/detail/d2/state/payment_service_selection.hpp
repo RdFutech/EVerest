@@ -10,6 +10,7 @@ namespace iso15118::d2::state {
 namespace dt = message_2::datatypes;
 
 message_2::PaymentServiceSelectionResponse handle_request(const message_2::PaymentServiceSelectionRequest& req,
-                                                          const dt::SessionId& session_id, uint16_t charge_service_id);
+                                                          const dt::SessionId& session_id, uint16_t charge_service_id,
+                                                          bool pnc_enabled);
 
 } // namespace iso15118::d2::state

@@ -37,6 +37,13 @@ struct SessionConfig {
 
     // PMax advertised in the SAScheduleList entry (seconds); one day by default.
     uint32_t sa_schedule_duration{86400};
+
+    // Plug-and-Charge (PnC / Contract payment). When enabled, ServiceDiscovery advertises the Contract
+    // payment option and the SECC accepts a Contract PaymentServiceSelection, runs PaymentDetails
+    // (contract chain validation to the MO/V2G root) and verifies the AuthorizationReq signature.
+    bool pnc_enabled{false};
+    std::string mo_root_cert_path{};
+    std::string v2g_root_cert_path{};
 };
 
 // Retained across a paused session so a returning EV can re-join with OK_OldSessionJoined. For EIM the

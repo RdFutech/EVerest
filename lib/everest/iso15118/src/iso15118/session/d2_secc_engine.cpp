@@ -72,6 +72,11 @@ d2::SessionConfig make_d2_config(const session::SessionConfig& config) {
         out.ac_max_current = ac_power / out.ac_nominal_voltage;
     }
 
+    // Plug-and-Charge (Contract payment) config, threaded from the module via EvseSetupConfig.
+    out.pnc_enabled = config.iso2_pnc_enabled;
+    out.mo_root_cert_path = config.contract_mo_root_path;
+    out.v2g_root_cert_path = config.contract_v2g_root_path;
+
     return out;
 }
 

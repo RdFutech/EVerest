@@ -120,6 +120,13 @@ struct EvseSetupConfig {
     // Priority-ordered list of protocol generations the SECC accepts in the SupportedAppProtocol
     // handshake. Lower index == higher priority. Defaults to ISO 15118-20 only.
     std::vector<ProtocolId> supported_protocols{ProtocolId::ISO15118_20};
+
+    // ISO 15118-2 Plug-and-Charge (Contract payment). When enabled the ISO-2 SECC engine offers the
+    // Contract payment option and runs the PnC PaymentDetails/Authorization flow. The MO/V2G root paths
+    // are used to validate the contract certificate chain.
+    bool iso2_pnc_enabled{false};
+    std::string contract_mo_root_path{};
+    std::string contract_v2g_root_path{};
 };
 
 // Session-scoped SECC configuration. Constructed from EvseSetupConfig at the start of a session. This
@@ -161,6 +168,11 @@ struct SessionConfig {
     bool selecting_sap_based_on_energy_service{false};
 
     std::vector<ProtocolId> supported_protocols{ProtocolId::ISO15118_20};
+
+    // ISO 15118-2 Plug-and-Charge (Contract payment); see EvseSetupConfig.
+    bool iso2_pnc_enabled{false};
+    std::string contract_mo_root_path{};
+    std::string contract_v2g_root_path{};
 };
 
 } // namespace iso15118::session
