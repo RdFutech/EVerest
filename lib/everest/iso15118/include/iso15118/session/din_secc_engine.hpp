@@ -37,6 +37,11 @@ public:
 
     void request_shutdown() override;
 
+    // DIN 70121: pace responses to be sent a fixed delay after the request was received.
+    bool delay_response_after_request() const override {
+        return true;
+    }
+
 private:
     din::MessageExchange message_exchange;
     std::optional<d20::ControlEvent> active_control_event{std::nullopt};

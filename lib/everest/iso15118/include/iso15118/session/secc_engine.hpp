@@ -45,6 +45,14 @@ public:
 
     // Ask the running state machine to shut the session down gracefully.
     virtual void request_shutdown() = 0;
+
+    // ISO 15118-2 / DIN 70121 only: some EVs are not ready to receive the response immediately after
+    // sending their request and their controller may crash if the SECC answers too fast. When true, the
+    // Session delays each response so it is sent a fixed time after the request was received (deducting
+    // the internal processing time). ISO 15118-20 does not need this and returns false (the default).
+    virtual bool delay_response_after_request() const {
+        return false;
+    }
 };
 
 namespace detail {

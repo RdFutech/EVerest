@@ -41,6 +41,11 @@ public:
 
     void request_shutdown() override;
 
+    // ISO 15118-2: pace responses to be sent a fixed delay after the request was received.
+    bool delay_response_after_request() const override {
+        return true;
+    }
+
 private:
     d2::MessageExchange message_exchange;
     std::optional<d20::ControlEvent> active_control_event{std::nullopt};

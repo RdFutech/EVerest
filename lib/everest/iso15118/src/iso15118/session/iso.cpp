@@ -24,6 +24,10 @@ namespace iso15118 {
 
 static constexpr auto SESSION_IDLE_TIMEOUT_MS = 5000;
 static constexpr auto MIN_RESPONSE_INTERVAL_MS = 100; // minimum time between two response messages
+// ISO 15118-2 / DIN 70121: send each response this long after its request was received (deducting the
+// internal processing time). Some EVs are not ready to receive the response immediately and their
+// controller may crash if the SECC answers too fast (mirrors EvseV2G's MAX_RES_TIME behaviour).
+static constexpr auto RESPONSE_DELAY_AFTER_REQUEST_MS = 100;
 
 static void log_packet_from_car(const iso15118::io::SdpPacket& packet, session::SessionLogger& logger) {
     logger.exi(static_cast<uint16_t>(packet.get_payload_type()), packet.get_payload_buffer(),
@@ -194,6 +198,8 @@ TimePoint const& Session::poll() {
             // A sequence timer is armed on every response we send; stop it as soon as the next request
             // arrives (there is no sequence timer during the SupportedAppProtocol handshake).
             timeouts.stop_timeout(d20::TimeoutType::SEQUENCE);
+            // Timestamp the request so -2/DIN can pace their response a fixed delay after it (see below).
+            last_request_rx_time = now;
             engine->on_packet(payload_type, view);
         } else {
             handle_supported_app_protocol_request(payload_type, view);
@@ -202,23 +208,46 @@ TimePoint const& Session::poll() {
         packet = {}; // reset the packet
     }
 
-    // send a pending response, delayed to at least MIN_RESPONSE_INTERVAL_MS apart to avoid potential
-    // performance issues
+    // Send a pending response, but not before it is due.
+    //
+    // ISO 15118-2 / DIN 70121 (delay_response_after_request()): send the response
+    // RESPONSE_DELAY_AFTER_REQUEST_MS after the request was received, deducting the time already spent
+    // processing it. If processing took longer than that window, send immediately and warn that the
+    // timing could not be met. This protects EVs whose controller crashes if the SECC answers too fast.
+    //
+    // Otherwise (ISO 15118-20 and the SupportedAppProtocol handshake): pace responses at least
+    // MIN_RESPONSE_INTERVAL_MS apart to avoid potential performance issues.
     const bool has_outgoing = pending_sap_outgoing.has_value() or (engine and engine->has_outgoing());
     if (has_outgoing) {
         if (not response_send_after.has_value()) {
-            response_send_after = now;
-            if (last_response_tx_time.has_value()) {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    get_current_time_point() - last_response_tx_time.value());
-                if (elapsed < std::chrono::milliseconds(MIN_RESPONSE_INTERVAL_MS)) {
-                    response_send_after =
-                        offset_time_point_by_ms(last_response_tx_time.value(), MIN_RESPONSE_INTERVAL_MS);
+            const bool pace_after_request = engine and engine->delay_response_after_request();
+            if (pace_after_request and last_request_rx_time.has_value()) {
+                const auto due =
+                    offset_time_point_by_ms(last_request_rx_time.value(), RESPONSE_DELAY_AFTER_REQUEST_MS);
+                if (now < due) {
+                    response_send_after = due;
+                } else {
+                    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - last_request_rx_time.value());
+                    logf_warning("Response not ready within %d ms after the request (took %lld ms), sending "
+                                 "immediately",
+                                 RESPONSE_DELAY_AFTER_REQUEST_MS, static_cast<long long>(took.count()));
+                    response_send_after = now;
+                }
+            } else {
+                response_send_after = now;
+                if (last_response_tx_time.has_value()) {
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        get_current_time_point() - last_response_tx_time.value());
+                    if (elapsed < std::chrono::milliseconds(MIN_RESPONSE_INTERVAL_MS)) {
+                        response_send_after =
+                            offset_time_point_by_ms(last_response_tx_time.value(), MIN_RESPONSE_INTERVAL_MS);
+                    }
                 }
             }
         }
 
-        // Send the response as soon as the response interval is reached
+        // Send the response as soon as it is due
         if (response_send_after.has_value() && now < response_send_after.value()) {
             next_session_event = response_send_after.value();
         } else {

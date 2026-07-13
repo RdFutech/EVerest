@@ -109,6 +109,7 @@ private:
     void send_response();
 
     std::optional<TimePoint> last_response_tx_time; // timestamp of the last response message sent
+    std::optional<TimePoint> last_request_rx_time;  // timestamp of the last request handed to the engine
     std::optional<TimePoint> response_send_after;   // time point when the next response message can be sent
 };
 
