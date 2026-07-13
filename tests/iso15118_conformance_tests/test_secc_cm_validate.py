@@ -10,7 +10,6 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import skip_not_applicable
 from harness.slac_messages import Defs, CmValidateReq, CmValidateCnf
 
 pytestmark = [
@@ -28,8 +27,10 @@ RUN_ID = bytes([0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78])
 SIL_TIMING_MARGIN_S = 0.8
 TT_MATCH_RESPONSE_S = Defs.TT_MATCH_RESPONSE_MS / 1000.0
 
-# CM_VALIDATE.CNF result codes (ISO 15118-3): 0x01 in-progress, 0x02 success,
+# CM_VALIDATE.CNF result codes (ISO 15118-3): 0x00 not-ready (temporarily busy,
+# processing blocked by another instance), 0x01 in-progress, 0x02 success,
 # 0x03 failure (cannot BCB-toggle), 0x04 validation not required.
+CM_VALIDATE_CNF_RESULT_NOT_READY = 0x00
 CM_VALIDATE_CNF_RESULT_INPROGRESS = 0x01
 CM_VALIDATE_CNF_RESULT_SUCCESS = 0x02
 CM_VALIDATE_CNF_RESULT_FAILURE = 0x03
@@ -221,7 +222,14 @@ async def test_tc_secc_cmn_vtb_cm_validate_008(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_009():
+# Second instance's spoofed identity (distinct EV MAC + runID) sharing the one
+# virtual PLC wire -- this is the "multi-tester" v_SLAC_Tester2 of the ATS.
+_INSTANCE2_MAC = bytes([0x02, 0x00, 0x5E, 0x00, 0x00, 0x29])
+_INSTANCE2_RUN_ID = bytes([0x91, 0x82, 0x73, 0x64, 0x55, 0x46, 0x37, 0x28])
+
+
+@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_validate_009(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_009.
 
     Test objective: Test System executes GoodCase procedure on a first instance
@@ -234,12 +242,52 @@ async def test_tc_secc_cmn_vtb_cm_validate_009():
     CM_VALIDATE.CNF message (step 1) with 'result' equals to '00'H and all
     additional valid parameters is sent to the second instance by the SUT
     (Processing blocked by first instance).
+
+    The "multi-tester rig" is realised on the single-TAP SIL by presenting a
+    second, independent SLAC identity (own EV MAC + runID) on the same virtual
+    PLC wire: EvseSlac keeps one MatchingSession per (ev_mac, runID) and answers
+    each concurrently (proven by PLCLinkStatus_004). Both instances run GoodCase
+    to atten_char, then both send CM_VALIDATE.REQ (step 1). The ATS expects the
+    second instance to be told result=0x00 (not-ready / processing blocked by
+    the first). EvseSlac has no BCB-toggle validation and answers every
+    CM_VALIDATE.REQ with result=0x03 (see CmValidate_010), so the step runs but
+    the result code deviates -> @xfail(strict=False) records the running
+    deviation instead of a NOT-RUN skip.
     """
-    skip_not_applicable(
-        "requires a multi-tester rig (f_SECC_CMN_PR_InitConfiguration_SLAC_002: "
-        "up to 5 parallel EV instances v_SLAC_Tester2..5 to observe the "
-        "second-instance CM_VALIDATE.CNF result=0x00 'processing blocked'); the "
-        "single-EV SIL rig (one TAP pair) cannot present a concurrent second EV")
+    ev = conformance_ev
+
+    # Instance 1: main EV GoodCase up to atten_char (waiting for validation).
+    await ev.good_case(up_to="atten_char", run_id=RUN_ID)
+
+    # Instance 2: a concurrent spoofed EV, GoodCase up to atten_char on the same
+    # wire (no second CP -- the SECC is already in MATCHING).
+    inst2 = ev.session(mac=_INSTANCE2_MAC, run_id=_INSTANCE2_RUN_ID)
+    parm, _ = await inst2.slac_parm(
+        timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert parm is not None, "no CM_SLAC_PARM.CNF for the second instance"
+    assert parm.run_id == _INSTANCE2_RUN_ID
+    await inst2.sounding()
+    await inst2.atten_char_rsp()
+
+    # Instance 1 enters the validation process (step 1).
+    cnf1, _ = await ev.cm_validate(
+        timer=0x00, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert cnf1 is not None, "no CM_VALIDATE.CNF for the first instance"
+    ev.record_value("instance-1 CM_VALIDATE.CNF result", cnf1.result, "",
+                    expected=CM_VALIDATE_CNF_RESULT_INPROGRESS)
+
+    # Instance 2 sends CM_VALIDATE.REQ (step 1) in parallel while instance 1's
+    # validation is in progress -> the ATS-mandated response is result=0x00
+    # (not-ready, processing blocked by the first instance).
+    cnf2, _ = await inst2.cm_validate(
+        timer=0x00, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert cnf2 is not None, "no CM_VALIDATE.CNF for the second instance"
+    ev.record_value("instance-2 CM_VALIDATE.CNF result", cnf2.result, "",
+                    expected=CM_VALIDATE_CNF_RESULT_NOT_READY)
+    assert cnf2.result == CM_VALIDATE_CNF_RESULT_NOT_READY, (
+        f"second-instance CM_VALIDATE.CNF result {cnf2.result:#04x} != expected "
+        f"not-ready {CM_VALIDATE_CNF_RESULT_NOT_READY:#04x} (SUT answers 0x03, "
+        f"no BCB-toggle / no concurrent-validation blocking)")
 
 
 # Note: an older EvseSlac FIXME suggested CM_VALIDATE.REQ was unhandled; the

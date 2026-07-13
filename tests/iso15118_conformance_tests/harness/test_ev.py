@@ -655,7 +655,12 @@ class ConformanceTestEv:
         self._send(req, session=session)
         if not wait:
             return None, None
-        frame, rx = await self._expect(CmValidateCnf.MMTYPE, timeout_s)
+        # CM_VALIDATE.CNF carries no run_id, so when several parallel instances
+        # validate at once (CmValidate_009) demux the reply by the requester's
+        # MAC: the SECC answers each CM_VALIDATE.REQ to its own source MAC.
+        dst = session.mac if session is not None else None
+        frame, rx = await self._expect(CmValidateCnf.MMTYPE, timeout_s,
+                                       dst_mac=dst)
         return frame.decode(), rx - t0
 
     # -- V2G layer primitives (ISO 15118-4: SDP -> TCP -> SAP -> SessionSetup) --
@@ -1426,6 +1431,13 @@ class VirtualEvSession:
         return await self._ev.slac_match(run_id=self.run_id, wait=wait,
                                          timeout_s=timeout_s, session=self,
                                          **overrides)
+
+    async def cm_validate(self, wait=True, timeout_s=1.0, **overrides):
+        """Send CM_VALIDATE.REQ from this session's spoofed MAC and (by default)
+        wait for the CM_VALIDATE.CNF addressed back to it. Used by CmValidate_009
+        to present a concurrent second instance's validation request."""
+        return await self._ev.cm_validate(wait=wait, timeout_s=timeout_s,
+                                          session=self, **overrides)
 
     async def expect(self, mm_type, timeout_s, predicate=None):
         """Wait for a frame of ``mm_type`` addressed to this session's MAC (or
