@@ -54,9 +54,13 @@ logger = logging.getLogger(__name__)
 CONFORMANCE_CONFIG = "config-test-conformance-dc.yaml"
 AC_CONFORMANCE_CONFIG = "config-test-conformance-ac.yaml"
 CONFORMANCE_CONFIGS = [CONFORMANCE_CONFIG, AC_CONFORMANCE_CONFIG]
-# ISO HLC stacks the SECC SLAC integration is exercised against (see
-# IsoImplementationStrategy / the iso_implementation fixture parametrization).
+# ISO HLC (iso15118_charger) stacks the ISO 15118-4 (-2 message-level) TCs are
+# exercised against (see IsoImplementationStrategy). These are the report
+# column ids for the "v2g" test family.
 ISO_STACKS = ["d20", "v2g"]
+# SLAC module implementations the ISO 15118-5 (SLAC) TCs are exercised against
+# (see SlacImplementationStrategy). Report column ids for the "slac" family.
+SLAC_IMPLS = ["EvseSlac", "EvseSlacNeo"]
 # Interface names are overridable so the suite can run against a differently
 # named virtual wire (e.g. when the default names are taken by a real
 # ChargeBridge rig on the same machine) or against real HIL interfaces.
@@ -255,15 +259,31 @@ class IsoImplementationStrategy(EverestConfigAdjustmentStrategy):
         return cfg
 
 
-class PlcDeviceStrategy(EverestConfigAdjustmentStrategy):
-    """Point EvseSlac at the (possibly env-overridden) EVSE-side PLC device.
-    The iso15118_charger device is set by IsoImplementationStrategy."""
+class SlacImplementationStrategy(EverestConfigAdjustmentStrategy):
+    """Swap the ``slac`` module implementation and point it at the (possibly
+    env-overridden) EVSE-side PLC device.
+
+    Both implementations expose the same ``slac``/``main`` interface. EvseSlacNeo
+    has a superset config, so the base config (tuned for EvseSlac) is reconciled
+    for it: ``slac_init_timeout_ms`` is an EvseSlac-only key and is dropped.
+    The set-key CNF success mode is left at each module's default -- the
+    cb_tandem_sim virtual modem now reports the Qualcomm modem-compat success
+    (result 0x01), which EvseSlacNeo's default (modem_compat_0x01) accepts and
+    old EvseSlac ignores. The iso15118_charger device is set by
+    IsoImplementationStrategy."""
+
+    def __init__(self, slac_impl: str):
+        assert slac_impl in ("EvseSlac", "EvseSlacNeo")
+        self.slac_impl = slac_impl
 
     def adjust_everest_configuration(self, everest_config: dict) -> dict:
         cfg = deepcopy(everest_config)
         slac = cfg["active_modules"]["slac"]
-        slac.setdefault("config_implementation", {}).setdefault(
-            "main", {})["device"] = EVSE_IFACE
+        slac["module"] = self.slac_impl
+        main = slac.setdefault("config_implementation", {}).setdefault("main", {})
+        main["device"] = EVSE_IFACE
+        if self.slac_impl == "EvseSlacNeo":
+            main.pop("slac_init_timeout_ms", None)
         return cfg
 
 
@@ -290,20 +310,64 @@ class ManualTokenProviderStrategy(EverestConfigAdjustmentStrategy):
         return cfg
 
 
-@pytest.fixture(params=ISO_STACKS, ids=ISO_STACKS)
-def iso_implementation(request):
-    """Yields the SECC HLC swap strategy; parametrizes each SLAC test over both
-    the Evse15118D20 and the EvseV2G stacks."""
-    return IsoImplementationStrategy(request.param)
+class StackVariant:
+    """One parametrization of the SUT for a conformance test: which SLAC module
+    and which HLC (iso15118_charger) module are active, plus the test family it
+    belongs to (which fixes the report column set).
+
+    - "slac" family (ISO 15118-5 SLAC TCs): the HLC is fixed to Evse15118D20 and
+      the SLAC module varies -- these TCs must not depend on the -2 implementation.
+    - "v2g" family (ISO 15118-4 / -2 message-level TCs): the SLAC module is fixed
+      to EvseSlacNeo and the HLC varies (Evse15118D20 vs EvseV2G)."""
+
+    def __init__(self, family: str, slac_impl: str, iso_impl: str):
+        self.family = family        # "slac" | "v2g"
+        self.slac_impl = slac_impl  # "EvseSlac" | "EvseSlacNeo"
+        self.iso_impl = iso_impl    # "d20" | "v2g"
+
+    def __repr__(self):
+        return "StackVariant(%s,%s,%s)" % (self.family, self.slac_impl, self.iso_impl)
+
+
+# ISO 15118-5 (SLAC): fix HLC=Evse15118D20, vary the SLAC module.
+_SLAC_VARIANTS = [
+    StackVariant("slac", "EvseSlac", "d20"),
+    StackVariant("slac", "EvseSlacNeo", "d20"),
+]
+# ISO 15118-4 (-2 message-level): fix SLAC=EvseSlacNeo, vary the HLC module.
+_V2G_VARIANTS = [
+    StackVariant("v2g", "EvseSlacNeo", "d20"),
+    StackVariant("v2g", "EvseSlacNeo", "v2g"),
+]
+
+
+def _is_v2g_family(module_name: str) -> bool:
+    """ISO 15118-4 (-2 message-level) TCs live in test_secc_iso2_*.py."""
+    return "iso2" in module_name
+
+
+def pytest_generate_tests(metafunc):
+    """Parametrize the per-test SUT variant differently per test family.
+
+    Only tests that boot the SUT pull in ``stack_variant`` (via the
+    everest_config_strategies -> conformance_ev chain); codec self-tests do not
+    and are left unparametrized."""
+    if "stack_variant" not in metafunc.fixturenames:
+        return
+    if _is_v2g_family(metafunc.module.__name__):
+        metafunc.parametrize("stack_variant", _V2G_VARIANTS, ids=ISO_STACKS)
+    else:
+        metafunc.parametrize("stack_variant", _SLAC_VARIANTS, ids=SLAC_IMPLS)
 
 
 @pytest.fixture
-def iso_stack(iso_implementation):
-    """The SECC HLC stack under test for this parametrization ("d20"|"v2g").
+def iso_stack(stack_variant):
+    """The SECC HLC stack active for this parametrization ("d20"|"v2g").
 
-    Lets a TC branch on the stack, e.g. the PnC happy-path TCs xfail on d20
-    (libiso15118 PnC lands in part B) while asserting a pass on EvseV2G."""
-    return iso_implementation.implementation
+    Lets a -4 TC branch on the stack, e.g. the PnC happy-path TCs xfail on d20
+    (libiso15118 PnC lands in part B) while asserting a pass on EvseV2G. For the
+    SLAC family the HLC is always Evse15118D20 ("d20")."""
+    return stack_variant.iso_impl
 
 
 # ---------------------------------------------------------------------------
@@ -330,9 +394,9 @@ def pki(request):
 # ---------------------------------------------------------------------------
 # This shadows the fixture imported from everest.testing...fixtures. It collects
 # any everest_config_adaptions marker strategies and appends the parametrized
-# iso_implementation swap so that every SLAC test runs against both SECCs.
+# SLAC + HLC module swaps for the current stack_variant.
 @pytest.fixture
-def everest_config_strategies(request, iso_implementation):
+def everest_config_strategies(request, stack_variant):
     strategies = []
     marker = request.node.get_closest_marker("everest_config_adaptions")
     if marker:
@@ -340,8 +404,8 @@ def everest_config_strategies(request, iso_implementation):
             assert isinstance(v, EverestConfigAdjustmentStrategy), \
                 "everest_config_adaptions args must be EverestConfigAdjustmentStrategy"
             strategies.append(v)
-    strategies.append(PlcDeviceStrategy())
-    strategies.append(iso_implementation)
+    strategies.append(SlacImplementationStrategy(stack_variant.slac_impl))
+    strategies.append(IsoImplementationStrategy(stack_variant.iso_impl))
     return strategies
 
 
@@ -426,12 +490,17 @@ def _conformance_metadata(request):
     metadata["tc_id"] = m.group(1)
     metadata["objective"] = doc
 
-    # iso_stack from the parametrized iso_implementation fixture, when used.
+    # Test family + report column id from the parametrized stack_variant.
     callspec = getattr(request.node, "callspec", None)
     if callspec is not None:
-        iso_stack = callspec.params.get("iso_implementation")
-        if iso_stack is not None:
-            metadata["iso_stack"] = iso_stack
+        variant = callspec.params.get("stack_variant")
+        if variant is not None:
+            metadata["family"] = variant.family
+            # Report column id within the family: the varying module.
+            metadata["variant"] = (variant.slac_impl if variant.family == "slac"
+                                    else variant.iso_impl)
+            # Back-compat: the HLC stack (consumed by -4 TC branching).
+            metadata["iso_stack"] = variant.iso_impl
 
     # Measurements collected in the harness (only present when the test
     # requested the conformance_ev fixture).
@@ -493,7 +562,21 @@ def _write_sut_info(request):
         },
         "config": "%s + %s (AC TCs)" % (CONFORMANCE_CONFIG,
                                         AC_CONFORMANCE_CONFIG),
-        "iso_stacks_tested": list(ISO_STACKS),
+        # Two test families, each parametrized over its own module axis:
+        #   slac (-5): HLC fixed to Evse15118D20, SLAC module varies
+        #   v2g  (-4): SLAC fixed to EvseSlacNeo, HLC module varies
+        "families_tested": {
+            "slac": {
+                "label": "ISO 15118-3 SLAC (-5)",
+                "variants": list(SLAC_IMPLS),
+                "fixed": "Evse15118D20 (HLC)",
+            },
+            "v2g": {
+                "label": "ISO 15118-2 message layer (-4)",
+                "variants": list(ISO_STACKS),
+                "fixed": "EvseSlacNeo (SLAC)",
+            },
+        },
         "environment": {
             "mode": "SIL (cb_tandem_sim)",
             "hostname": socket.gethostname(),

@@ -6,7 +6,8 @@ ISO 15118-4 SECC conformance tests, section 10.2.1.1 -- SupportedAppProtocol.
 Test System is the pytest process driving a scripted EV over the V2G TCP/EXI
 wire (SDP -> TCP -> SupportedAppProtocol); the SUT is a full EVerest DC charger
 (config-test-conformance-dc.yaml), eIM, TLS off, run against BOTH SECC HLC
-stacks (Evse15118D20 and EvseV2G) via the iso_implementation parametrization.
+stacks (Evse15118D20 and EvseV2G) over a fixed EvseSlacNeo SLAC, via the
+stack_variant parametrization (v2g family).
 See conftest.py for the environment / probe / PLC-link / exi_codec fixtures and
 doc/tc_catalog_iso4_index.md for the per-TC objectives.
 

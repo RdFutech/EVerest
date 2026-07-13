@@ -23,6 +23,7 @@ still exits 0).
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as _dt
 import json
 import re
@@ -42,6 +43,25 @@ except ImportError:  # pragma: no cover - jinja2 is a hard dependency
     raise
 
 GENERATOR_NAME = "iso15118_conformance report generator"
+
+# EVerest logo shown on the report title page. Relative to the repo root
+# (this file lives at tests/iso15118_conformance_tests/report/).
+_LOGO_PATH = Path(__file__).resolve().parents[3] / "docs" / "images" / "everest_horizontal-color.svg"
+
+
+def _logo_data_uri() -> str:
+    """Return the EVerest logo as a self-contained base64 data URI.
+
+    Embedding keeps both the standalone HTML and the weasyprint PDF fully
+    self-contained (no external file reference). Returns "" if the logo cannot
+    be read, so report generation never fails over a missing asset.
+    """
+    try:
+        raw = _LOGO_PATH.read_bytes()
+    except OSError:
+        return ""
+    encoded = base64.b64encode(raw).decode("ascii")
+    return "data:image/svg+xml;base64,%s" % encoded
 
 # --- verdict semantics -----------------------------------------------------
 # Conformance semantics: never hide a red. A "known deviation" (xfail) is a
@@ -84,19 +104,61 @@ def verdict_for_outcome(outcome: str) -> Verdict:
 
 # --- TC grouping / ordering ------------------------------------------------
 GROUP_ORDER = [
+    # ISO 15118-5 SLAC groups
     "CmSlacParm",
     "AttenuationCharacterization",
     "CmValidate",
     "CmSlacMatch",
     "PLCLinkStatus",
     "CmAmpMap",
+    # ISO 15118-4 (-2 message-level) groups, in message-sequence order
+    "SupportedAppProtocol",
+    "SessionSetup",
+    "ServiceDiscovery",
+    "ServiceDetail",
+    "PaymentServiceSelection",
+    "PaymentDetails",
+    "Authorization",
+    "ChargeParameterDiscovery",
+    "CableCheck",
+    "PreCharge",
+    "PowerDelivery",
+    "CurrentDemand",
+    "ChargingStatus",
+    "MeteringReceipt",
+    "WeldingDetection",
+    "SessionStop",
+    "Transport",
 ]
 
 # TC_SECC_CMN_VTB_<Group>_<NNN>
 _TC_RE = re.compile(r"^TC_[A-Z]+_[A-Z]+_[A-Z]+_(?P<group>.+?)_(?P<num>\d+)$")
 
-STACK_ORDER = ["d20", "v2g"]
-STACK_LABELS = {"d20": "Evse15118D20", "v2g": "EvseV2G"}
+# --- test families (report column sets) ------------------------------------
+# The suite runs two families, each parametrized over its own module axis:
+#   slac (-5): HLC fixed to Evse15118D20; the SLAC module varies.
+#   v2g  (-4): SLAC fixed to EvseSlacNeo; the HLC (iso15118_charger) varies.
+FAMILY_ORDER = ["slac", "v2g"]
+FAMILY_LABELS = {
+    "slac": "ISO 15118-3 SLAC (-5) — HLC: Evse15118D20",
+    "v2g": "ISO 15118-2 message layer (-4) — SLAC: EvseSlacNeo",
+}
+FAMILY_VARIANTS = {
+    "slac": ["EvseSlac", "EvseSlacNeo"],
+    "v2g": ["d20", "v2g"],
+}
+VARIANT_LABELS = {
+    "EvseSlac": "EvseSlac",
+    "EvseSlacNeo": "EvseSlacNeo",
+    "d20": "Evse15118D20",
+    "v2g": "EvseV2G",
+}
+# Groups belonging to the SLAC (-5) family; anything else is a -2 message TC.
+# Used only as a fallback when a test carries no explicit family metadata.
+_SLAC_GROUPS = {
+    "CmSlacParm", "AttenuationCharacterization", "CmValidate",
+    "CmSlacMatch", "PLCLinkStatus", "CmAmpMap",
+}
 
 LONGREPR_MAX_LINES = 40
 
@@ -142,6 +204,8 @@ class TestCase:
     group: str
     number: int
     objective: str
+    family: str = "slac"
+    # keyed by variant id (family-specific: EvseSlac/EvseSlacNeo or d20/v2g)
     stacks: dict[str, StackResult] = field(default_factory=dict)
 
     @property
@@ -215,27 +279,47 @@ def _extract_failure(test: dict[str, Any]) -> tuple[str, str, str, bool]:
     return reason, location, excerpt, truncated
 
 
-def _stack_of(test: dict[str, Any], meta: dict[str, Any]) -> str:
-    stack = meta.get("iso_stack")
-    if stack:
-        return str(stack)
-    # Fallback: parse the parametrization id from the nodeid, e.g. "...[d20]".
-    m = re.search(r"\[([^\]]+)\]", test.get("nodeid", ""))
-    if m:
-        token = m.group(1)
-        for candidate in ("d20", "v2g"):
-            if candidate in token:
-                return candidate
-    return "?"
+def _family_variant_of(test: dict[str, Any], meta: dict[str, Any]) -> tuple[str, str]:
+    """Return (family, variant) for a test.
+
+    Prefers the explicit family/variant metadata written by the conftest. Falls
+    back (for reports predating that metadata) to inferring the family from the
+    TC group and the variant from iso_stack / the nodeid parametrization id.
+    A variant that is not one of the family's known columns is returned as "?"
+    (treated as a stack-independent result applying to every column)."""
+    family = meta.get("family")
+    variant = meta.get("variant")
+    if family and variant:
+        return str(family), str(variant)
+
+    # --- fallback ---------------------------------------------------------
+    tc_id = meta.get("tc_id", "") or ""
+    group, _ = parse_tc_id(tc_id) if tc_id else ("Other", 0)
+    fam = str(family) if family else ("slac" if group in _SLAC_GROUPS else "v2g")
+
+    var = variant or meta.get("iso_stack")
+    if not var:
+        m = re.search(r"\[([^\]]+)\]", test.get("nodeid", ""))
+        if m:
+            token = m.group(1)
+            for cand in FAMILY_VARIANTS.get(fam, []):
+                if cand in token:
+                    var = cand
+                    break
+    return fam, str(var) if var else "?"
 
 
 def shape_data(report: dict[str, Any]) -> dict[str, Any]:
-    """Transform a raw pytest-json-report dict into template context."""
+    """Transform a raw pytest-json-report dict into template context.
+
+    Test cases are split into two families (slac / v2g), each rendered with its
+    own set of variant columns (the module that varies within that family)."""
     tests = report.get("tests", []) or []
 
     test_cases: dict[str, TestCase] = {}
     codec_tests: list[dict[str, Any]] = []
-    stacks_seen: list[str] = []
+    # variants actually observed, per family (preserves discovery order)
+    variants_seen: dict[str, list[str]] = {}
 
     for test in tests:
         meta = test.get("metadata") or {}
@@ -247,6 +331,7 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
             continue
 
         group, number = parse_tc_id(tc_id)
+        family, variant = _family_variant_of(test, meta)
         tc = test_cases.get(tc_id)
         if tc is None:
             tc = TestCase(
@@ -254,25 +339,31 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
                 group=group,
                 number=number,
                 objective=str(meta.get("objective", "") or "").strip(),
+                family=family,
             )
             test_cases[tc_id] = tc
-        elif not tc.objective and meta.get("objective"):
-            tc.objective = str(meta.get("objective")).strip()
+        else:
+            if not tc.objective and meta.get("objective"):
+                tc.objective = str(meta.get("objective")).strip()
 
-        stack = _stack_of(test, meta)
-        # Stack-independent results (e.g. runtime PICS/PIXIT N/A skips are not
-        # parametrized over the ISO stacks) apply to every stack column instead
-        # of adding a bogus "?" column.
-        targets = [stack] if stack != "?" else list(STACK_ORDER)
+        fam_variants = variants_seen.setdefault(family, [])
+        # A variant not among the family's known columns (e.g. an unparametrized
+        # skip, "?") is stack-independent: apply it to every column of the family.
+        known = FAMILY_VARIANTS.get(family, [])
+        if variant in known:
+            targets = [variant]
+        else:
+            targets = list(known) if known else [variant]
+
         for target in targets:
-            if target not in stacks_seen:
-                stacks_seen.append(target)
+            if target not in fam_variants:
+                fam_variants.append(target)
 
             outcome = test.get("outcome", "failed")
             reason, location, excerpt, truncated = _extract_failure(test)
             result = StackResult(
                 stack=target,
-                stack_label=STACK_LABELS.get(target, target),
+                stack_label=VARIANT_LABELS.get(target, target),
                 outcome=outcome,
                 verdict=verdict_for_outcome(outcome),
                 duration_s=_phase_total_duration(test),
@@ -283,34 +374,47 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
                 longrepr_excerpt=excerpt,
                 longrepr_truncated=truncated,
             )
-            # Never overwrite a real per-stack result with a stack-independent one.
-            if target not in tc.stacks or stack != "?":
+            # Never overwrite a real per-variant result with a stack-independent one.
+            if target not in tc.stacks or variant in known:
                 tc.stacks[target] = result
-
-    # Stable, spec-ordered stack columns: known stacks first, extras appended.
-    stacks = [s for s in STACK_ORDER if s in stacks_seen]
-    stacks += [s for s in stacks_seen if s not in stacks]
-    if not stacks:
-        stacks = list(STACK_ORDER)
 
     ordered_tcs = sorted(test_cases.values(), key=lambda t: t.sort_key)
 
-    # Group the ordered TCs for the summary matrix sub-headers.
-    grouped: list[dict[str, Any]] = []
-    for tc in ordered_tcs:
-        if not grouped or grouped[-1]["group"] != tc.group:
-            grouped.append({"group": tc.group, "tcs": []})
-        grouped[-1]["tcs"].append(tc)
+    # Build the family sections in FAMILY_ORDER (only families with TCs).
+    families: list[dict[str, Any]] = []
+    present = [f for f in FAMILY_ORDER if f in variants_seen]
+    present += [f for f in variants_seen if f not in present]
+    for fam in present:
+        # Family columns: known order first, then any extras observed.
+        cols = [v for v in FAMILY_VARIANTS.get(fam, []) if v in variants_seen[fam]]
+        cols += [v for v in variants_seen[fam] if v not in cols]
 
-    # Totals per stack.
-    totals: dict[str, dict[str, int]] = {}
-    for stack in stacks:
-        counts = {VERDICT_PASS: 0, VERDICT_FAIL: 0, VERDICT_NOT_RUN: 0}
-        for tc in ordered_tcs:
-            v = tc.verdict_for(stack)
-            if v is not None:
-                counts[v.code] = counts.get(v.code, 0) + 1
-        totals[stack] = counts
+        fam_tcs = [tc for tc in ordered_tcs if tc.family == fam]
+
+        grouped: list[dict[str, Any]] = []
+        for tc in fam_tcs:
+            if not grouped or grouped[-1]["group"] != tc.group:
+                grouped.append({"group": tc.group, "tcs": []})
+            grouped[-1]["tcs"].append(tc)
+
+        totals: dict[str, dict[str, int]] = {}
+        for col in cols:
+            counts = {VERDICT_PASS: 0, VERDICT_FAIL: 0, VERDICT_NOT_RUN: 0}
+            for tc in fam_tcs:
+                v = tc.verdict_for(col)
+                if v is not None:
+                    counts[v.code] = counts.get(v.code, 0) + 1
+            totals[col] = counts
+
+        families.append({
+            "key": fam,
+            "label": FAMILY_LABELS.get(fam, fam),
+            "variants": cols,
+            "variant_labels": {c: VARIANT_LABELS.get(c, c) for c in cols},
+            "grouped": grouped,
+            "test_cases": fam_tcs,
+            "totals": totals,
+        })
 
     # Overall verdict: PASS only if there is no FAIL anywhere.
     any_fail = any(
@@ -334,11 +438,8 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
     )
 
     return {
-        "stacks": stacks,
-        "stack_labels": STACK_LABELS,
-        "grouped": grouped,
+        "families": families,
         "test_cases": ordered_tcs,
-        "totals": totals,
         "overall": overall,
         "codec_summary": codec_summary,
     }
@@ -374,6 +475,7 @@ def build_context(
     ctx.update(
         {
             "sut_info": sut_info,
+            "logo_data_uri": _logo_data_uri(),
             "generated_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "generator_name": GENERATOR_NAME,
             "pytest_version": pytest_version or "unknown",

@@ -254,7 +254,14 @@ plc_modem::buffer_t plc_modem::build_set_key_cnf(buffer_t const& req_bytes, mac_
     const auto& req_payload = req.get_payload<slac::messages::cm_set_key_req>();
 
     slac::messages::cm_set_key_cnf cnf{};
-    cnf.result = slac::defs::CM_SET_KEY_CNF_RESULT_SUCCESS;
+    // Emulate a real Qualcomm HPGP modem: it reports set-key success as result
+    // 0x01, inverted from the formal HomePlug Green PHY 1.0 value 0x00 (which is
+    // what old libslac's CM_SET_KEY_CNF_RESULT_SUCCESS constant carries). Real
+    // modems in the field send 0x01, so both SLAC stacks are tuned for it:
+    // EvseSlacNeo's default set_key_cnf_success_mode is modem_compat_0x01, and
+    // old EvseSlac ignores the result field entirely. Sending 0x01 keeps the SIM
+    // faithful to hardware and works with both stacks at their defaults.
+    cnf.result = 0x01;
     // Mirror the nonce/protocol fields back to the sender.
     cnf.my_nonce = req_payload.my_nonce;
     cnf.your_nonce = req_payload.your_nonce;

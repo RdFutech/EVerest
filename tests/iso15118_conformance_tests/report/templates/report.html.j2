@@ -1,15 +1,18 @@
 {# SPDX-License-Identifier: Apache-2.0 #}
-{# ISO 15118-5 SLAC conformance report -- self-contained (CSS inlined). #}
+{# ISO 15118 conformance report -- self-contained (CSS inlined). #}
 <meta charset="utf-8">
-<title>ISO 15118-3 SLAC Conformance Test Report</title>
+<title>ISO 15118 Conformance Test Report</title>
 <style>
 {{ inline_css }}
 </style>
 
 {# ===================== 1. TITLE PAGE ===================== #}
 <div class="title-page">
-  <h1 class="report-title">ISO 15118-3 SLAC Conformance Test Report</h1>
-  <p class="report-subtitle">ISO 15118-5:2018 &sect;8.3 test cases &mdash; SECC under test (VTB)</p>
+  {% if logo_data_uri %}
+  <img class="report-logo" src="{{ logo_data_uri }}" alt="EVerest">
+  {% endif %}
+  <h1 class="report-title">ISO 15118 Conformance Test Report</h1>
+  <p class="report-subtitle">ISO 15118-3/-5 SLAC &amp; ISO 15118-2/-4 message-level test cases &mdash; SECC under test (VTB)</p>
   <p class="title-block-date">Report generated: {{ generated_at }}</p>
 
   <div class="overall-verdict">
@@ -25,20 +28,20 @@
     <tr><th>Branch</th><td>{{ ev.branch or "-" }}</td></tr>
     <tr><th>Working tree</th><td>{{ "dirty (uncommitted changes)" if ev.dirty else "clean" }}</td></tr>
     <tr><th>Config</th><td>{{ sut_info.config or "-" }}</td></tr>
-    <tr><th>ISO 15118 stacks tested</th><td>
-      {% if sut_info.iso_stacks_tested %}
-        {% for s in sut_info.iso_stacks_tested %}{{ stack_labels.get(s, s) }} ({{ s }}){% if not loop.last %}, {% endif %}{% endfor %}
-      {% else %}
-        {% for s in stacks %}{{ stack_labels.get(s, s) }} ({{ s }}){% if not loop.last %}, {% endif %}{% endfor %}
-      {% endif %}
-    </td></tr>
   </table>
   {% else %}
-  <p class="muted">No SUT identification available (<code>sut_info.json</code> missing).
-    Stacks tested (derived from results):
-    {% for s in stacks %}{{ stack_labels.get(s, s) }} ({{ s }}){% if not loop.last %}, {% endif %}{% endfor %}.
-  </p>
+  <p class="muted">No SUT identification available (<code>sut_info.json</code> missing).</p>
   {% endif %}
+
+  <h3>Test families &amp; variants</h3>
+  <table class="kv">
+    {% for fam in families %}
+    <tr>
+      <th>{{ fam.label }}</th>
+      <td>{% for v in fam.variants %}{{ fam.variant_labels.get(v, v) }} ({{ v }}){% if not loop.last %}, {% endif %}{% endfor %}</td>
+    </tr>
+    {% endfor %}
+  </table>
 
   <h3>Test Environment</h3>
   {% if sut_info and sut_info.environment %}
@@ -58,50 +61,56 @@
   {% endif %}
 
   <h3>Totals</h3>
-  <div class="totals">
-    {% for s in stacks %}
-    <div class="stack-total">
-      <div class="stack-name">{{ stack_labels.get(s, s) }} <span class="muted small">({{ s }})</span></div>
-      <div class="count"><span class="n c-pass">{{ totals[s]["PASS"] }}</span> pass</div>
-      <div class="count"><span class="n c-fail">{{ totals[s]["FAIL"] }}</span> fail</div>
-      <div class="count"><span class="n c-notrun">{{ totals[s]["NOT RUN"] }}</span> not run</div>
+  {% for fam in families %}
+  <div class="fam-total-block">
+    <div class="fam-total-label">{{ fam.label }}</div>
+    <div class="totals">
+      {% for v in fam.variants %}
+      <div class="stack-total">
+        <div class="stack-name">{{ fam.variant_labels.get(v, v) }} <span class="muted small">({{ v }})</span></div>
+        <div class="count"><span class="n c-pass">{{ fam.totals[v]["PASS"] }}</span> pass</div>
+        <div class="count"><span class="n c-fail">{{ fam.totals[v]["FAIL"] }}</span> fail</div>
+        <div class="count"><span class="n c-notrun">{{ fam.totals[v]["NOT RUN"] }}</span> not run</div>
+      </div>
+      {% endfor %}
     </div>
-    {% endfor %}
   </div>
+  {% endfor %}
   <p class="small muted">
     Verdict semantics: known deviations (xfail) are reported as
     <span class="verdict verdict-fail">FAIL</span> with a note &mdash; they are
     genuine non-conformances and are not hidden. Overall verdict is PASS only
-    if no test case FAILs on any stack.
+    if no test case FAILs on any variant.
   </p>
 </div>
 
-{# ===================== 2. SUMMARY MATRIX ===================== #}
+{# ===================== 2. SUMMARY MATRICES (per family) ===================== #}
+{% for fam in families %}
 <div class="section">
-  <h2>Summary matrix</h2>
-  {% if grouped %}
+  <h2>Summary matrix &mdash; {{ fam.label }}</h2>
+  {% if fam.grouped %}
   <table class="matrix">
     <thead>
       <tr>
         <th rowspan="2">Test case</th>
-        {% for s in stacks %}
-        <th colspan="2">{{ stack_labels.get(s, s) }} <span class="small">({{ s }})</span></th>
+        {% for v in fam.variants %}
+        <th colspan="2">{{ fam.variant_labels.get(v, v) }} <span class="small">({{ v }})</span></th>
         {% endfor %}
       </tr>
       <tr>
-        {% for s in stacks %}
+        {% for v in fam.variants %}
         <th>Verdict</th><th>Duration</th>
         {% endfor %}
       </tr>
     </thead>
     <tbody>
-      {% for grp in grouped %}
-      <tr class="group-row"><th colspan="{{ 1 + stacks|length * 2 }}">{{ grp.group }}</th></tr>
+      {% for grp in fam.grouped %}
+      <tr class="group-row"><th colspan="{{ 1 + fam.variants|length * 2 }}">{{ grp.group }}</th></tr>
       {% for tc in grp.tcs %}
       <tr>
         <td class="tc-id"><a class="tc-link" href="#tc-{{ tc.tc_id }}">{{ tc.tc_id }}</a></td>
-        {% for s in stacks %}
-          {% set r = tc.stacks.get(s) %}
+        {% for v in fam.variants %}
+          {% set r = tc.stacks.get(v) %}
           {% if r %}
           <td class="cell-{{ r.verdict.css_class.split('-')[1] }}">
             <span class="verdict {{ r.verdict.css_class }}">{{ r.verdict.code }}</span>
@@ -119,14 +128,16 @@
     </tbody>
   </table>
   {% else %}
-  <p class="muted">No conformance test cases in this report.</p>
+  <p class="muted">No test cases in this family.</p>
   {% endif %}
 </div>
+{% endfor %}
 
-{# ===================== 3. PER-TC DETAIL ===================== #}
+{# ===================== 3. PER-TC DETAIL (per family) ===================== #}
+{% for fam in families %}
 <div class="section">
-  <h2>Test case details</h2>
-  {% for tc in test_cases %}
+  <h2>Test case details &mdash; {{ fam.label }}</h2>
+  {% for tc in fam.test_cases %}
   <div class="tc-detail" id="tc-{{ tc.tc_id }}">
     <h3>{{ tc.tc_id }}</h3>
     {% if tc.objective %}
@@ -137,12 +148,12 @@
     </div>
     {% endif %}
 
-    {% for s in stacks %}
-      {% set r = tc.stacks.get(s) %}
+    {% for v in fam.variants %}
+      {% set r = tc.stacks.get(v) %}
       {% if r %}
       <div class="stack-result">
         <div class="stack-head">
-          <span class="name">{{ r.stack_label }} <span class="muted small">({{ s }})</span></span>
+          <span class="name">{{ r.stack_label }} <span class="muted small">({{ v }})</span></span>
           <span class="verdict {{ r.verdict.css_class }}">{{ r.verdict.code }}</span>
           {% if r.verdict.note %}<span class="verdict-note">{{ r.verdict.note }}</span>{% endif %}
           <span class="dur">{{ r.duration_s | fmt_s }}</span>
@@ -206,7 +217,7 @@
       {% else %}
       <div class="stack-result">
         <div class="stack-head">
-          <span class="name">{{ stack_labels.get(s, s) }} <span class="muted small">({{ s }})</span></span>
+          <span class="name">{{ fam.variant_labels.get(v, v) }} <span class="muted small">({{ v }})</span></span>
           <span class="verdict verdict-notrun">NOT RUN</span>
         </div>
       </div>
@@ -215,6 +226,7 @@
   </div>
   {% endfor %}
 </div>
+{% endfor %}
 
 {# ===================== 4. APPENDIX ===================== #}
 <div class="section appendix">
