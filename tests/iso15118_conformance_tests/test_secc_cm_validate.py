@@ -36,24 +36,17 @@ CM_VALIDATE_CNF_RESULT_SUCCESS = 0x02
 CM_VALIDATE_CNF_RESULT_FAILURE = 0x03
 CM_VALIDATE_CNF_RESULT_NOT_REQUIRED = 0x04
 
-# Shared xfail reason for the CmValidate TCs whose ATS-expected step-1 result
-# code (0x01 in-progress or 0x04 not-required) cannot be produced by this SUT.
-_NO_BCB_XFAIL = (
-    "EvseSlac has no BCB-toggle CM_VALIDATE support: it answers CM_VALIDATE.REQ "
-    "with CM_VALIDATE.CNF result=0x03 (failure) per ISO 15118-3 (see "
-    "CmValidate_010), not the in-progress(0x01)/success(0x02)/not-required(0x04) "
-    "validation sequence this TC requires. The exchange itself runs (the SUT "
-    "answers), so the deviation is the result code, not a missing response.")
-
-
 async def _cm_validate_step1(ev, run_id, expected_result):
     """GoodCase up to atten_char, then a single CM_VALIDATE.REQ step-1
-    (pilotTimer=0x00) exchange; assert the SUT's CM_VALIDATE.CNF result matches
-    the ATS-expected value. Records the observed result. Returns the CNF.
+    (pilotTimer=0x00) exchange; assert the SUT's CM_VALIDATE.CNF result equals
+    the value ISO 15118-5 mandates for this TC. Records the observed result.
+    Returns the CNF.
 
-    This SUT answers 0x03 (no BCB-toggle support), so the assert fails for TCs
-    that expect 0x01/0x04 -> the enclosing @xfail(strict=False) records the
-    running deviation instead of a NOT-RUN skip."""
+    The assertion follows the word of the standard: no xfail masking. EvseSlac
+    has no BCB-toggle validation and answers every CM_VALIDATE.REQ with
+    result=0x03 (see CmValidate_010), so a TC that requires the in-progress
+    (0x01) / not-required (0x04) validation sequence FAILS here -- a genuine,
+    honest deviation from the standard, not a pre-declared expected failure."""
     await ev.good_case(up_to="atten_char", run_id=run_id)
     cnf, _ = await ev.cm_validate(
         timer=0x00, timeout_s=TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
@@ -61,23 +54,22 @@ async def _cm_validate_step1(ev, run_id, expected_result):
     ev.record_value("CM_VALIDATE.CNF step1 result", cnf.result, "",
                     expected=expected_result)
     assert cnf.result == expected_result, (
-        f"CM_VALIDATE.CNF step1 result {cnf.result:#04x} != expected "
-        f"{expected_result:#04x} (SUT answers 0x03, no BCB-toggle support)")
+        f"CM_VALIDATE.CNF step1 result {cnf.result:#04x} != {expected_result:#04x} "
+        f"required by ISO 15118-5 for this TC (SUT answers 0x03: no BCB-toggle "
+        f"validation support)")
     return cnf
 
 
 # ---------------------------------------------------------------------------
 # TCs 001-008, 011, 012: the "with SLAC validation process" CmValidate group.
-# Each exercises the optional CM_VALIDATE feature, expecting the SUT to drive a
-# multi-step validation (result 0x01 in-progress -> 0x02 success, or 0x04
-# not-required). EvseSlac answers CM_VALIDATE.REQ but has no BCB-toggle support
-# (result=0x03, see CmValidate_010). Rather than skip these NOT APPLICABLE, each
-# RUNS the real step-1 exchange and asserts the ATS-expected result code; the SUT
-# returns 0x03 -> xfail(strict=False) with the precise deviation. TC 013 (CP
-# State A negative check) is genuinely satisfiable and PASSES; TC 009 needs a
-# multi-tester rig (not achievable on the single-EV SIL) and stays skipped.
+# Each exercises the optional CM_VALIDATE feature: ISO 15118-5 requires the SUT
+# to drive a multi-step validation (result 0x01 in-progress -> 0x02 success, or
+# 0x04 not-required). We RUN each and assert exactly what the standard requires,
+# with no xfail masking. EvseSlac has no BCB-toggle support and answers 0x03
+# (see CmValidate_010), so these FAIL -- an honest, recorded deviation from the
+# standard. TC 013 (CP State A negative check) is genuinely satisfiable and
+# PASSES; TC 010 (the none_ / no-BCB variant) requires exactly 0x03 and PASSES.
 # ---------------------------------------------------------------------------
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_001(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_001.
 
@@ -97,7 +89,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_001(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_002(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_002.
 
@@ -114,7 +105,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_002(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_003(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_003.
 
@@ -132,7 +122,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_003(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_004(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_004.
 
@@ -150,7 +139,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_004(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_005(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_005.
 
@@ -168,7 +156,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_005(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_006(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_006.
 
@@ -186,7 +173,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_006(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_007(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_007.
 
@@ -204,7 +190,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_007(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_INPROGRESS)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_008(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_008.
 
@@ -228,7 +213,6 @@ _INSTANCE2_MAC = bytes([0x02, 0x00, 0x5E, 0x00, 0x00, 0x29])
 _INSTANCE2_RUN_ID = bytes([0x91, 0x82, 0x73, 0x64, 0x55, 0x46, 0x37, 0x28])
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_009(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_009.
 
@@ -331,7 +315,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev):
         f"CM_VALIDATE.CNF result {cnf.result:#04x} != 0x03 (failure)"
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_011.
 
@@ -349,7 +332,6 @@ async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev):
                              CM_VALIDATE_CNF_RESULT_NOT_REQUIRED)
 
 
-@pytest.mark.xfail(reason=_NO_BCB_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev):
     """TC_SECC_CMN_VTB_CmValidate_012.
 
