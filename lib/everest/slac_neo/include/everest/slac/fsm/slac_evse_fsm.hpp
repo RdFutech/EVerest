@@ -497,15 +497,45 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         }
     };
 
+    // ISO 15118-3 CM_VALIDATE BCB-toggle validation. The EV proves it sits on the same Control-Pilot
+    // wire by toggling its CP (B->C->B) a number of times; the EVSE counts the resulting B/C edges and
+    // reports the count back. EvseManager feeds the running edge count into ctx->bc_transition_count via
+    // the slac count_bc command. The handshake is two request/response exchanges:
+    //   1st REQ  -> CNF result=READY, toggle_num=0   (arm: snapshot the current edge count as baseline)
+    //   EV toggles its CP during TT_EVSE_vald_toggle
+    //   2nd REQ  -> CNF result=SUCCESS, toggle_num = edges counted since the baseline
     struct send_validate_cnf {
-        template <class Evt, class Fsm, class SrcT, class TarT>
-        void operator()(Evt const& e, Fsm& fsm, SrcT&, TarT&) {
+        template <class Fsm, class SrcT, class TarT>
+        void operator()(message const& e, Fsm& fsm, SrcT&, TarT&) {
+            auto& ctx = *fsm.ctx;
             messages::cm_validate_cnf reply{};
             reply.signal_type = defs::CM_VALIDATE_REQ_SIGNAL_TYPE;
-            reply.toggle_num = 0;
-            reply.result = defs::CM_VALIDATE_REQ_RESULT_FAILURE;
-            if (not fsm.ctx->send_slac_message(e.payload.get_src_mac(), reply)) {
-                fsm.ctx->log_warn("Failed to send CM_VALIDATE.CNF");
+
+            const auto req = e.payload.payload_as<messages::cm_validate_req>();
+            if (not req.has_value() or req->signal_type != defs::CM_VALIDATE_REQ_SIGNAL_TYPE) {
+                // Unknown/unsupported signal type: cannot validate.
+                reply.toggle_num = 0;
+                reply.result = defs::CM_VALIDATE_REQ_RESULT_FAILURE;
+                fsm.validate_in_progress = false;
+            } else if (not fsm.validate_in_progress) {
+                // First exchange: arm counting and tell the EV we are ready to observe its toggles.
+                fsm.validate_baseline_bc = ctx.bc_transition_count.load();
+                fsm.validate_in_progress = true;
+                reply.toggle_num = 0;
+                reply.result = defs::CM_VALIDATE_REQ_RESULT_READY;
+            } else {
+                // Second exchange: report the number of B/C edges observed since the first exchange.
+                const int edges = ctx.bc_transition_count.load() - fsm.validate_baseline_bc;
+                const int clamped = std::max(0, std::min(edges, 255));
+                reply.toggle_num = static_cast<std::uint8_t>(clamped);
+                reply.result = defs::CM_VALIDATE_REQ_RESULT_SUCCESS;
+                fsm.validate_in_progress = false;
+                ctx.log_info("CM_VALIDATE: detected " + std::to_string(clamped) +
+                             " B/C edge(s) during toggle window");
+            }
+
+            if (not ctx.send_slac_message(e.payload.get_src_mac(), reply)) {
+                ctx.log_warn("Failed to send CM_VALIDATE.CNF");
             }
         }
     };
@@ -622,7 +652,9 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         to.setDuration(std::chrono::milliseconds(ctx->slac_config.slac_init_timeout_ms));
         to.reset();
         failed_matching_reset_once = false;
+        validate_in_progress = false;
         ctx->status.match_state = SlacState::Matching;
+        ctx->signal_state("MATCHING");
         ctx->status.d3_state = D3State::Matching;
     }
 
@@ -636,6 +668,9 @@ struct Matching_def    : public state_machine_def<Matching_def> {
     fsm::evse::Context* ctx;
     timer to;
     bool failed_matching_reset_once{false};
+    // CM_VALIDATE BCB-toggle handshake state (see send_validate_cnf).
+    bool validate_in_progress{false};
+    int validate_baseline_bc{0};
 
     static int clamp_max_matching_sessions(int max_matching_sessions) {
         return std::max(1, max_matching_sessions);
@@ -986,6 +1021,7 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         ctx->signal_dlink_ready(true);
         link_check_to_ms = ctx->slac_config.link_status.poll_in_matched_state_ms;
         ctx->status.match_state = SlacState::Matched;
+        ctx->signal_state("MATCHED");
         ctx->status.d3_state = D3State::Matched;
         ctx->status.modem_link_ready = true;
     }
@@ -1083,6 +1119,8 @@ struct WaitForLink_def : public state_machine_def<WaitForLink_def> {
         to.setDuration(std::chrono::milliseconds(ctx->slac_config.link_status.timeout_ms));
         to.reset();
         ctx->status.match_state = SlacState::WaitForLink;
+        // Still in the matching phase (post CM_SLAC_MATCH.CNF, awaiting link) -> published as MATCHING.
+        ctx->signal_state("MATCHING");
         ctx->status.d3_state = D3State::Unmatched;
     }
 
@@ -1171,6 +1209,7 @@ struct Init_def        : public state_machine_def<Init_def> {
     void on_entry(Event const&, Fsm& fsm) {
         ctx = fsm.ctx;
         ctx->status.match_state = SlacState::Init;
+        ctx->signal_state("UNMATCHED");
         ctx->status.d3_state = D3State::Unmatched;
     }
 
@@ -1208,6 +1247,7 @@ struct SlacFSM_def : state_machine_def<SlacFSM_def> {
         void on_entry(Event const&, Fsm& fsm) {
             fsm.ctx->clear_match_confirm_cache();
             fsm.ctx->status.match_state = SlacState::Idle;
+            fsm.ctx->signal_state("UNMATCHED");
             fsm.ctx->status.d3_state = D3State::Unmatched;
             fsm.ctx->status.modem_PIB = true;
         }
@@ -1221,6 +1261,7 @@ struct SlacFSM_def : state_machine_def<SlacFSM_def> {
             }
             ctx.clear_match_confirm_cache();
             ctx.status.match_state = SlacState::Failed;
+            ctx.signal_state("UNMATCHED");
             ctx.status.d3_state = D3State::Unmatched;
         }
     };

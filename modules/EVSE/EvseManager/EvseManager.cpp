@@ -1110,7 +1110,15 @@ void EvseManager::ready() {
                 // r_slac[0]->call_reset(true);
                 // This is entering BCD from state A
                 car_manufacturer = types::evse_manager::CarManufacturer::Unknown;
+                // New session: restart the B/C transition counter used for BCB-toggle detection.
+                bc_transition_count = 0;
                 r_slac[0]->call_enter_bcd();
+            } else if (event == CPEvent::CarRequestedPower or event == CPEvent::CarRequestedStopPower) {
+                // A Control-Pilot B<->C edge (B->C = CarRequestedPower, C->B = CarRequestedStopPower).
+                // Count every edge and push the running total to SLAC. EvseSlacNeo uses this to detect
+                // the number of BCB toggles (B->C->B) an EV performs during CM_VALIDATE.
+                bc_transition_count += 1;
+                r_slac[0]->call_count_bc(bc_transition_count);
             } else if (event == CPEvent::CarUnplugged) {
                 // Make a local copy as leave_bcd() will overwrite the slac_unmatched flag
                 bool unmatched_on_unplug = not slac_unmatched;

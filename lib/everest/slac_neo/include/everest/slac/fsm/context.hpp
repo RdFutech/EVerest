@@ -5,6 +5,7 @@
 
 #include "everest/slac/slac_messages.hpp"
 #include <array>
+#include <atomic>
 #include <functional>
 #include <string>
 
@@ -202,6 +203,12 @@ struct Context {
     defs::ModemVendor modem_vendor{defs::ModemVendor::Unknown};
     MacAddress evse_mac{};
     MatchConfirmCache match_confirm_cache;
+
+    // Running count of Control-Pilot B/C transitions, pushed in from EvseManager via the slac
+    // count_bc command (see FSMController::signal_count_bc). Used by the CM_VALIDATE handler to detect
+    // the number of BCB toggles the EV performed. Written from the framework/command thread and read
+    // from the FSM thread, hence atomic.
+    std::atomic<int> bc_transition_count{0};
 
     SlacTelemetry status;
 

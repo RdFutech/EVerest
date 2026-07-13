@@ -509,6 +509,15 @@ void slacImpl::handle_leave_bcd() {
     }
 }
 
+void slacImpl::handle_count_bc(int& count) {
+    // EvseManager pushes the running count of Control-Pilot B/C transitions here on every edge. Forward
+    // it into the FSM context so the CM_VALIDATE handler can detect the number of BCB toggles the EV
+    // performed. Dropping a sample is harmless: the handler reads the latest value on the next request.
+    if (auto* local_fsm_ctrl = get_available_fsm_controller()) {
+        local_fsm_ctrl->signal_count_bc(count);
+    }
+}
+
 void slacImpl::handle_dlink_terminate() {
     // With receiving a D-LINK_TERMINATE.request from HLE, the communication node
     // shall leave the logical network within TP_match_leave. All parameters related

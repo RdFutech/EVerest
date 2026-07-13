@@ -1443,8 +1443,8 @@ bool test_reset_instead_of_fail_waits_for_new_parm_request() {
     return true;
 }
 
-bool test_cm_validate_req_returns_failure_cnf() {
-    const char* test_name = "test_cm_validate_req_returns_failure_cnf";
+bool test_cm_validate_bcb_toggle_detection() {
+    const char* test_name = "test_cm_validate_bcb_toggle_detection";
     ContextCallbacks callbacks{};
     std::vector<SentMessage> sent_messages;
     callbacks.send_raw_slac = [&sent_messages](messages::HomeplugMessage& hp_message) {
@@ -1465,28 +1465,51 @@ bool test_cm_validate_req_returns_failure_cnf() {
     }
 
     EvMac ev_mac = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x04};
-    const auto initial_validate_cnf = count_cm_validate_cnf(sent_messages);
-    const auto expected_validate_cnf_count = initial_validate_cnf + 1;
+
+    // Some B/C transitions may already have happened before validation starts; the handler must count
+    // only the toggles that occur between the two exchanges (relative to the first-exchange baseline).
+    ctx.bc_transition_count.store(7);
+
+    // --- First exchange: EVSE arms counting and answers READY, toggle_num 0 ------------------------
+    auto expected_cnf_count = count_cm_validate_cnf(sent_messages) + 1;
     machine.message(create_cm_validate_req(ev_mac));
-
-    if (!wait_for(std::chrono::milliseconds(200), machine, [&sent_messages, expected_validate_cnf_count]() {
-            return count_cm_validate_cnf(sent_messages) == expected_validate_cnf_count;
+    if (!wait_for(std::chrono::milliseconds(200), machine, [&sent_messages, expected_cnf_count]() {
+            return count_cm_validate_cnf(sent_messages) == expected_cnf_count;
         })) {
-        return assert_true(false, test_name, "did not emit CM_VALIDATE.CNF");
+        return assert_true(false, test_name, "did not emit first CM_VALIDATE.CNF");
     }
-    if (!assert_validate_cnf_count_stays_at(expected_validate_cnf_count, sent_messages, machine, 80)) {
-        return assert_true(false, test_name, "CM_VALIDATE.CNF was emitted more than once");
+    messages::cm_validate_cnf first_cnf{};
+    if (!get_last_cm_validate_cnf(sent_messages, first_cnf)) {
+        return assert_true(false, test_name, "could not parse first CM_VALIDATE.CNF");
+    }
+    if (!assert_true(first_cnf.result == defs::CM_VALIDATE_REQ_RESULT_READY, test_name,
+                     "first CM_VALIDATE.CNF is not READY") or
+        !assert_true(first_cnf.toggle_num == 0, test_name, "first CM_VALIDATE.CNF toggle_num is not 0")) {
+        return false;
     }
 
-    messages::cm_validate_cnf validate_cnf{};
-    if (!get_last_cm_validate_cnf(sent_messages, validate_cnf)) {
-        return assert_true(false, test_name, "could not parse CM_VALIDATE.CNF");
+    // --- EV toggles its CP (B->C->B ...): EvseManager would push the growing edge count in. Simulate
+    //     three BCB toggles = 6 B/C edges on top of the baseline of 7. ------------------------------
+    ctx.bc_transition_count.store(7 + 6);
+
+    // --- Second exchange: EVSE reports the 6 edges counted since the baseline, result SUCCESS -------
+    expected_cnf_count = count_cm_validate_cnf(sent_messages) + 1;
+    machine.message(create_cm_validate_req(ev_mac));
+    if (!wait_for(std::chrono::milliseconds(200), machine, [&sent_messages, expected_cnf_count]() {
+            return count_cm_validate_cnf(sent_messages) == expected_cnf_count;
+        })) {
+        return assert_true(false, test_name, "did not emit second CM_VALIDATE.CNF");
     }
-    return assert_true(validate_cnf.signal_type == defs::CM_VALIDATE_REQ_SIGNAL_TYPE, test_name,
-                       "CM_VALIDATE.CNF has unexpected signal_type") and
-           assert_true(validate_cnf.toggle_num == 0, test_name, "CM_VALIDATE.CNF has unexpected toggle_num") and
-           assert_true(validate_cnf.result == defs::CM_VALIDATE_REQ_RESULT_FAILURE, test_name,
-                       "CM_VALIDATE.CNF has non-failure result");
+    messages::cm_validate_cnf second_cnf{};
+    if (!get_last_cm_validate_cnf(sent_messages, second_cnf)) {
+        return assert_true(false, test_name, "could not parse second CM_VALIDATE.CNF");
+    }
+    return assert_true(second_cnf.signal_type == defs::CM_VALIDATE_REQ_SIGNAL_TYPE, test_name,
+                       "second CM_VALIDATE.CNF has unexpected signal_type") and
+           assert_true(second_cnf.toggle_num == 6, test_name,
+                       "second CM_VALIDATE.CNF toggle_num does not match the detected B/C edges") and
+           assert_true(second_cnf.result == defs::CM_VALIDATE_REQ_RESULT_SUCCESS, test_name,
+                       "second CM_VALIDATE.CNF result is not SUCCESS");
 }
 
 bool test_no_cm_slac_parm_timeout_resets_then_fails() {
@@ -1720,7 +1743,7 @@ int main() {
                        test_no_cm_slac_parm_timeout_resets_then_fails),
         std::make_pair("test_no_cm_slac_parm_timeout_fails_when_reset_disabled",
                        test_no_cm_slac_parm_timeout_fails_when_reset_disabled),
-        std::make_pair("test_cm_validate_req_returns_failure_cnf", test_cm_validate_req_returns_failure_cnf),
+        std::make_pair("test_cm_validate_bcb_toggle_detection", test_cm_validate_bcb_toggle_detection),
         std::make_pair("test_matched_link_status_rejects_only_negative_cnf",
                        test_matched_link_status_rejects_only_negative_cnf),
         std::make_pair("test_matched_qualcomm_link_status_rejects_only_negative_cnf",
