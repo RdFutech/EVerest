@@ -760,9 +760,14 @@ std::vector<std::uint8_t> signed_info_digest(iso2_SignedInfoType& signed_info,
 
 // Fill Header.Signature so a signed AuthorizationReq verifies at the SECC.
 void sign_authorization_req(iso2_MessageHeaderType& header, const iso2_AuthorizationReqType& req,
-                            const std::string& reference_id, EVP_PKEY* pkey) {
+                            const std::string& reference_id, EVP_PKEY* pkey, bool corrupt_digest = false) {
     auto& sig = header.Signature; // header struct already value-initialised (zeroed)
-    const auto ref_digest = auth_req_fragment_digest(req);
+    auto ref_digest = auth_req_fragment_digest(req);
+    // Negative tests (e.g. body tampered after signing): flip a digest byte so the SignedInfo
+    // Reference no longer matches the transmitted element -> the SECC rejects the signature.
+    if (corrupt_digest and not ref_digest.empty()) {
+        ref_digest[0] ^= 0xFFU;
+    }
     const auto si_digest = signed_info_digest(sig.SignedInfo, "#" + reference_id, ref_digest);
     const auto rs = ecdsa_sign_rs(pkey, si_digest);
     set_cb_bytes(sig.SignatureValue.CONTENT, rs);
@@ -970,9 +975,14 @@ std::vector<std::uint8_t> metering_receipt_req_fragment_digest(const iso2_Meteri
 // Fill Header.Signature so a signed MeteringReceiptReq verifies (PnC; signed with the contract leaf key
 // over the MeteringReceiptReq fragment -- same one-reference scheme as the signed AuthorizationReq).
 void sign_metering_receipt_req(iso2_MessageHeaderType& header, const iso2_MeteringReceiptReqType& req,
-                               const std::string& reference_id, EVP_PKEY* pkey) {
+                               const std::string& reference_id, EVP_PKEY* pkey, bool corrupt_digest = false) {
     auto& sig = header.Signature;
-    const auto ref_digest = metering_receipt_req_fragment_digest(req);
+    auto ref_digest = metering_receipt_req_fragment_digest(req);
+    // Negative tests (body tampered / invalid MeterReading after signing): flip a digest byte so the
+    // SignedInfo Reference no longer matches the transmitted MeteringReceiptReq -> FAILED_MeteringSignatureNotValid.
+    if (corrupt_digest and not ref_digest.empty()) {
+        ref_digest[0] ^= 0xFFU;
+    }
     const auto si_digest = signed_info_digest(sig.SignedInfo, "#" + reference_id, ref_digest);
     const auto rs = ecdsa_sign_rs(pkey, si_digest);
     set_cb_bytes(sig.SignatureValue.CONTENT, rs);
@@ -1230,7 +1240,8 @@ json encode_iso2(const json& msg) {
                     : std::string("ID1");
             auto pkey = load_private_key(s.at("key_path").get<std::string>(),
                                          s.value("key_password", std::string("")));
-            sign_authorization_req(doc.V2G_Message.Header, body.AuthorizationReq, ref_id, pkey.get());
+            sign_authorization_req(doc.V2G_Message.Header, body.AuthorizationReq, ref_id, pkey.get(),
+                                   s.value("corrupt_digest", false));
         }
     } else if (body_in.contains("CertificateInstallationReq")) {
         // PnC provisioning (EV side): OEMProvisioningCert + ListOfRootCertificateIDs,
@@ -1492,7 +1503,8 @@ json encode_iso2(const json& msg) {
             const std::string ref_id(mr.Id.characters, mr.Id.charactersLen);
             auto pkey = load_private_key(s.at("key_path").get<std::string>(),
                                          s.value("key_password", std::string("")));
-            sign_metering_receipt_req(doc.V2G_Message.Header, mr, ref_id, pkey.get());
+            sign_metering_receipt_req(doc.V2G_Message.Header, mr, ref_id, pkey.get(),
+                                      s.value("corrupt_digest", false));
         }
     } else {
         throw std::runtime_error("iso2 encode: no known Body message");

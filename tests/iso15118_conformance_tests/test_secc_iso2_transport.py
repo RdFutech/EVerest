@@ -65,7 +65,7 @@ SDP_RESPONSE_PAYLOAD_LEN = 20  # 16-byte IPv6 + 2-byte port + security + transpo
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
+        pytest.fail(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 

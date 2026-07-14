@@ -70,7 +70,7 @@ _PAUSE_DEFERRED = (
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
+        pytest.fail(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 

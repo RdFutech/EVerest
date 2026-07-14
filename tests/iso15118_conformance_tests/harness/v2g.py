@@ -580,14 +580,18 @@ class Iso2Session:
 
     def authorization(self, session_id=None, timeout_s=5.0, auth_id=None,
                       gen_challenge=None, sign_key=None, sign_password="",
-                      **overrides):
+                      corrupt_sig=False, **overrides):
         """Send a single AuthorizationReq and return (decoded_res, latency_s).
 
         eIM: an empty AuthorizationReq (no Id, no GenChallenge). PnC: pass
         gen_challenge (the GenChallenge echoed from PaymentDetailsRes, hex str or
         bytes) and sign_key (the contract leaf key path) + sign_password, so the
         bridge fills Header.Signature over the AuthorizationReq. auth_id is the
-        signed element Id (defaults to "ID1" when signing)."""
+        signed element Id (defaults to "ID1" when signing). corrupt_sig=True
+        models an AuthorizationReq whose body was changed after the signature was
+        calculated: after computing the correct signature the bridge flips a digest
+        byte so the SignedInfo Reference no longer matches the transmitted element,
+        so the SECC's signature verification fails (FAILED_SignatureError)."""
         req = {}
         if auth_id is not None:
             req["Id"] = auth_id
@@ -597,6 +601,8 @@ class Iso2Session:
         if sign_key is not None:
             req.setdefault("Id", "ID1")
             req["Sign"] = {"key_path": str(sign_key), "key_password": sign_password}
+            if corrupt_sig:
+                req["Sign"]["corrupt_digest"] = True
         body = {"AuthorizationReq": req}
         _deep_merge(body, overrides)
         t0 = time.monotonic()
@@ -963,7 +969,7 @@ class Iso2Session:
 
     def metering_receipt(self, meter_reading=1234, sa_schedule_tuple_id=None,
                          session_id=None, sign_key=None, sign_password="",
-                         receipt_id="id1", timeout_s=5.0, **overrides):
+                         receipt_id="id1", corrupt_sig=False, timeout_s=5.0, **overrides):
         """Send a MeteringReceiptReq and return (decoded_res, latency_s).
 
         Carries its own SessionID (the current session's), the selected
@@ -983,6 +989,10 @@ class Iso2Session:
         }
         if sign_key is not None:
             req["Sign"] = {"key_path": str(sign_key), "key_password": sign_password}
+            if corrupt_sig:
+                # Model a receipt whose signed content was tampered after signing (invalid
+                # MeterReading / body changed): the SECC's digest recompute fails the signature.
+                req["Sign"]["corrupt_digest"] = True
         body = {"MeteringReceiptReq": req}
         _deep_merge(body, overrides)
         t0 = time.monotonic()

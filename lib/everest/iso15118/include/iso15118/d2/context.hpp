@@ -183,6 +183,10 @@ public:
     std::string contract_chain_pem{};
     dt::GenChallenge gen_challenge{};
     bool cable_check_done{false};
+    // Tracks the AC contactor state as reported by ClosedContactor control events. A PowerDelivery(Start)
+    // that resumes after a renegotiation finds it already closed (the contactor never re-opened), so the
+    // SECC must respond OK immediately rather than wait for a fresh close confirmation that never comes.
+    bool ac_contactor_closed{false};
     bool dc_charging{true};
     bool charger_stop_requested{false};
     uint8_t sa_schedule_tuple_id{1};

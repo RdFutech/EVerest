@@ -68,7 +68,7 @@ pytestmark = [
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
+        pytest.fail(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
@@ -292,16 +292,41 @@ async def test_tc_secc_cmn_vtb_payment_details_006(conformance_ev, pki, iso_stac
     assert latency <= window
 
 
-async def test_tc_secc_cmn_vtb_payment_details_007():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_007(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_007.
 
     Test objective: GoodCase; PaymentDetailsReq with a valid EMAID but an invalid
     (Expired) contract certificate chain -> FAILED_CertificateExpired, TCP close. PnC.
+
+    The MO contract LEAF is re-minted with a validity window entirely in the past
+    (issued by the unchanged, still-valid MO Sub-CA 2), so the chain verifies
+    except the leaf is expired.
     """
-    pics.skip_not_implemented(
-        "needs an EXPIRED MO contract leaf certificate: the repo PKI ships only "
-        "valid-dated MO certs, so FAILED_CertificateExpired cannot be provoked "
-        "without minting an expired leaf under the MO Sub-CA 2.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    accepted = ("FAILED_CertificateExpired", "FAILED_CertChainError")
+    try:
+        decoded, _ = await ev.payment_details(
+            emaid=pki.emaid, certificate=pki.expired_leaf_der_hex,
+            sub_certificates=pki.sub_ca_der_hex)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(
+            "SUT accepted a contract chain whose leaf certificate is expired "
+            "with OK; the -4 ATS expects FAILED_CertificateExpired + TCP close.")
+        return
+    assert code in accepted, \
+        f"expected one of {accepted}, got {code}: {decoded}"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
 @pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
@@ -348,27 +373,81 @@ async def test_tc_secc_cmn_vtb_payment_details_008(conformance_ev, pki, iso_stac
         pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
-async def test_tc_secc_cmn_vtb_payment_details_009():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_009(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_009.
 
     Test objective: GoodCase; invalid contract certificate chain (expired issuer
     Sub CA 1) -> one of FAILED / FAILED_NoCertificateAvailable /
     FAILED_CertificateNotAllowedAtThisEVSE, TCP close. PnC.
+
+    The chain carries the valid MO leaf and MO Sub-CA 2, but MO Sub-CA 1 is
+    re-minted with a validity window in the past (issued by the unchanged MO
+    Root CA), so an issuer in the chain is expired.
     """
-    pics.skip_not_implemented(
-        "needs an EXPIRED MO Sub-CA 1 in the contract chain: the repo PKI ships "
-        "only valid-dated MO sub-CAs. Generic invalid-content rejection is "
-        "covered by _008.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    accepted = ("FAILED", "FAILED_NoCertificateAvailable",
+                "FAILED_CertificateNotAllowedAtThisEVSE",
+                "FAILED_CertChainError", "FAILED_CertificateExpired")
+    try:
+        decoded, _ = await ev.payment_details(
+            emaid=pki.emaid, certificate=pki.leaf_der_hex,
+            sub_certificates=pki.sub_ca_der_hex_expired_sub_ca1)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(
+            "SUT accepted a contract chain with an expired issuer (MO Sub-CA 1) "
+            "with OK; the -4 ATS expects a FAILED_* rejection + TCP close.")
+        return
+    assert code in accepted, \
+        f"expected one of {accepted}, got {code}: {decoded}"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
-async def test_tc_secc_cmn_vtb_payment_details_010():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_010(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_010.
 
     Test objective: GoodCase; invalid contract certificate chain (expired issuer
     Sub CA 2) -> one of FAILED / FAILED_NoCertificateAvailable /
     FAILED_CertificateNotAllowedAtThisEVSE, TCP close. PnC.
+
+    The chain carries the valid MO leaf and MO Sub-CA 1, but MO Sub-CA 2 (the
+    leaf's direct issuer) is re-minted with a validity window in the past (issued
+    by the unchanged MO Sub-CA 1), so an issuer in the chain is expired.
     """
-    pics.skip_not_implemented(
-        "needs an EXPIRED MO Sub-CA 2 in the contract chain: the repo PKI ships "
-        "only valid-dated MO sub-CAs. Generic invalid-content rejection is "
-        "covered by _008.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.pnc_contract_selected(pki)
+
+    accepted = ("FAILED", "FAILED_NoCertificateAvailable",
+                "FAILED_CertificateNotAllowedAtThisEVSE",
+                "FAILED_CertChainError", "FAILED_CertificateExpired")
+    try:
+        decoded, _ = await ev.payment_details(
+            emaid=pki.emaid, certificate=pki.leaf_der_hex,
+            sub_certificates=pki.sub_ca_der_hex_expired_sub_ca2)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pytest.xfail(_CLOSE_DEVIATION)
+        return
+    code = decoded["msg"]["ResponseCode"]
+    if code == "OK":
+        pytest.xfail(
+            "SUT accepted a contract chain with an expired issuer (MO Sub-CA 2) "
+            "with OK; the -4 ATS expects a FAILED_* rejection + TCP close.")
+        return
+    assert code in accepted, \
+        f"expected one of {accepted}, got {code}: {decoded}"
+    try:
+        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
+    except TimeoutError:
+        pytest.xfail(_NO_CLOSE_DEVIATION)

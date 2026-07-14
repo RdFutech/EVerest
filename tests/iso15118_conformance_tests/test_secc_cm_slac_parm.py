@@ -39,6 +39,14 @@ TT_MATCH_RESPONSE_S = Defs.TT_MATCH_RESPONSE_MS / 1000.0
 # (CmSlacParm_004/005/006). Kept tight -- these are already long tests.
 SLAC_INIT_DWELL_S = pics.SUT_TT_EVSE_SLAC_INIT_MS / 1000.0 + 2.0
 
+# par_SECC_waitForPlugin (Annex A) is 600 s; not SIL-practical. CmSlacParm_008/009
+# substitute a SHORT CP State A idle dwell for the "sleep until plug-in" precondition
+# and then drive the wakeup-by-plug-in as a normal CP State B entry. EVerest
+# EvseManager/EvseSlac have no distinct sleep/wake-on-plugin mode, so a re-plug is a
+# normal StateB entry and the SUT must answer the post-wakeup CM_SLAC_PARM.REQ with a
+# valid CM_SLAC_PARM.CNF exactly as in CmSlacParm_001.
+WAIT_FOR_PLUGIN_DWELL_S = 2.0
+
 
 def _assert_valid_parm_cnf(ev, cnf, ev_mac, run_id):
     assert cnf is not None, "no CM_SLAC_PARM.CNF received"
@@ -202,20 +210,28 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_007(conformance_ev):
 # goes to sleep after dwelling par_SECC_waitForPlugin = 600 s in CP State A and
 # then wakes on plug-in). This SUT/rig does not implement that sleep/wake mode
 # (SUT_PICS["wait_for_plugin"] = False): the EVerest EvseManager/EvseSlac have no
-# sleep state, so there is no distinct "wakeup by plug-in" behaviour to observe
-# (a re-plug is just a normal StateB entry, already covered by CmSlacParm_001),
-# and the 600 s par_SECC_waitForPlugin dwell the TB prescribes is not SIL-practical.
-# Kept skipped (genuinely unrunnable), NOT RUN rows in the report.
+# sleep state. Rather than a NOT-RUN skip, both TCs are RUN: the 600 s idle sleep
+# is substituted by a short CP State A dwell (WAIT_FOR_PLUGIN_DWELL_S), then the
+# wakeup-by-plug-in is driven as a normal CP State B entry and the SUT is required
+# to answer the post-wakeup CM_SLAC_PARM.REQ with a valid CM_SLAC_PARM.CNF (a
+# re-plug is a normal StateB entry, exactly as CmSlacParm_001). If the SUT did not
+# answer after the plug-in, the assertion in _assert_valid_parm_cnf fails honestly.
 # ---------------------------------------------------------------------------
-_WAIT_FOR_PLUGIN_NA = (
-    "requires par_SECC_waitForPlugin (SUT sleeps after 600 s in CP State A, then "
-    "wakes on plug-in); SUT_PICS wait_for_plugin=False -- EVerest EvseManager/"
-    "EvseSlac have no sleep/wake-on-plugin mode, so there is no wakeup-by-plugin "
-    "behaviour distinct from a normal plug-in (CmSlacParm_001) to observe, and the "
-    "600 s par_SECC_waitForPlugin dwell is not SIL-practical")
+async def _wait_for_plugin_then_parm(ev):
+    """Shared body for CmSlacParm_008/009: hold CP State A (idle) for a short dwell
+    -- standing in for the 600 s par_SECC_waitForPlugin sleep, which is not
+    SIL-practical -- then plug in (CP State B = wakeup-by-plug-in) and assert the
+    SUT answers the CM_SLAC_PARM.REQ with a valid CM_SLAC_PARM.CNF."""
+    # Precondition: SUT idle in CP State A (the "sleep" phase; here a short dwell).
+    await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+    await ev.set_cp_state("A")
+    await asyncio.sleep(WAIT_FOR_PLUGIN_DWELL_S)
+    # Wakeup by plug-in: normal CP State B entry (plug_in waits for MATCHING + the
+    # 5% HLC duty), then the CM_SLAC_PARM handshake, as in CmSlacParm_001.
+    await _run_cm_slac_parm(ev, cp_state="B")
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_parm_008():
+async def test_tc_secc_cmn_vtb_cm_slac_parm_008(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacParm_008.
 
     Test objective: Test System executes GoodCase procedure and stays for
@@ -227,10 +243,10 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_008():
     that a CM_SLAC_PARM.CNF message with the current runID, EV MAC and all
     additional valid parameters is sent by the SUT after wakeup by plug-in.
     """
-    pics.skip_not_applicable(_WAIT_FOR_PLUGIN_NA)
+    await _wait_for_plugin_then_parm(conformance_ev)
 
 
-async def test_tc_secc_cmn_vtb_cm_slac_parm_009():
+async def test_tc_secc_cmn_vtb_cm_slac_parm_009(conformance_ev):
     """TC_SECC_CMN_VTB_CmSlacParm_009.
 
     Test objective: Test System executes GoodCase procedure and stays for
@@ -243,8 +259,12 @@ async def test_tc_secc_cmn_vtb_cm_slac_parm_009():
     then checks that a CM_SLAC_PARM.CNF message with the current runID, EV MAC
     and all additional valid parameters is sent by the SUT after wakeup by
     plug-in.
+
+    _run_cm_slac_parm gates on the 5% HLC duty (plug_in waits for it) before
+    sending the single CM_SLAC_PARM.REQ, matching this TC's "wait for 5% duty
+    cycle, then send one REQ" wording.
     """
-    pics.skip_not_applicable(_WAIT_FOR_PLUGIN_NA)
+    await _wait_for_plugin_then_parm(conformance_ev)
 
 
 # ---------------------------------------------------------------------------

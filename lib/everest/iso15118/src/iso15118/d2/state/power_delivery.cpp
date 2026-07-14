@@ -112,19 +112,21 @@ Result PowerDelivery::feed(Event ev) {
         } else if (const auto* stop = m_ctx.get_control_event<d20::StopCharging>();
                    stop and static_cast<bool>(*stop)) {
             m_ctx.charger_stop_requested = true;
-        } else if (const auto* closed = m_ctx.get_control_event<d20::ClosedContactor>();
-                   closed and static_cast<bool>(*closed) and saved_ac_start_req.has_value()) {
-            m_ctx.stop_timeout(d20::TimeoutType::CONTACTOR);
-            const auto res = handle_request(saved_ac_start_req.value(), m_ctx.get_session_id(), false,
-                                            m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done,
-                                            m_ctx.charger_stop_requested, m_ctx.sa_schedule_list);
-            saved_ac_start_req.reset();
-            m_ctx.respond(res);
-            if (res.response_code >= dt::ResponseCode::FAILED) {
-                m_ctx.session_stopped = true;
-                return {};
+        } else if (const auto* closed = m_ctx.get_control_event<d20::ClosedContactor>()) {
+            m_ctx.ac_contactor_closed = static_cast<bool>(*closed);
+            if (m_ctx.ac_contactor_closed and saved_ac_start_req.has_value()) {
+                m_ctx.stop_timeout(d20::TimeoutType::CONTACTOR);
+                const auto res = handle_request(saved_ac_start_req.value(), m_ctx.get_session_id(), false,
+                                                m_ctx.sa_schedule_tuple_id, m_ctx.cable_check_done,
+                                                m_ctx.charger_stop_requested, m_ctx.sa_schedule_list);
+                saved_ac_start_req.reset();
+                m_ctx.respond(res);
+                if (res.response_code >= dt::ResponseCode::FAILED) {
+                    m_ctx.session_stopped = true;
+                    return {};
+                }
+                return m_ctx.create_state<ChargingStatus>();
             }
-            return m_ctx.create_state<ChargingStatus>();
         }
         return {};
     }
@@ -175,6 +177,19 @@ Result PowerDelivery::feed(Event ev) {
         m_ctx.feedback.signal(session::feedback::Signal::SETUP_FINISHED);
 
         if (not is_dc) {
+            if (m_ctx.ac_contactor_closed) {
+                // Resuming after a renegotiation: the contactor never re-opened, so no fresh
+                // ClosedContactor confirmation will arrive. Respond OK immediately.
+                const auto res = handle_request(*req, m_ctx.get_session_id(), false, m_ctx.sa_schedule_tuple_id,
+                                                m_ctx.cable_check_done, m_ctx.charger_stop_requested,
+                                                m_ctx.sa_schedule_list);
+                m_ctx.respond(res);
+                if (res.response_code >= dt::ResponseCode::FAILED) {
+                    m_ctx.session_stopped = true;
+                    return {};
+                }
+                return m_ctx.create_state<ChargingStatus>();
+            }
             // AC: close the contactor first, respond once it is confirmed closed.
             saved_ac_start_req = *req;
             m_ctx.feedback.signal(session::feedback::Signal::AC_CLOSE_CONTACTOR);
@@ -221,6 +236,7 @@ Result PowerDelivery::feed(Event ev) {
         m_ctx.feedback.signal(session::feedback::Signal::DC_OPEN_CONTACTOR);
         return m_ctx.create_state<WeldingDetection>();
     }
+    m_ctx.ac_contactor_closed = false;
     m_ctx.feedback.signal(session::feedback::Signal::AC_OPEN_CONTACTOR);
     return m_ctx.create_state<SessionStop>();
 }

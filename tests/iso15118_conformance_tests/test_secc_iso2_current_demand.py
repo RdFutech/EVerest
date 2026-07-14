@@ -13,16 +13,35 @@ All 9 CurrentDemand TCs are DC-only; the precondition is PowerDelivery(Start)
 paths (DC_001/006/008) draw current from the DCSupplySimulator and expect
 CurrentDemandRes OK with the present voltage/current, limit-achieved flags,
 EVSEID and SAScheduleTupleID. DC_002/007/009 are the pnC/ReceiptRequired twins of
-the happy paths and are N/A for this eIM SUT. The negatives cover sequence error
-(DC_003), unknown session (DC_004) and a sequence timeout (DC_005).
+the happy paths: each boots the SUT with config-test-conformance-pnc.yaml and
+ev_receipt_required=true (via _ReceiptRequiredStrategy), runs a full PnC DC
+session into the CurrentDemand loop, and asserts the SUT sets ReceiptRequired=true
+in a CurrentDemandRes(OK) -- no NOT-RUN skips; if the SUT never requests a receipt
+the TC fails honestly. The negatives cover sequence error (DC_003), unknown
+session (DC_004) and a sequence timeout (DC_005).
 """
 
 import pytest
 
+from copy import deepcopy
+
 from everest.testing.core_utils.common import Requirement
 
-from harness import pics
+from everest.testing.core_utils._configuration.everest_configuration_strategies.everest_configuration_strategy import \
+    EverestConfigAdjustmentStrategy
+
 from harness.v2g import ConnectionClosed, pv_value
+
+
+class _ReceiptRequiredStrategy(EverestConfigAdjustmentStrategy):
+    """Set EvseManager's ev_receipt_required=true so the SUT requests a signed MeteringReceipt
+    (ReceiptRequired in the charge loop). Only effective for PnC/Contract sessions."""
+
+    def adjust_everest_configuration(self, everest_config: dict) -> dict:
+        cfg = deepcopy(everest_config)
+        cfg["active_modules"]["connector_1"]["config_module"]["ev_receipt_required"] = True
+        return cfg
+
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -58,17 +77,27 @@ _NO_CLOSE_DEVIATION = (
     "open past par_CMN_TCP_Connection_Termination_Timeout (5 s); the -4 ATS "
     "expects the session to be terminated. Observed on the EvseV2G stack (same "
     "finding as the wave-3/4 negative cases).")
-_PNC_NOTE = (
-    "pnC + ReceiptRequired=true twin of the happy path: needs "
-    "PICS_CMN_CMN_IdentificationMode=pnC and the SUT to request a metering "
-    "receipt. This is an eIM free-service SUT (identification_mode=eIM) that "
-    "never sets ReceiptRequired -- not applicable.")
 
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
-            "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+        pytest.fail("exi_codec_bridge unavailable (build the exi_codec_bridge target): "
+                    "the CurrentDemand TCs need it to encode/decode the V2G messages.")
+
+
+async def _drive_to_receipt(ev, pki, loops=5):
+    """Run a full Plug-and-Charge DC session to the CurrentDemand loop and wait until the SUT
+    sets ReceiptRequired=true in a CurrentDemandRes. Returns (last_decoded_res, n_loops). Fails
+    honestly if the SUT never requests a receipt (rather than skipping)."""
+    await ev.good_case(up_to="power_delivery_start", tls=True,
+                       tls_root=pki.v2g_root_pem, pnc=True, pki=pki)
+    decoded, _latency, n_loops, receipt_seen = await ev.current_demand_loop(loops=loops)
+    assert receipt_seen, (
+        f"SUT did not set ReceiptRequired in any of {n_loops} CurrentDemandRes -- the pnC "
+        "ReceiptRequired twin cannot be exercised. Requires PnC (Contract) + EvseManager "
+        "ev_receipt_required=true; Evse15118D20 threads it into the session config and sets "
+        "ReceiptRequired, EvseV2G honours it when the Contract payment option is selected.")
+    return decoded, n_loops
 
 
 def _assert_current_demand_ok(ev, decoded, latency):
@@ -152,33 +181,74 @@ async def test_tc_secc_dc_vtb_current_demand_008(conformance_ev):
 
 
 # ---------------------------------------------------------------------------
-# DC 002, 007, 009 -- pnC / ReceiptRequired twins (N/A on this eIM SUT)
+# DC 002, 007, 009 -- pnC / ReceiptRequired twins (PnC + ev_receipt_required)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_dc_vtb_current_demand_002():
+# These boot the DC SUT with the PnC config and ev_receipt_required=true so the
+# SUT sets ReceiptRequired in the CurrentDemand loop. They ATTEMPT the case (no
+# NOT-RUN skip): _drive_to_receipt fails honestly if no receipt is requested.
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+@pytest.mark.everest_config_adaptions(_ReceiptRequiredStrategy())
+async def test_tc_secc_dc_vtb_current_demand_002(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_CurrentDemand_002.
 
     Test objective: as _001 but pnC with ReceiptRequired true -> CurrentDemandRes
     OK, ReceiptRequired true. N/A on this eIM free-service SUT.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    decoded, _ = await _drive_to_receipt(ev, pki)
+    # _drive_to_receipt has already asserted a CurrentDemandRes(OK) carried
+    # ReceiptRequired=true (the pnC twin objective). Confirm the loop stayed
+    # healthy on the last response too.
+    assert decoded.get("name") == "CurrentDemandRes", \
+        f"expected CurrentDemandRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected CurrentDemandRes OK, got {decoded['msg']['ResponseCode']}: {decoded}"
 
 
-async def test_tc_secc_dc_vtb_current_demand_007():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+@pytest.mark.everest_config_adaptions(_ReceiptRequiredStrategy())
+async def test_tc_secc_dc_vtb_current_demand_007(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_CurrentDemand_007.
 
     Test objective: as _006 (MeterInfo) but pnC with ReceiptRequired true. N/A on
     this eIM free-service SUT.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    decoded, _ = await _drive_to_receipt(ev, pki)
+    assert decoded.get("name") == "CurrentDemandRes", \
+        f"expected CurrentDemandRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected CurrentDemandRes OK, got {decoded['msg']['ResponseCode']}: {decoded}"
+    # MeterInfo is PIXIT-driven and optional in CurrentDemandRes; record the
+    # MeterReading (a plain Wh counter in ISO 15118-2) when the SUT provides it
+    # (its presence is not asserted on this free-service SUT).
+    meter_info = decoded["msg"].get("MeterInfo") or {}
+    reading = meter_info.get("MeterReading")
+    if isinstance(reading, (int, float)):
+        ev.record_value("CurrentDemand MeterReading", reading, "Wh")
 
 
-async def test_tc_secc_dc_vtb_current_demand_009():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+@pytest.mark.everest_config_adaptions(_ReceiptRequiredStrategy())
+async def test_tc_secc_dc_vtb_current_demand_009(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_CurrentDemand_009.
 
     Test objective: as _008 (MeterInfo incl MeterReading) but pnC with
     ReceiptRequired true. N/A on this eIM free-service SUT.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    decoded, _ = await _drive_to_receipt(ev, pki)
+    assert decoded.get("name") == "CurrentDemandRes", \
+        f"expected CurrentDemandRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected CurrentDemandRes OK, got {decoded['msg']['ResponseCode']}: {decoded}"
+    meter_info = decoded["msg"].get("MeterInfo")
+    if meter_info and "MeterReading" in meter_info:
+        ev.record_value("CurrentDemand MeterReading",
+                        pv_value(meter_info["MeterReading"]), "Wh")
 
 
 # ---------------------------------------------------------------------------

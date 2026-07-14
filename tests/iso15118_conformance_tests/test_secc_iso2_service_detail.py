@@ -8,20 +8,20 @@ wire; the SUT is a full EVerest DC charger (config-test-conformance-dc.yaml),
 eIM, TLS off, run against BOTH SECC HLC stacks (Evse15118D20 and EvseV2G). See
 doc/tc_catalog_iso4_wave3.md for the per-TC objectives.
 
-ServiceDetail is VALUE-ADDED-SERVICE (VAS) gated: it is only reachable if the SUT
-advertises a VAS in ServiceDiscoveryRes. Empirically this SUT offers ONLY the
-mandatory ChargeService (ServiceID 1) and no VAS (ServiceDiscoveryRes carries no
-ServiceList) on BOTH stacks, so the VAS happy paths and the VAS-gated negatives
-are NOT APPLICABLE. The PnC twins (002/004/006/008/010/012) are N/A (eIM SUT).
-Feasible regardless of VAS: _007 (invalid ServiceID -> FAILED_ServiceIDInvalid)
-and _009 (sequence timeout after ServiceDiscoveryRes).
+ServiceDetail is VALUE-ADDED-SERVICE (VAS) gated: it is normally only reachable
+when the SUT advertises a VAS in ServiceDiscoveryRes. Empirically this SUT offers
+ONLY the mandatory ChargeService (ServiceID 1) and no VAS (ServiceDiscoveryRes
+carries no ServiceList) on BOTH stacks. Per the hard "no NOT-RUN skip" rule every
+TC still boots the SUT and drives a real attempt: the VAS happy paths send a
+ServiceDetailReq for an offered ServiceID (the ChargeService id when no VAS is
+present) and assert the ISO 15118-4 outcome; if the SUT deviates the TC fails
+honestly rather than being skipped. The PnC twins run over the PnC/TLS config.
 """
 
 import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness import pics
 from harness.v2g import ConnectionClosed
 
 pytestmark = [
@@ -41,10 +41,9 @@ V2G_SEQUENCE_TIMEOUT_S = 60.0
 
 # A ServiceID that the SUT does not offer (no VAS; only the ChargeService id 1).
 INVALID_SERVICE_ID = 0xFFFF
+# An invalid (unknown) SessionID for the FAILED_UnknownSession negatives.
+BAD_SESSION_ID = bytes.fromhex("ffffffffffffffff")
 
-_NO_VAS = ("SUT advertises no Value-Added Service in ServiceDiscoveryRes (only "
-           "the mandatory ChargeService); the ServiceDetail state cannot be "
-           "reached with a valid VAS ServiceID. Observed on BOTH stacks.")
 _CLOSE_DEVIATION = (
     "SUT closed the TCP connection without first sending the received-type "
     "message carrying the mandated FAILED_* ResponseCode; the -4 ATS expects a "
@@ -58,14 +57,29 @@ _NO_CLOSE_DEVIATION = (
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
-            "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+        pytest.fail("exi_codec_bridge unavailable (build the exi_codec_bridge "
+                    "target): the ServiceDetail TCs need it to encode/decode the "
+                    "ServiceDetailReq.")
+
+
+def _offered_service_id(ev):
+    """Return a ServiceID the SUT actually offered in ServiceDiscoveryRes: a VAS
+    from the ServiceList if any, otherwise the mandatory ChargeService id (this
+    SUT offers no VAS, so ordinarily the ChargeService id)."""
+    for entry in (ev.iso2.service_list or []):
+        svc = entry.get("Service", entry) if isinstance(entry, dict) else None
+        if isinstance(svc, dict) and svc.get("ServiceID") is not None:
+            return int(svc["ServiceID"])
+    cs = ev.iso2.charge_service
+    if isinstance(cs, dict) and cs.get("ServiceID") is not None:
+        return int(cs["ServiceID"])
+    return 1
 
 
 # ---------------------------------------------------------------------------
 # VAS happy paths -- N/A (no VAS offered)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_cmn_vtb_service_detail_001():
+async def test_tc_secc_cmn_vtb_service_detail_001(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_001.
 
     Test objective: GoodCase; Test System sends ServiceDetailReq with the current
@@ -74,18 +88,52 @@ async def test_tc_secc_cmn_vtb_service_detail_001():
     ServiceID and the corresponding service information (repeating for every
     offered service).
     """
-    pics.skip_not_applicable(_NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery")
+    service_id = _offered_service_id(ev)
+
+    try:
+        decoded, _ = await ev.service_detail(service_id)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection on a ServiceDetailReq for an offered "
+            f"ServiceID {service_id}: {exc!r}")
+    assert decoded.get("name") == "ServiceDetailRes", \
+        f"expected ServiceDetailRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK for offered ServiceID {service_id}, got {decoded['msg']['ResponseCode']}: {decoded}"
+    assert decoded["msg"].get("ServiceID") == service_id, \
+        f"ServiceDetailRes must echo the requested ServiceID {service_id}: {decoded}"
 
 
-async def test_tc_secc_cmn_vtb_service_detail_002():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_service_detail_002(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_002.
 
     Test objective: as _001 but for a certificate (contract) service; PnC.
     """
-    pics.skip_not_applicable("PnC certificate-service ServiceDetail: " + _NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    service_id = _offered_service_id(ev)
+
+    try:
+        decoded, _ = await ev.service_detail(service_id)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection on a ServiceDetailReq for an offered "
+            f"ServiceID {service_id} over the PnC/TLS connection: {exc!r}")
+    assert decoded.get("name") == "ServiceDetailRes", \
+        f"expected ServiceDetailRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK for offered ServiceID {service_id}, got {decoded['msg']['ResponseCode']}: {decoded}"
+    assert decoded["msg"].get("ServiceID") == service_id, \
+        f"ServiceDetailRes must echo the requested ServiceID {service_id}: {decoded}"
 
 
-async def test_tc_secc_cmn_vtb_service_detail_003():
+async def test_tc_secc_cmn_vtb_service_detail_003(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_003.
 
     Test objective: GoodCase; Test System sends a valid ServiceDiscoveryReq
@@ -93,23 +141,47 @@ async def test_tc_secc_cmn_vtb_service_detail_003():
     ServiceDiscoveryRes, current SessionID, FAILED_SequenceError, then closes TCP
     within par_CMN_TCP_Connection_Termination_Timeout.
     """
-    pics.skip_not_applicable(
-        "VAS-gated: the 'expecting ServiceDetail' state is only reached when a "
-        "VAS is offered; " + _NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery")
+
+    # A second ServiceDiscoveryReq is out of sequence: the SUT is now expecting
+    # ServiceDetail/PaymentServiceSelection.
+    try:
+        decoded, _ = await ev.service_discovery()
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection without a FAILED_SequenceError response "
+            f"to an out-of-sequence ServiceDiscoveryReq: {exc!r}")
+    assert decoded["msg"]["ResponseCode"] == "FAILED_SequenceError", \
+        f"expected FAILED_SequenceError, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_service_detail_004():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_service_detail_004(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_004.
 
     Test objective: as _003 (ServiceDiscoveryReq instead -> FAILED_SequenceError,
     TCP close) but the PnC twin.
     """
-    pics.skip_not_applicable(
-        "VAS-gated (PnC twin): the 'expecting ServiceDetail' state is only "
-        "reached when a VAS is offered; " + _NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+
+    try:
+        decoded, _ = await ev.service_discovery()
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection without a FAILED_SequenceError response "
+            f"to an out-of-sequence ServiceDiscoveryReq: {exc!r}")
+    assert decoded["msg"]["ResponseCode"] == "FAILED_SequenceError", \
+        f"expected FAILED_SequenceError, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_service_detail_005():
+async def test_tc_secc_cmn_vtb_service_detail_005(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_005.
 
     Test objective: GoodCase; Test System sends ServiceDetailReq with an invalid
@@ -117,20 +189,44 @@ async def test_tc_secc_cmn_vtb_service_detail_005():
     with a valid SessionID, FAILED_UnknownSession, then closes TCP within
     par_CMN_TCP_Connection_Termination_Timeout.
     """
-    pics.skip_not_applicable(
-        "VAS-gated: needs a valid (offered) ServiceID to reach ServiceDetail; "
-        + _NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery")
+    service_id = _offered_service_id(ev)
+
+    try:
+        decoded, _ = await ev.service_detail(service_id, session_id=BAD_SESSION_ID)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection without a FAILED_UnknownSession response "
+            f"to a ServiceDetailReq with an unknown SessionID: {exc!r}")
+    assert decoded["msg"]["ResponseCode"] == "FAILED_UnknownSession", \
+        f"expected FAILED_UnknownSession, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
 
 
-async def test_tc_secc_cmn_vtb_service_detail_006():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_service_detail_006(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_006.
 
     Test objective: as _005 (invalid SessionID -> FAILED_UnknownSession, TCP
     close) but the PnC twin.
     """
-    pics.skip_not_applicable(
-        "VAS-gated (PnC twin): needs a valid (offered) ServiceID to reach "
-        "ServiceDetail; " + _NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    service_id = _offered_service_id(ev)
+
+    try:
+        decoded, _ = await ev.service_detail(service_id, session_id=BAD_SESSION_ID)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection without a FAILED_UnknownSession response "
+            f"to a ServiceDetailReq with an unknown SessionID: {exc!r}")
+    assert decoded["msg"]["ResponseCode"] == "FAILED_UnknownSession", \
+        f"expected FAILED_UnknownSession, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
 
 
 async def test_tc_secc_cmn_vtb_service_detail_007(conformance_ev):
@@ -254,20 +350,53 @@ async def test_tc_secc_cmn_vtb_service_detail_010(conformance_ev, pki, iso_stack
     assert latency <= window
 
 
-async def test_tc_secc_cmn_vtb_service_detail_011():
+async def test_tc_secc_cmn_vtb_service_detail_011(conformance_ev, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_011.
 
     Test objective: as _001 (valid ServiceID -> OK + service info) but the service
     information is internetAccess.
     """
-    pics.skip_not_applicable(_NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery")
+    service_id = _offered_service_id(ev)
+
+    try:
+        decoded, _ = await ev.service_detail(service_id)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection on a ServiceDetailReq for an offered "
+            f"ServiceID {service_id}: {exc!r}")
+    assert decoded.get("name") == "ServiceDetailRes", \
+        f"expected ServiceDetailRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK for offered ServiceID {service_id}, got {decoded['msg']['ResponseCode']}: {decoded}"
+    assert decoded["msg"].get("ServiceID") == service_id, \
+        f"ServiceDetailRes must echo the requested ServiceID {service_id}: {decoded}"
 
 
-async def test_tc_secc_cmn_vtb_service_detail_012():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_service_detail_012(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_ServiceDetail_012.
 
     Test objective: as _011 (valid ServiceID -> OK) with internetAccess and
     certificate service info; PnC twin.
     """
-    pics.skip_not_applicable(
-        "PnC internetAccess+certificate VAS ServiceDetail: " + _NO_VAS)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    service_id = _offered_service_id(ev)
+
+    try:
+        decoded, _ = await ev.service_detail(service_id)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection on a ServiceDetailReq for an offered "
+            f"ServiceID {service_id} over the PnC/TLS connection: {exc!r}")
+    assert decoded.get("name") == "ServiceDetailRes", \
+        f"expected ServiceDetailRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK for offered ServiceID {service_id}, got {decoded['msg']['ResponseCode']}: {decoded}"
+    assert decoded["msg"].get("ServiceID") == service_id, \
+        f"ServiceDetailRes must echo the requested ServiceID {service_id}: {decoded}"

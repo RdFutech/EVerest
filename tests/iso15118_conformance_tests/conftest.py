@@ -46,6 +46,53 @@ from harness.exi import ExiCodec, resolve_bridge_binary
 
 logger = logging.getLogger(__name__)
 
+
+# ---------------------------------------------------------------------------
+# --fast: deselect the long-running TCs for quick iteration
+# ---------------------------------------------------------------------------
+# A handful of TCs deliberately wait out the ~60 s V2G_SECC_Sequence_Timeout (or
+# the ~75 s MeteringReceipt no-answer timeout) to observe the SUT closing the
+# TCP connection. They are correct but slow. `--fast` (or -m "not slow")
+# deselects them so a dev run only executes the quick TCs. Detection is by
+# source inspection (no per-file marker upkeep): a test whose body references
+# V2G_SEQUENCE_TIMEOUT_S or a >=70 s wait is auto-tagged `slow`.
+_SLOW_TOKENS = ("V2G_SEQUENCE_TIMEOUT_S", "timeout_s=75", "timeout_s=70")
+
+
+def pytest_addoption(parser):
+    try:
+        parser.addoption("--fast", action="store_true", default=False,
+                         help="Skip the slow V2G-sequence-timeout TCs (quick dev run).")
+    except ValueError:
+        # Option already registered (e.g. by a parent conftest) -- ignore.
+        pass
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "slow: TC that waits out a long V2G timeout (deselected by --fast).")
+
+
+def pytest_collection_modifyitems(config, items):
+    # Auto-tag slow TCs so `-m "not slow"` works too, and deselect them under --fast.
+    slow_items = []
+    for item in items:
+        func = getattr(item, "function", None)
+        if func is None:
+            continue
+        try:
+            src = inspect.getsource(func)
+        except (OSError, TypeError):
+            continue
+        if any(tok in src for tok in _SLOW_TOKENS):
+            item.add_marker(pytest.mark.slow)
+            slow_items.append(item)
+    if config.getoption("--fast") and slow_items:
+        remaining = [it for it in items if it not in slow_items]
+        config.hook.pytest_deselected(items=slow_items)
+        items[:] = remaining
+        logger.info("--fast: deselected %d slow (long-timeout) TCs", len(slow_items))
+
 # The suite runs against two SUT configs, selected per test MODULE via a
 # pytest.mark.everest_core_config(...) marker (everest-testing's core_config
 # fixture honours the closest marker, so each TC file picks its own): the DC

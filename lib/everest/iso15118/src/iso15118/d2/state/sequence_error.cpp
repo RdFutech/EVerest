@@ -7,6 +7,7 @@
 #include <iso15118/message_2/charge_parameter_discovery.hpp>
 #include <iso15118/message_2/charging_status.hpp>
 #include <iso15118/message_2/current_demand.hpp>
+#include <iso15118/message_2/metering_receipt.hpp>
 #include <iso15118/message_2/payment_details.hpp>
 #include <iso15118/message_2/payment_service_selection.hpp>
 #include <iso15118/message_2/power_delivery.hpp>
@@ -125,6 +126,17 @@ void respond_with_code(Context& ctx, const message_2::Variant& received, dt::Res
         res.response_code = code;
         res.evse_id = ctx.session_config.evse_id;
         res.sa_schedule_tuple_id = ctx.sa_schedule_tuple_id;
+        res.ac_evse_status = make_ac_evse_status();
+        ctx.respond(res);
+        return;
+    }
+    case message_2::Type::MeteringReceiptReq: {
+        message_2::MeteringReceiptResponse res;
+        res.header.session_id = session_id;
+        res.response_code = code;
+        // MeteringReceiptRes carries an optional EVSEStatus; the AC status is schema-valid for both
+        // energy-transfer modes. Without this case reject_unknown_session / respond_sequence_error would
+        // set session_stopped but stage no response, so the SECC would close without the FAILED_* answer.
         res.ac_evse_status = make_ac_evse_status();
         ctx.respond(res);
         return;

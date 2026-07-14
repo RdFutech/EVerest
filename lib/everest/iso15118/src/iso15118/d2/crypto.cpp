@@ -15,6 +15,7 @@
 #include <cbv2g/iso_2/iso2_msgDefEncoder.h>
 
 #include <openssl/ec.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/sha.h>
@@ -76,6 +77,11 @@ bool ecdsa_verify(EVP_PKEY* pkey, const uint8_t* sig_rs, std::size_t sig_len,
     }
     EVP_PKEY_CTX_free(ctx);
     OPENSSL_free(der);
+    // A failed EVP_PKEY_verify pushes an entry onto OpenSSL's thread-local error queue. Left
+    // uncleared it poisons the next OpenSSL call on this thread -- the TLS SSL_read/SSL_write that
+    // should carry the FAILED_* response then aborts ("SSL_read_ex ... ECDSA verify"), so the SECC
+    // drops the connection instead of answering. Clear the queue on every exit path.
+    ERR_clear_error();
     return ok;
 }
 

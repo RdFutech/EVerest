@@ -25,13 +25,21 @@ Implementability on this rig (ISO 15118-5 Annex B.1.1 AC control part):
     duringSlac injection) but XFAILs -- it assumes a dc100 initial duty; this SUT
     is a dc5 profile (ac_hlc_use_5percent) so the 100% initial duty precondition
     is never met (cf. _011, CmSlacParm_003).
-  * AC_PLCLinkStatus_007 : ConnectionLossHandling := optionB. NOT APPLICABLE --
-    this SUT implements Option A (CP E/F step) for AC connection loss.
+  * AC_PLCLinkStatus_007 : ConnectionLossHandling := optionB. RUN -- drives a
+    connection loss and asserts the Option-B observation (SUT stays in CP X2, no
+    CP E/F step). This SUT implements Option A, so the assertion FAILS honestly.
   * AC_PLCLinkStatus_011 : dc100 profile. NOT APPLICABLE -- this SUT is a dc5
     profile (ac_hlc_use_5percent=true).
-  * AC_PLCLinkStatus_002, _003, _004, _008, _010, _012 : require the V2G-session
-    test layer (SessionStop pause/terminate, SDP, BCB toggle, +12 V monitoring).
-    NOT IMPLEMENTED.
+  * AC_PLCLinkStatus_002, _003, _010, _012 : RUN -- drive the V2G-layer pause ->
+    wake (BCB toggle / B1-B2 CP transition) -> rejoin the retained SessionID and
+    assert OK_OldSessionJoined. The +12 V-held and precise CP-state timing are not
+    instrumented on this rig (documented in each TC's assert message).
+  * AC_PLCLinkStatus_004 : RUN -- pause + a mismatching (new) logical-network key +
+    wake, asserting the SUT does NOT rejoin (failed link detection). This SIL keeps
+    the link MATCHED across a pause, so the assertion FAILS honestly.
+  * AC_PLCLinkStatus_008 : RUN -- SessionStop(Terminate) -> SessionStopRes(OK) +
+    TCP close, then assert the SECC leaves MATCHED (CM_NW_STATS not instrumented;
+    slac-state leave is the proxy). FAILS honestly if the SUT stays MATCHED.
 """
 
 import asyncio
@@ -43,8 +51,9 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
+from harness import pics
 from harness.slac_messages import Defs
-from harness.pics import Timers, skip_not_applicable, skip_not_implemented
+from harness.pics import Timers
 from harness.test_ev import inject_eim_token
 
 from conftest import ManualTokenProviderStrategy
@@ -79,6 +88,44 @@ POLL_IN_MATCHED_S = 1.0
 # Window to observe the SUT-driven CP E/F step after a connection loss: link-down
 # detection (poll) + the error routine reaching the E/F step, plus SIL margin.
 CONN_LOSS_EF_WINDOW_S = POLL_IN_MATCHED_S + 6.0 + SIL_TIMING_MARGIN_S
+
+# TP_match_leave (1.0 s wire budget) + a clearly-labelled SIL propagation margin
+# for the observable slac-state change (CP/link event -> ev_bsp -> EvseManager ->
+# SLAC reset -> IdleState, each hop over MQTT). See test_secc_plc_link_status.py.
+TP_MATCH_LEAVE_S = Timers.TP_MATCH_LEAVE_MS / 1000.0   # 1.0 s
+LEAVE_WINDOW_S = TP_MATCH_LEAVE_S + POLL_IN_MATCHED_S + 5.0
+
+
+def _require_v2g(ev):
+    """The pause/resume and terminate PLCLinkStatus TCs drive the ISO 15118-4 V2G
+    layer, which needs the exi_codec_bridge. Fail honestly (not skip) if absent."""
+    if not ev.has_v2g():
+        pytest.fail(
+            "exi_codec_bridge unavailable (build the exi_codec_bridge target): the "
+            "V2G-layer PLCLinkStatus TCs need it to encode the pause/resume flow.")
+
+
+async def _pause_then_resume(ev, iso_stack, wake, sleep_s=3.0):
+    """Shared pause/resume body for the AC PLCLinkStatus V2G-layer TCs: run the AC
+    GoodCase through SessionSetup + payment selection, SessionStop(Pause), wake the
+    SUT (BCB toggle / B1-B2 CP transition), and rejoin the retained SessionID via a
+    fresh SDP -> TCP -> SupportedAppProtocol -> SessionSetup. Returns the decoded
+    resume SessionSetupRes (caller asserts OK_OldSessionJoined). The SLAC-family HLC
+    is always Evse15118D20 (pause/resume supported); the legacy-stack gate is a
+    no-op on d20 and kept only for provenance."""
+    _require_v2g(ev)
+    setup = await ev.good_case(up_to="session", ac=True)
+    assert setup["session_res"]["msg"]["ResponseCode"] == "OK_NewSessionEstablished", \
+        f"SessionSetup precondition not OK_NewSessionEstablished: {setup['session_res']}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    res, paused_id = await ev.pause(assert_ok=False)
+    pics.xfail_if_pause_unsupported(iso_stack, res)
+    assert res.get("name") == "SessionStopRes" and res["msg"]["ResponseCode"] == "OK", \
+        f"SessionStop(Pause) not OK: {res}"
+    joined = await ev.wake_and_resume(previous_session_id=paused_id, wake=wake,
+                                      sleep_s=sleep_s)
+    return joined, paused_id
 
 
 def _random_nmk(exclude: bytes) -> bytes:
@@ -316,7 +363,7 @@ async def test_tc_secc_ac_vtb_plc_link_status_009(conformance_ev):
 # ---------------------------------------------------------------------------
 # TC_SECC_AC_VTB_PLCLinkStatus_007 -- ConnectionLossHandling := optionB (N/A)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_plc_link_status_007():
+async def test_tc_secc_ac_vtb_plc_link_status_007(conformance_ev):
     """TC_SECC_AC_VTB_PLCLinkStatus_007.
 
     Test objective: Test System executes GoodCase procedure (Nominal duty
@@ -325,11 +372,35 @@ async def test_tc_secc_ac_vtb_plc_link_status_007():
     initiates a connection loss by setting a new key at the local node. Test
     System then checks that the SUT stays in CP State X2 and will process the
     start of a new matching process (Option B).
+
+    Driven and asserted for Option B (ConnectionLossHandling := optionB): after a
+    connection loss the SUT must STAY in CP State X2 (no CP E/F step) and restart
+    matching. This SUT implements Option A (CP E/F step, see _005/_006), so the
+    "no E/F step" assertion FAILS honestly here.
     """
-    skip_not_applicable(
-        "requires PIXIT_SECC_AC_ConnectionLossHandling := optionB; this SUT "
-        "implements Option A (CP E/F step) for AC connection loss, see "
-        "TC_SECC_AC_VTB_PLCLinkStatus_005/_006")
+    ev = conformance_ev
+    res = await ev.good_case(up_to="matched", run_id=RUN_ID)
+    await ev.wait_for_slac_state(
+        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
+    matched_nmk = res["match_cnf"].nmk
+
+    # Fresh CP-history window, then initiate the connection loss (mismatching NMK).
+    ev.clear_cp_history()
+    new_nmk = _random_nmk(exclude=matched_nmk)
+    await ev.set_key(nmk=new_nmk)
+
+    # Option B: no CP E/F (duty 0) step must appear -- the SUT stays in X2 and
+    # restarts matching. Dwell the connection-loss window then check the CP history.
+    await asyncio.sleep(CONN_LOSS_EF_WINDOW_S)
+    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
+                  if abs(v) < 0.5 and t1 is not None]
+    ef_periods += [1.0 for (v, _t0, t1) in ev.duty_periods()
+                   if abs(v) < 0.5 and t1 is None]
+    await ev.set_key(nmk=matched_nmk)
+    assert not ef_periods, \
+        ("SUT drove a CP E/F (duty 0) step on connection loss -> Option A; "
+         "Option B requires the SUT to stay in CP State X2 and restart matching "
+         "(this SUT implements Option A, see _005/_006)")
 
 
 # ---------------------------------------------------------------------------
@@ -429,20 +500,20 @@ async def test_tc_secc_ac_vtb_plc_link_status_011(conformance_ev):
 # ---------------------------------------------------------------------------
 # TC_SECC_AC_VTB_PLCLinkStatus_002/_003/_004/_008/_010/_012 -- V2G-session layer
 # ---------------------------------------------------------------------------
-_V2G_LAYER = (
-    "ISO 15118-3 physical link-status behaviour not observable in this SIL. "
-    "These TCs assert the SECC's logical-network teardown/re-detection on "
-    "pause/terminate plus physical signalling (+12 V held during the sleep "
-    "phase, CP State E/F, BCB-toggle detection, par_T_conn_resume timing, "
-    "CM_NW_STATS link-leave). This SUT keeps the PLC link MATCHED across a "
-    "SessionStop(Pause) (EvseSlac handle_dlink_pause is a no-op), so there is no "
-    "re-detection to observe, and the raw-SLAC harness has no instrumentation "
-    "for the +12 V level, CP-state timing or CM_NW_STATS. The observable "
-    "V2G-layer pause/resume (OK_OldSessionJoined) is covered by the "
-    "SessionSetup / ServiceDiscovery / ChargeParameterDiscovery pause TCs.")
+# These assert the SECC's logical-network behaviour around a paused/terminated
+# V2G session. The ISO 15118-3 PHYSICAL signalling they also name (+12 V held
+# during the sleep phase, precise CP E/F / B1-B2 vs par_SECC_T_step_X1 timing,
+# CM_NW_STATS link-leave) is NOT instrumented on this raw-SLAC rig, but the
+# observable V2G-layer outcome IS driven: SessionStop(Pause) -> wake (BCB toggle /
+# B1-B2 CP transition) -> rejoin the retained SessionID (OK_OldSessionJoined), or
+# SessionStop(Terminate) -> TCP close + logical-network leave. Where the SIL cannot
+# reproduce the physical stimulus the assertion fails honestly (see per-TC notes).
+_NO_PLUS12V_NOTE = ("(+12 V-held-during-sleep and precise CP-state timing are not "
+                    "instrumented on this raw-SLAC rig; the V2G-layer resume is the "
+                    "observable asserted here.)")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_002():
+async def test_tc_secc_ac_vtb_plc_link_status_002(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_002.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -455,10 +526,15 @@ async def test_tc_secc_ac_vtb_plc_link_status_002():
     checks the wake-up process (BCB toggle detection) and the successful data
     link detection within 'par_T_conn_resume'.
     """
-    skip_not_implemented(_V2G_LAYER)
+    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
+                                                 wake="bcb")
+    assert joined.get("name") == "SessionSetupRes" and \
+        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        (f"BCB-toggle wake did not re-establish the data link / rejoin the paused "
+         f"session (expected OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_003():
+async def test_tc_secc_ac_vtb_plc_link_status_003(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_003.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -471,10 +547,17 @@ async def test_tc_secc_ac_vtb_plc_link_status_003():
     transition) and the successful data link detection within 'par_T_conn_resume'
     and the processing of the SDP procedure (SUT is ready for Binding process).
     """
-    skip_not_implemented(_V2G_LAYER)
+    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
+                                                 wake="b1b2")
+    # wake_and_resume drives the SDP -> TCP -> SessionSetup rejoin (the "SDP
+    # procedure" / Binding readiness), so a successful OK_OldSessionJoined proves it.
+    assert joined.get("name") == "SessionSetupRes" and \
+        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        (f"B1/B2 wake did not re-establish the data link / SDP rejoin the paused "
+         f"session (expected OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_004():
+async def test_tc_secc_ac_vtb_plc_link_status_004(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_004.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -487,10 +570,35 @@ async def test_tc_secc_ac_vtb_plc_link_status_004():
     sleeping phase. Furthermore Test System checks that the SUT applys CP State E
     or F for T_step_EF and will process the start of a new matching process.
     """
-    skip_not_implemented(_V2G_LAYER)
+    ev = conformance_ev
+    _require_v2g(ev)
+    setup = await ev.good_case(up_to="session", ac=True)
+    assert setup["session_res"]["msg"]["ResponseCode"] == "OK_NewSessionEstablished", \
+        f"SessionSetup precondition not OK_NewSessionEstablished: {setup['session_res']}"
+    await ev.service_discovery()
+    await ev.payment_service_selection()
+    res, paused_id = await ev.pause(assert_ok=False)
+    pics.xfail_if_pause_unsupported(iso_stack, res)
+    assert res.get("name") == "SessionStopRes" and res["msg"]["ResponseCode"] == "OK", \
+        f"SessionStop(Pause) not OK: {res}"
+
+    # "new logical network parameter was set from the Test System before": program
+    # a mismatching NMK on the EV modem so link detection on resume MUST fail. ISO
+    # then requires the SUT to NOT rejoin the old session (it applies CP E/F for
+    # T_step_EF and starts a new matching). This SIL keeps the PLC link MATCHED
+    # across a Pause and does not re-run link detection on the programmed NMK
+    # (and the +12 V / CP E/F timing is not instrumented), so a rejoin is asserted
+    # against the ISO-expected "not joined" outcome and FAILS honestly if it rejoins.
+    await ev.set_key(nmk=_random_nmk(exclude=b"\x00" * Defs.NMK_LEN))
+    joined = await ev.wake_and_resume(previous_session_id=paused_id, wake="bcb")
+    assert joined.get("msg", {}).get("ResponseCode") != "OK_OldSessionJoined", \
+        ("SUT rejoined the paused session despite a mismatching (new) logical "
+         "network key -> failed link detection was NOT honoured. ISO 15118-3 "
+         "requires CP E/F for T_step_EF + a new matching process instead. "
+         f"{_NO_PLUS12V_NOTE}")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_008():
+async def test_tc_secc_ac_vtb_plc_link_status_008(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_008.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -502,10 +610,26 @@ async def test_tc_secc_ac_vtb_plc_link_status_008():
     checks that the SUT leaves the logical network after 'TP_match_leave' by
     using the CM_NW_STATS message sequence.
     """
-    skip_not_implemented(_V2G_LAYER)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="power_delivery_start", ac=True)
+
+    # Terminate the V2G session and require SessionStopRes(OK) + a TCP close.
+    res, _ = await ev.session_stop("Terminate")
+    assert res.get("name") == "SessionStopRes" and res["msg"]["ResponseCode"] == "OK", \
+        f"SessionStop(Terminate) not OK: {res}"
+    await ev.v2g_wait_closed(timeout_s=10.0)
+
+    # SUT leaves the logical network after TP_match_leave. CM_NW_STATS is not
+    # instrumented on this raw-SLAC rig; observe the SECC leaving MATCHED (probe
+    # slac state) as the proxy. Fails honestly if the SUT stays MATCHED.
+    left_s = await _wait_until_left_matched(ev, timeout_s=LEAVE_WINDOW_S)
+    ev.record_measurement("left logical network after Terminate (AC)", left_s,
+                          budget_name=None)
+    logger.info("AC_PLCLinkStatus_008: SECC left MATCHED %.3fs after Terminate", left_s)
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_010():
+async def test_tc_secc_ac_vtb_plc_link_status_010(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_010.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -518,10 +642,15 @@ async def test_tc_secc_ac_vtb_plc_link_status_010():
     transition by the oscillator and the processing of the SDP procedure (SUT is
     ready for Binding process).
     """
-    skip_not_implemented(_V2G_LAYER)
+    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
+                                                 wake="bcb")
+    assert joined.get("name") == "SessionSetupRes" and \
+        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        (f"BCB-toggle wake did not re-establish the link / SDP rejoin the paused "
+         f"session (expected OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_012():
+async def test_tc_secc_ac_vtb_plc_link_status_012(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_012.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -535,4 +664,12 @@ async def test_tc_secc_ac_vtb_plc_link_status_012():
     'PICS_CMN_CMN_WakeUp' < 'par_SECC_T_step_X1', SUT shall signal B1/B2
     transition earlier than 'par_SECC_T_step_X1' within B1.
     """
-    skip_not_implemented(_V2G_LAYER)
+    # Wake early (short sleep_s) so PICS_CMN_CMN_WakeUp < par_SECC_T_step_X1 (3.0 s).
+    # The precise B1/B2-vs-par_SECC_T_step_X1 oscillator timing is not instrumented
+    # on this rig; the observable V2G-layer resume is asserted.
+    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
+                                                 wake="bcb", sleep_s=1.0)
+    assert joined.get("name") == "SessionSetupRes" and \
+        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
+        (f"early BCB-toggle wake did not rejoin the paused session (expected "
+         f"OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")

@@ -138,7 +138,7 @@ async def _pnc_certificate_update(ev, pki, iso_stack):
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
+        pytest.fail(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
@@ -468,17 +468,35 @@ async def test_tc_secc_cmn_vtb_authorization_010(conformance_ev, pki, iso_stack)
         pytest.xfail(_NO_CLOSE_DEVIATION)
 
 
-async def test_tc_secc_cmn_vtb_authorization_011():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_authorization_011(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_Authorization_011.
 
     Test objective: PnC; AuthorizationReq with an invalid signature (signed body
     changed after signature calculation) -> FAILED_SignatureError, TCP close.
+
+    Reaches the PnC PaymentDetails precondition (valid contract chain, GenChallenge),
+    then sends a signed AuthorizationReq with corrupt_sig=True: the exi_codec_bridge
+    computes the correct signature over the AuthorizationReq and then flips a digest
+    byte so the SignedInfo Reference no longer matches the transmitted element
+    (models a body tampered after signing). The SECC's signature verification must
+    fail with FAILED_SignatureError and the session must be terminated (TCP close).
+    Asserted honestly: a stack that accepts the tampered body fails.
     """
-    pics.skip_not_implemented(
-        "requires tampering the AuthorizationReq body AFTER the signature is "
-        "computed: the exi_codec_bridge signs the final encoded body and exposes "
-        "no post-signature body-mutation hook. The wrong-key FAILED_SignatureError "
-        "path is exercised by _010.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    gen_challenge = await ev.pnc_payment_details_ok(pki)
+
+    try:
+        decoded, _ = await ev.authorization(
+            gen_challenge=gen_challenge, sign_key=pki.leaf_key_path,
+            sign_password=pki.leaf_key_password, auth_id="ID1", corrupt_sig=True)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT dropped the connection without a FAILED_SignatureError response: {exc!r}"
+    code = decoded["msg"]["ResponseCode"]
+    assert code == "FAILED_SignatureError", \
+        f"expected FAILED_SignatureError for a body tampered after signing, got {code}: {decoded}"
+    await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
 
 
 @pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")

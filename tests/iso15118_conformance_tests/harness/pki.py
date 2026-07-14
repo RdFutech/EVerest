@@ -104,6 +104,92 @@ class ContractChain:
                 subs.append(p.read_bytes().hex())
         return subs
 
+    # -- expired-cert variants (negative PaymentDetails cases 007/009/010) -
+    # These TCs need a contract chain in which exactly ONE element is expired
+    # (notAfter in the past) while everything else still verifies. We re-mint
+    # the target certificate from the shipped (valid) one, preserving its
+    # subject/issuer/serial/public key/extensions and re-signing it with the
+    # SAME issuing key, but with a validity window entirely in the past. Because
+    # the issuing key and the certified public key are unchanged, the rest of
+    # the chain still verifies against the re-minted cert -- only its validity
+    # check fails, so the SUT must reject on expiry (not on a chain/signature
+    # error). The chain is (leaf-nearest first): LEAF <- MO_SUB_CA2 <- MO_SUB_CA1
+    # <- MO_ROOT_CA. Keys live under client/mo/ (root + sub-CAs + leaf).
+    _MO_KEY_PASSWORD = b"123456"
+    # Deterministic past validity window (both bounds in the past -> expired).
+    _EXPIRED_NOT_BEFORE = (2023, 1, 1)
+    _EXPIRED_NOT_AFTER = (2024, 1, 1)
+
+    def _mo_key_path(self, name: str) -> Path:
+        return self.certs_dir / "client" / "mo" / name
+
+    def _mint_expired_der(self, cert_der: bytes, issuer_key_path: Path) -> bytes:
+        """Re-mint ``cert_der`` (a valid cert) as an expired one: same subject/
+        issuer/serial/public key/extensions, validity window in the past, signed
+        with the issuer's private key. Returns DER. Cached per (serial, issuer)."""
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, load_pem_private_key)
+
+        cache = getattr(self, "_expired_cache", None)
+        if cache is None:
+            cache = self._expired_cache = {}
+        cert = x509.load_der_x509_certificate(cert_der)
+        key = str(issuer_key_path)
+        ck = (cert.serial_number, key)
+        if ck in cache:
+            return cache[ck]
+        issuer_key = load_pem_private_key(
+            Path(issuer_key_path).read_bytes(), self._MO_KEY_PASSWORD)
+        tz = datetime.timezone.utc
+        not_before = datetime.datetime(*self._EXPIRED_NOT_BEFORE, tzinfo=tz)
+        not_after = datetime.datetime(*self._EXPIRED_NOT_AFTER, tzinfo=tz)
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(cert.subject)
+            .issuer_name(cert.issuer)
+            .public_key(cert.public_key())
+            .serial_number(cert.serial_number)
+            .not_valid_before(not_before)
+            .not_valid_after(not_after))
+        for ext in cert.extensions:
+            builder = builder.add_extension(ext.value, ext.critical)
+        expired = builder.sign(issuer_key, cert.signature_hash_algorithm)
+        der = expired.public_bytes(Encoding.DER)
+        cache[ck] = der
+        return der
+
+    @property
+    def expired_leaf_der(self) -> bytes:
+        """MO contract LEAF re-minted with a past validity window (issued by the
+        unchanged, still-valid MO Sub-CA 2). For TC 007."""
+        return self._mint_expired_der(self.leaf_der, self._mo_key_path("MO_SUB_CA2.key"))
+
+    @property
+    def expired_leaf_der_hex(self) -> str:
+        return self.expired_leaf_der.hex()
+
+    @property
+    def sub_ca_der_hex_expired_sub_ca1(self) -> list:
+        """Contract sub-CA chain (leaf-nearest first) with MO Sub-CA 1 expired
+        and MO Sub-CA 2 unchanged (valid). For TC 009. Pair with the valid
+        ``leaf_der_hex``."""
+        sub2 = (self.certs_dir / "ca" / "mo" / "MO_SUB_CA2.der").read_bytes()
+        sub1 = (self.certs_dir / "ca" / "mo" / "MO_SUB_CA1.der").read_bytes()
+        expired_sub1 = self._mint_expired_der(sub1, self._mo_key_path("MO_ROOT_CA.key"))
+        return [sub2.hex(), expired_sub1.hex()]
+
+    @property
+    def sub_ca_der_hex_expired_sub_ca2(self) -> list:
+        """Contract sub-CA chain (leaf-nearest first) with MO Sub-CA 2 expired
+        and MO Sub-CA 1 unchanged (valid). For TC 010. Pair with the valid
+        ``leaf_der_hex``."""
+        sub2 = (self.certs_dir / "ca" / "mo" / "MO_SUB_CA2.der").read_bytes()
+        sub1 = (self.certs_dir / "ca" / "mo" / "MO_SUB_CA1.der").read_bytes()
+        expired_sub2 = self._mint_expired_der(sub2, self._mo_key_path("MO_SUB_CA1.key"))
+        return [expired_sub2.hex(), sub1.hex()]
+
     # -- V2G root (TLS server verification) -------------------------------
     @property
     def v2g_root_pem(self) -> str:

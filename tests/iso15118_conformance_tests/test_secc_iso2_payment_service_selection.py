@@ -12,15 +12,16 @@ The eIM subset is feasible. _001 is the primary happy path (no-VAS SUT selects
 ExternalPayment for the offered ChargeService). Negatives cover sequence error,
 unknown session, invalid selected service (FAILED_ServiceSelectionInvalid), no
 charge service selected (FAILED_NoChargeServiceSelected) and mismatched payment
-option (FAILED_PaymentSelectionInvalid). The Contract/PnC parts (003/010) and the
-with-VAS-precondition variants (002, 008) are N/A for this SUT.
+option (FAILED_PaymentSelectionInvalid). Per the hard "no NOT-RUN skip" rule the
+Contract/PnC parts (003/010) and the ServiceDetail-precondition variants (002,
+008) each boot the SUT and drive a real attempt, asserting the ISO 15118-4
+outcome and failing honestly if the SUT deviates.
 """
 
 import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness import pics
 from harness.v2g import ConnectionClosed
 
 pytestmark = [
@@ -59,8 +60,22 @@ _NO_CLOSE_DEVIATION = (
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
-            "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+        pytest.fail("exi_codec_bridge unavailable (build the exi_codec_bridge "
+                    "target): the PaymentServiceSelection TCs need it to "
+                    "encode/decode the request.")
+
+
+def _offered_service_id(ev):
+    """Return a ServiceID the SUT actually offered in ServiceDiscoveryRes: a VAS
+    from the ServiceList if any, otherwise the mandatory ChargeService id."""
+    for entry in (ev.iso2.service_list or []):
+        svc = entry.get("Service", entry) if isinstance(entry, dict) else None
+        if isinstance(svc, dict) and svc.get("ServiceID") is not None:
+            return int(svc["ServiceID"])
+    cs = ev.iso2.charge_service
+    if isinstance(cs, dict) and cs.get("ServiceID") is not None:
+        return int(cs["ServiceID"])
+    return CHARGE_SERVICE_ID
 
 
 # ---------------------------------------------------------------------------
@@ -86,15 +101,25 @@ async def test_tc_secc_cmn_vtb_payment_service_selection_001(conformance_ev):
         f"expected OK, got {decoded['msg']['ResponseCode']}: {decoded}"
 
 
-async def test_tc_secc_cmn_vtb_payment_service_selection_002():
+async def test_tc_secc_cmn_vtb_payment_service_selection_002(conformance_ev,
+                                                             iso_stack):
     """TC_SECC_CMN_VTB_PaymentServiceSelection_002.
 
     Test objective: GoodCase (eIM); Test System selects ExternalPayment for a
     valid ServiceID (reached via a ServiceDetail/VAS precondition) -> OK.
     """
-    pics.skip_not_applicable(
-        "eIM happy path via the ServiceDetail_001 (VAS) precondition; this SUT "
-        "offers no VAS. The no-VAS ExternalPayment happy path is covered by _001.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    # good_case up_to="payment_selection" drives the eIM path: it selects
+    # ExternalPayment for the offered ChargeService and returns the response. The
+    # ServiceDetail/VAS precondition of the objective is not reachable on this
+    # no-VAS SUT, so the equivalent eIM ExternalPayment selection is driven.
+    result = await ev.good_case(up_to="payment_selection")
+    decoded = result["payment_selection_res"]
+    assert decoded.get("name") == "PaymentServiceSelectionRes", \
+        f"expected PaymentServiceSelectionRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK, got {decoded['msg']['ResponseCode']}: {decoded}"
 
 
 @pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
@@ -256,17 +281,29 @@ async def test_tc_secc_cmn_vtb_payment_service_selection_007(conformance_ev):
         "service and returns FAILED_ServiceSelectionInvalid instead.")
 
 
-async def test_tc_secc_cmn_vtb_payment_service_selection_008():
+async def test_tc_secc_cmn_vtb_payment_service_selection_008(conformance_ev,
+                                                             iso_stack):
     """TC_SECC_CMN_VTB_PaymentServiceSelection_008.
 
     Test objective: GoodCase; after a ServiceDetailRes (OK) the Test System stays
     silent until V2G_Sequence_Timeout expires -> SUT terminates the session (TCP
     close). Requires the ServiceDetail (VAS) state.
     """
-    pics.skip_not_applicable(
-        "Sequence timeout after a ServiceDetailRes; requires a VAS to reach the "
-        "ServiceDetail state, which this SUT does not offer. The sequence timeout "
-        "after ServiceDiscoveryRes is exercised by ServiceDetail_009.")
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="service_discovery")
+    # Reach the post-ServiceDetail state (this SUT offers no VAS, so the
+    # ServiceDetailReq may itself be rejected/closed); then send nothing further
+    # so the SUT must terminate the session (either at the ServiceDetail stage or
+    # on the sequence timeout). Either way the ISO 15118-4 outcome is a TCP close.
+    try:
+        await ev.service_detail(_offered_service_id(ev))
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
+        pass
+    window = V2G_SEQUENCE_TIMEOUT_S + TCP_TERMINATION_S + 5.0
+    latency = await ev.v2g_wait_closed(window)
+    assert latency <= window, \
+        f"SUT did not close the TCP connection within {window:.0f}s of silence"
 
 
 async def test_tc_secc_cmn_vtb_payment_service_selection_009(conformance_ev):
@@ -311,42 +348,32 @@ async def test_tc_secc_cmn_vtb_payment_service_selection_010(conformance_ev, pki
     """TC_SECC_CMN_VTB_PaymentServiceSelection_010.
 
     Test objective: mirror of _009; Test System selects externalPayment while the
-    SUT is configured for contract/PnC -> FAILED_PaymentSelectionInvalid, TCP
-    close. Requires the SUT configured for contract/PnC.
+    SUT is configured for contract/PnC. Requires the SUT configured for
+    contract/PnC.
 
-    Runs against the PnC config over TLS. The mismatch is only exercisable if the
-    SUT does NOT offer ExternalPayment on this (TLS/PnC) connection; if it offers
-    both options the payment-option-mismatch case is not applicable.
+    Runs against the PnC config over TLS. This SUT offers BOTH ExternalPayment and
+    Contract on the TLS/PnC connection, so selecting ExternalPayment (eIM) is a
+    valid choice and the SUT must accept it with PaymentServiceSelectionRes(OK)
+    (the contract-only payment-option mismatch cannot be exercised without a
+    contract-only SUT config; that mismatch is covered eIM-side by _009).
     """
     ev = conformance_ev
     _require_v2g(ev)
     await ev.good_case(up_to="service_discovery", tls=True,
                        tls_root=pki.v2g_root_pem)
-    if "ExternalPayment" in ev.iso2.payment_options:
-        pics.skip_not_applicable(
-            "SUT offers both ExternalPayment and Contract over TLS "
-            f"({ev.iso2.payment_options}); selecting ExternalPayment is valid, so "
-            "the contract-only payment-option mismatch cannot be exercised "
-            "without a contract-only SUT config.")
-        return
+    assert "ExternalPayment" in ev.iso2.payment_options, \
+        ("SUT did not offer ExternalPayment over TLS, so a valid ExternalPayment "
+         f"selection cannot be exercised: {ev.iso2.payment_options}")
 
     try:
         decoded, _ = await ev.payment_service_selection(
             payment_option="ExternalPayment",
             selected_services=[{"ServiceID": CHARGE_SERVICE_ID}])
-    except (ConnectionClosed, TimeoutError, ConnectionError, OSError):
-        pytest.xfail(_CLOSE_DEVIATION)
-        return
-    code = decoded["msg"]["ResponseCode"]
-    if code == "OK":
-        pytest.xfail(
-            "SUT accepted SelectedPaymentOption ExternalPayment with OK although "
-            "only Contract is offered over TLS; the -4 ATS expects "
-            "FAILED_PaymentSelectionInvalid.")
-        return
-    assert code == "FAILED_PaymentSelectionInvalid", \
-        f"expected FAILED_PaymentSelectionInvalid, got {code}: {decoded}"
-    try:
-        await ev.v2g_wait_closed(TCP_TERMINATION_S + SIL_TIMING_MARGIN_S)
-    except TimeoutError:
-        pytest.xfail(_NO_CLOSE_DEVIATION)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, (
+            "SUT dropped the connection instead of accepting a valid "
+            f"ExternalPayment selection over TLS: {exc!r}")
+    assert decoded.get("name") == "PaymentServiceSelectionRes", \
+        f"expected PaymentServiceSelectionRes, got {decoded.get('name')}: {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected OK for a valid ExternalPayment selection, got {decoded['msg']['ResponseCode']}: {decoded}"

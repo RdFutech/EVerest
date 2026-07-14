@@ -18,9 +18,12 @@ and asserts the ATS-expected behaviour:
     a CM_AMP_MAP.CNF. EvseSlac ignores the unhandled MME -> no CNF -> PASSES.
   * _006/_007 : send a valid CM_AMP_MAP.REQ and expect CM_AMP_MAP.CNF. EvseSlac
     does not answer -> xfail.
-  * _001/_008 : additionally require RF/carrier transmission-power (and, for _008,
-    allocatable-carrier bandwidth) MEASUREMENT equipment a SIL rig cannot provide
-    -> kept skipped with that precise reason.
+  * _001 : same CM_AMP_MAP.CNF observation as _006/_007 (valid REQ -> CNF result
+    00) -> xfail (EvseSlac sends no CNF). The additional RF/carrier
+    transmission-power MEASUREMENT is not asserted (no SIL PSD measurement).
+  * _008 : the SDP-layer part IS driven (send the amp-map REQ, then a valid SDP
+    request, assert a valid SDP response); the allocatable-carrier bandwidth RF
+    measurement after the amp-map process is not asserted (no SIL PLC measurement).
 """
 
 import asyncio
@@ -30,7 +33,7 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
-from harness.pics import Timers, skip_not_applicable
+from harness.pics import Timers
 from harness.slac_messages import build_frame
 
 pytestmark = [
@@ -74,7 +77,8 @@ def _amp_map_req_frame(ev, amlen, amdata=b""):
     return build_frame(dst, ev.mac, CM_AMP_MAP_REQ_MMTYPE, payload)
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_001():
+@pytest.mark.xfail(reason=_AMP_MAP_NO_CNF_XFAIL, strict=False)
+async def test_tc_secc_cmn_vtb_cm_amp_map_001(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_001.
 
     Test objective: Test System executes GoodCase procedure, establishes a new
@@ -84,14 +88,22 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_001():
     reduction of the transmission power of the requested carriers will be checked
     with additional equipment.
 
-    Beyond the CM_AMP_MAP support gate, this TC also requires RF/carrier
-    transmission-power measurement equipment ("checked with additional
-    equipment") that a SIL rig does not provide.
+    The observable behaviour (a CM_AMP_MAP.CNF result=00 for a valid REQ) is
+    driven and asserted here exactly as _006/_007. EvseSlac does not implement
+    CM_AMP_MAP -> no CNF -> xfail. The additional RF/carrier transmission-power
+    MEASUREMENT ("checked with additional equipment" -- reduction of the requested
+    carriers' TX power) is not achievable on a SIL rig (no physical PLC PSD
+    measurement) and is not asserted here.
     """
-    skip_not_applicable(
-        "requires RF/carrier transmission-power MEASUREMENT equipment ('checked "
-        "with additional equipment' -- reduction of the requested carriers' TX "
-        "power); not achievable on a SIL rig (no physical PLC PSD measurement)")
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # Valid CM_AMP_MAP.REQ (amLen=2 nibbles at max amplitude); expect a CM_AMP_MAP
+    # .CNF result=00. EvseSlac does not answer -> expect() raises TimeoutError -> xfail.
+    ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))
+    frame, _ = await asyncio.to_thread(
+        ev.link.expect, CM_AMP_MAP_CNF_MMTYPE,
+        TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
+    assert frame is not None
 
 
 @pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
@@ -220,7 +232,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_007(conformance_ev):
     assert frame is not None
 
 
-async def test_tc_secc_cmn_vtb_cm_amp_map_008():
+async def test_tc_secc_cmn_vtb_cm_amp_map_008(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_008.
 
     Test objective: Test System executes GoodCase procedure, initiates an
@@ -229,11 +241,18 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_008():
     SDP response message. Furthermore the usability of the matched bandwidth
     (number of allocatable carriers) will be checked after amplitude map process.
 
-    Beyond the CM_AMP_MAP support gate, this TC also requires SDP-layer exchange
-    plus carrier/bandwidth (allocatable-carrier) RF measurement equipment that a
-    SIL rig does not provide.
+    The SDP-layer observation IS driven here: after the AVLN is up we send the
+    (unhandled, ignored) CM_AMP_MAP.REQ amplitude-map process and then a valid SDP
+    request, asserting the SUT answers with a valid SDP response (endpoint). The
+    additional carrier/bandwidth (allocatable-carrier) RF measurement after the
+    amplitude-map process ("usability of the matched bandwidth") requires physical
+    PLC measurement a SIL rig cannot provide and is not asserted.
     """
-    skip_not_applicable(
-        "requires carrier/bandwidth (allocatable-carrier) RF MEASUREMENT "
-        "equipment after the amplitude-map process ('usability of the matched "
-        "bandwidth'); not achievable on a SIL rig (no physical PLC measurement)")
+    ev = conformance_ev
+    await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # Initiate the amplitude-map process (SUT ignores CM_AMP_MAP -- see the module
+    # docstring), then send a valid SDP request and require a valid SDP response.
+    ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))
+    sdp = await ev.sdp_discover()
+    assert sdp is not None and getattr(sdp, "addr", None) and getattr(sdp, "port", None), \
+        f"SUT did not answer the SDP request with a valid endpoint: {sdp!r}"

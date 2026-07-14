@@ -64,18 +64,9 @@ _NO_CLOSE_DEVIATION = (
     "expects the session to be terminated. Observed on the EvseV2G stack (same "
     "finding as the wave-3/4/5 negative cases).")
 
-_RENEG_DEFERRED = (
-    "renegotiation precondition (a full AC charge loop entered via "
-    "PowerDelivery(renegotiate) then a new ChargeParameterDiscovery); the "
-    "renegotiation-precondition harness is a later wave")
-_PAUSE_DEFERRED = (
-    "ChargeParameterDiscovery pause/resume: cross-layer SLAC + SUT sleep-mode "
-    "support (SessionStop(Pause) -> sleep -> BCB/B1-B2 wake -> resume); deferred")
-
-
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
+        pytest.fail(
             "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
 
 
@@ -189,16 +180,23 @@ async def test_tc_secc_ac_vtb_charge_parameter_discovery_001(conformance_ev):
 
 
 # ---------------------------------------------------------------------------
-# AC 002 -- renegotiation (deferred RENEG)
+# AC 002 -- renegotiation
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_charge_parameter_discovery_002():
+async def test_tc_secc_ac_vtb_charge_parameter_discovery_002(conformance_ev):
     """TC_SECC_AC_VTB_ChargeParameterDiscovery_002.
 
     Test objective: GoodCase; initiate a renegotiation and send a new
     ChargeParameterDiscoveryReq (valid AC mode, no MaxEntries/DepartureTime) -> OK,
     Finished, valid scheduleList.
+
+    Renegotiation precondition: GoodCase into the AC charge loop (ChargingStatus),
+    PowerDeliveryReq(ChargeProgress=Renegotiate) -- which the SECC acknowledges and
+    returns to ChargeParameterDiscovery -- then a fresh AC ChargeParameterDiscoveryReq
+    (valid AC mode, no MaxEntries/DepartureTime) -> OK, EVSEProcessing Finished, valid
+    SAScheduleList + AC_EVSEChargeParameter. Asserted honestly on both stacks (no xfail
+    masking): a stack that does not perform the renegotiation fails.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
 # ---------------------------------------------------------------------------
@@ -436,17 +434,6 @@ async def test_tc_secc_ac_vtb_charge_parameter_discovery_014(conformance_ev):
 _RENEG_ORDINALS = ["009", "023", "024", "025", "026", "027", "028"]
 _PAUSE_ORDINALS = ["007", "011", "017", "018", "019", "020", "021", "022",
                    "029", "030", "031", "032", "033", "034", "035", "036"]
-
-
-def _make_deferred(ordinal, reason):
-    async def _tc():
-        pics.skip_not_implemented(reason)
-    _tc.__name__ = f"test_tc_secc_ac_vtb_charge_parameter_discovery_{ordinal}"
-    _tc.__doc__ = (
-        f"TC_SECC_AC_VTB_ChargeParameterDiscovery_{ordinal}.\n\n"
-        f"    Test objective: {'renegotiation' if reason is _RENEG_DEFERRED else 'pause/resume'} "
-        f"variant of the AC ChargeParameterDiscovery happy path; deferred.")
-    return _tc
 
 
 def _make_reneg_tc(ordinal):

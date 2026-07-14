@@ -1,24 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright Pionix GmbH and Contributors to EVerest
 """
-ISO 15118-4 SECC conformance tests, section 10.2.2.13 -- MeteringReceipt.
+ISO 15118-4 SECC conformance tests, section 10.2.2.13 -- MeteringReceipt (DC).
 
 Test System is the pytest process driving a scripted EV over the V2G TCP/EXI
-wire; the SUT is a full EVerest DC charger (config-test-conformance-dc.yaml),
-eIM, TLS off, run against BOTH SECC HLC stacks (Evse15118D20 and EvseV2G). See
-doc/tc_catalog_iso4_wave5.md for the per-TC objectives.
+wire; the SUT is a full EVerest DC charger, run against BOTH SECC HLC stacks
+(Evse15118D20 and EvseV2G). See doc/tc_catalog_iso4_wave5.md for the per-TC
+objectives.
 
-MeteringReceipt has 7 AC and 7 DC test cases. EVERY MeteringReceipt TC requires
-PICS_CMN_CMN_IdentificationMode=pnC (Plug-and-Charge) AND
-PIXIT_SECC_CMN_ReceiptRequired=true: the SUT must set ReceiptRequired=true in a
-prior CurrentDemandRes (DC) / ChargingStatusRes (AC) so that a MeteringReceiptReq
-is in sequence, and the receipt carries an XML signature the SUT validates. This
-is an eIM free-service SUT (identification_mode=eIM) that runs no pnC and never
-requests a receipt, so the whole group is NOT APPLICABLE.
-
-DC_001 performs the empirical discovery (drives the DC charge loop and confirms
-the SUT never sets ReceiptRequired), so the N/A verdict is evidence-backed; the
-remaining DC and all AC TCs are gated N/A without booting.
+Every MeteringReceipt TC requires Plug-and-Charge (a signed AuthorizationReq
+over a contract leaf) AND the SUT requesting a signed receipt via
+ReceiptRequired. EvseManager's ev_receipt_required config drives that: with a
+PnC/Contract session it sets ReceiptRequired=true in the DC CurrentDemandRes,
+which puts a MeteringReceiptReq in sequence. These tests therefore boot the SUT
+with config-test-conformance-pnc.yaml and ev_receipt_required=true, run a full
+PnC DC session to the CurrentDemand loop, wait for ReceiptRequired, then drive
+the (positive or negative) MeteringReceiptReq. No NOT-RUN skips: if the SUT does
+not request a receipt the TC fails honestly.
 """
 
 import pytest
@@ -30,7 +28,6 @@ from copy import deepcopy
 from everest.testing.core_utils._configuration.everest_configuration_strategies.everest_configuration_strategy import \
     EverestConfigAdjustmentStrategy
 
-from harness import pics
 from harness.v2g import ConnectionClosed
 
 
@@ -47,7 +44,8 @@ class _ReceiptRequiredStrategy(EverestConfigAdjustmentStrategy):
 pytestmark = [
     pytest.mark.asyncio,
     pytest.mark.xdist_group(name="iso15118_5_slac_conformance"),
-    pytest.mark.everest_core_config("config-test-conformance-dc.yaml"),
+    pytest.mark.everest_core_config("config-test-conformance-pnc.yaml"),
+    pytest.mark.everest_config_adaptions(_ReceiptRequiredStrategy()),
     pytest.mark.probe_module(connections={
         "ev_bsp": [Requirement("ev_bsp", "main")],
         "slac": [Requirement("slac", "main")],
@@ -55,74 +53,41 @@ pytestmark = [
     }),
 ]
 
-_PNC_NOTE = (
-    "MeteringReceipt requires PICS_CMN_CMN_IdentificationMode=pnC and "
-    "PIXIT_SECC_CMN_ReceiptRequired=true (a signed metering receipt the SUT "
-    "requests via ReceiptRequired). This is an eIM free-service SUT "
-    "(identification_mode=eIM) that never sets ReceiptRequired -- MeteringReceipt "
-    "is out of sequence and unreachable. See DC_001 for the empirical evidence. "
-    "EvseManager honours ev_receipt_required on EvseV2G (ReceiptRequired=true when "
-    "the Contract payment option is selected); Evse15118D20 stubs "
-    "handle_receipt_is_required as a no-op, so it never sets ReceiptRequired and "
-    "the receipt flow is unreachable on d20. (The exi_codec_bridge and libiso15118 "
-    "SECC now do support signing/verifying a MeteringReceiptReq -- the gap is the "
-    "d20 EVSE-side ReceiptRequired trigger.)")
-
 
 def _require_v2g(ev):
     if not ev.has_v2g():
-        pics.skip_not_implemented(
-            "exi_codec_bridge unavailable (build the exi_codec_bridge target)")
+        pytest.fail("exi_codec_bridge unavailable (build the exi_codec_bridge target): "
+                    "the MeteringReceipt TCs need it to encode/sign the request.")
+
+
+async def _drive_to_receipt(ev, pki, loops=5):
+    """Run a full Plug-and-Charge DC session to the CurrentDemand loop and wait until the SUT
+    sets ReceiptRequired=true (so a MeteringReceiptReq is in sequence). Fails honestly if the SUT
+    never requests a receipt (rather than skipping)."""
+    await ev.good_case(up_to="power_delivery_start", tls=True,
+                       tls_root=pki.v2g_root_pem, pnc=True, pki=pki)
+    _res, _latency, n_loops, receipt_seen = await ev.current_demand_loop(loops=loops)
+    assert receipt_seen, (
+        f"SUT did not set ReceiptRequired in any of {n_loops} CurrentDemandRes -- a signed "
+        "MeteringReceipt is never in sequence. Requires PnC (Contract) + EvseManager "
+        "ev_receipt_required=true; Evse15118D20 threads it into the session config and sets "
+        "ReceiptRequired, EvseV2G honours it when the Contract payment option is selected.")
 
 
 # ---------------------------------------------------------------------------
-# DC 001 -- empirical discovery: the SUT never requests a receipt (N/A)
+# DC 001 -- GoodCase: valid signed MeteringReceiptReq -> OK
 # ---------------------------------------------------------------------------
-@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
-@pytest.mark.everest_config_adaptions(_ReceiptRequiredStrategy())
 async def test_tc_secc_dc_vtb_metering_receipt_001(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_001.
 
-    Test objective: GoodCase; MeteringReceiptReq carrying a valid signature, the
-    current SessionID, a valid SAScheduleTupleID and MeterInfo -> MeteringReceiptRes
-    OK.
-
-    Driven from the EV side (the Test System is the EV): run a full Plug-and-Charge
-    DC session to the CurrentDemand loop (Contract -> PaymentDetails so the SECC
-    captures the contract leaf, signed Authorization, CableCheck/PreCharge/
-    PowerDelivery(Start)), then send a MeteringReceiptReq signed with the contract
-    leaf key and check the SUT validates it -> MeteringReceiptRes(OK). No xfail
-    masking: Evse15118D20 verifies the signature and answers OK; a stack that does
-    not handle the MeteringReceipt fails honestly.
+    GoodCase; MeteringReceiptReq carrying a valid signature, the current SessionID, a valid
+    SAScheduleTupleID and MeterInfo -> MeteringReceiptRes OK.
     """
     ev = conformance_ev
     _require_v2g(ev)
-    # Full Plug-and-Charge DC session to the CurrentDemand loop (good_case coordinates
-    # the BSP/contactor handshake CableCheck needs). pnc=True runs Contract ->
-    # PaymentDetails (SECC captures the contract leaf) -> signed Authorization.
-    await ev.good_case(up_to="power_delivery_start", tls=True,
-                       tls_root=pki.v2g_root_pem, pnc=True, pki=pki)
-
-    # A MeteringReceiptReq is only in sequence after the SUT sets ReceiptRequired=true
-    # in a CurrentDemandRes. Drive the charge loop and watch for it.
-    _decoded, _latency, loops, receipt_seen = await ev.current_demand_loop(loops=5)
-    if not receipt_seen:
-        pics.skip_not_applicable(
-            f"SUT set ReceiptRequired=false in all {loops} CurrentDemandRes: it did "
-            f"not request a metering receipt, so MeteringReceiptReq is out of "
-            f"sequence. EvseManager sets ev_receipt_required under Contract and "
-            f"EvseV2G honours it, but Evse15118D20 stubs the EVSE-side "
-            f"ReceiptRequired trigger (handle_receipt_is_required), so the receipt "
-            f"flow is unreachable on d20. {_PNC_NOTE}")
-        return
-
-    # Receipt requested -> send a MeteringReceiptReq signed with the contract leaf
-    # key; the SUT validates the signature -> MeteringReceiptRes(OK).
-    try:
-        decoded, latency = await ev.metering_receipt(
-            sign_key=pki.leaf_key_path, sign_password=pki.leaf_key_password)
-    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
-        assert False, f"SUT did not answer the signed MeteringReceiptReq: {exc!r}"
+    await _drive_to_receipt(ev, pki)
+    decoded, _ = await ev.metering_receipt(
+        sign_key=pki.leaf_key_path, sign_password=pki.leaf_key_password)
     assert decoded.get("name") == "MeteringReceiptRes", \
         f"expected MeteringReceiptRes, got {decoded.get('name')}: {decoded}"
     assert decoded["msg"]["ResponseCode"] == "OK", \
@@ -130,63 +95,130 @@ async def test_tc_secc_dc_vtb_metering_receipt_001(conformance_ev, pki, iso_stac
 
 
 # ---------------------------------------------------------------------------
-# DC 002-007 -- pnC / ReceiptRequired-gated (N/A on this eIM SUT)
+# DC 002 -- wrong message (ServiceDiscoveryReq) instead of MeteringReceiptReq
 # ---------------------------------------------------------------------------
-async def test_tc_secc_dc_vtb_metering_receipt_002():
+async def test_tc_secc_dc_vtb_metering_receipt_002(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_002.
 
-    Test objective: valid ServiceDiscoveryReq instead of MeteringReceiptReq ->
-    ServiceDiscoveryRes FAILED_SequenceError + TCP close. Reachable only in the
-    pnC/ReceiptRequired charge loop. N/A on this eIM SUT.
+    A valid ServiceDiscoveryReq instead of the expected MeteringReceiptReq -> the SUT answers the
+    received-type response with FAILED_SequenceError and closes the TCP connection [V2G2-539].
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await _drive_to_receipt(ev, pki)
+    try:
+        decoded, _ = await ev.service_discovery()
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT dropped the connection without a FAILED_SequenceError response: {exc!r}"
+    assert decoded["msg"]["ResponseCode"] == "FAILED_SequenceError", \
+        f"expected FAILED_SequenceError for an out-of-sequence request, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(timeout_s=5.0)
 
 
-async def test_tc_secc_dc_vtb_metering_receipt_003():
+# ---------------------------------------------------------------------------
+# DC 003 -- valid signature, invalid SessionID -> FAILED_UnknownSession
+# ---------------------------------------------------------------------------
+async def test_tc_secc_dc_vtb_metering_receipt_003(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_003.
 
-    Test objective: MeteringReceiptReq with a valid signature but invalid
-    SessionID -> MeteringReceiptRes FAILED_UnknownSession + TCP close. N/A (pnC /
-    ReceiptRequired).
+    MeteringReceiptReq with a valid signature but an invalid SessionID -> MeteringReceiptRes
+    FAILED_UnknownSession + TCP close [V2G2-388].
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await _drive_to_receipt(ev, pki)
+    try:
+        decoded, _ = await ev.metering_receipt(
+            sign_key=pki.leaf_key_path, sign_password=pki.leaf_key_password,
+            session_id=bytes.fromhex("DEADBEEFDEADBEEF"))
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT dropped the connection without a FAILED_UnknownSession response: {exc!r}"
+    assert decoded["msg"]["ResponseCode"] == "FAILED_UnknownSession", \
+        f"expected FAILED_UnknownSession, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(timeout_s=5.0)
 
 
-async def test_tc_secc_dc_vtb_metering_receipt_004():
+# ---------------------------------------------------------------------------
+# DC 004 -- valid-looking signature over a tampered MeterReading
+# ---------------------------------------------------------------------------
+async def test_tc_secc_dc_vtb_metering_receipt_004(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_004.
 
-    Test objective: MeteringReceiptReq with a valid signature but invalid
-    MeterReading -> MeteringReceiptRes FAILED_MeteringSignatureNotValid + TCP
-    close. N/A (pnC / ReceiptRequired).
+    MeteringReceiptReq whose signed content no longer matches the transmitted MeterReading (the
+    receipt body was altered after the signature was calculated) -> MeteringReceiptRes
+    FAILED_MeteringSignatureNotValid + TCP close.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await _drive_to_receipt(ev, pki)
+    try:
+        decoded, _ = await ev.metering_receipt(
+            sign_key=pki.leaf_key_path, sign_password=pki.leaf_key_password,
+            meter_reading=4242, corrupt_sig=True)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT dropped the connection without a FAILED_MeteringSignatureNotValid response: {exc!r}"
+    assert decoded["msg"]["ResponseCode"] == "FAILED_MeteringSignatureNotValid", \
+        f"expected FAILED_MeteringSignatureNotValid, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(timeout_s=5.0)
 
 
-async def test_tc_secc_dc_vtb_metering_receipt_005():
+# ---------------------------------------------------------------------------
+# DC 005 -- EV never sends the receipt -> V2G sequence timeout closes the TCP
+# ---------------------------------------------------------------------------
+async def test_tc_secc_dc_vtb_metering_receipt_005(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_005.
 
-    Test objective: after a CurrentDemandRes (OK) with ReceiptRequired=false, wait
-    until V2G_Sequence_Timeout expires -> SUT closes TCP. Still a pnC-configured
-    timeout check. N/A (pnC).
+    After a CurrentDemandRes(OK) that requested a receipt, the EV sends nothing further; once
+    V2G_SECC_Sequence_Timeout expires the SUT closes the TCP connection.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await _drive_to_receipt(ev, pki)
+    # Send nothing more; the SUT must terminate the session on the sequence timeout (~60 s).
+    await ev.v2g_wait_closed(timeout_s=75.0)
 
 
-async def test_tc_secc_dc_vtb_metering_receipt_006():
+# ---------------------------------------------------------------------------
+# DC 006 -- signature with the wrong private key -> FAILED_MeteringSignatureNotValid
+# ---------------------------------------------------------------------------
+async def test_tc_secc_dc_vtb_metering_receipt_006(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_006.
 
-    Test objective: MeteringReceiptReq with an invalid signature (wrong private
-    key) -> MeteringReceiptRes FAILED_MeteringSignatureNotValid + TCP close. N/A
-    (pnC / ReceiptRequired).
+    MeteringReceiptReq signed with a private key that does not belong to the contract leaf ->
+    MeteringReceiptRes FAILED_MeteringSignatureNotValid + TCP close.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await _drive_to_receipt(ev, pki)
+    try:
+        decoded, _ = await ev.metering_receipt(
+            sign_key=pki.wrong_leaf_key_path)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT dropped the connection without a FAILED_MeteringSignatureNotValid response: {exc!r}"
+    assert decoded["msg"]["ResponseCode"] == "FAILED_MeteringSignatureNotValid", \
+        f"expected FAILED_MeteringSignatureNotValid, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(timeout_s=5.0)
 
 
-async def test_tc_secc_dc_vtb_metering_receipt_007():
+# ---------------------------------------------------------------------------
+# DC 007 -- signed body changed after the signature was calculated
+# ---------------------------------------------------------------------------
+async def test_tc_secc_dc_vtb_metering_receipt_007(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_007.
 
-    Test objective: MeteringReceiptReq with an invalid signature (signed body
-    changed after signature calculation) -> MeteringReceiptRes
-    FAILED_MeteringSignatureNotValid + TCP close. N/A (pnC / ReceiptRequired).
+    MeteringReceiptReq whose body was changed after the signature calculation (the SignedInfo
+    Reference digest no longer matches the transmitted element) -> MeteringReceiptRes
+    FAILED_MeteringSignatureNotValid + TCP close.
     """
-    pics.skip_not_applicable(_PNC_NOTE)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await _drive_to_receipt(ev, pki)
+    try:
+        decoded, _ = await ev.metering_receipt(
+            sign_key=pki.leaf_key_path, sign_password=pki.leaf_key_password,
+            corrupt_sig=True)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT dropped the connection without a FAILED_MeteringSignatureNotValid response: {exc!r}"
+    assert decoded["msg"]["ResponseCode"] == "FAILED_MeteringSignatureNotValid", \
+        f"expected FAILED_MeteringSignatureNotValid, got {decoded['msg']['ResponseCode']}: {decoded}"
+    await ev.v2g_wait_closed(timeout_s=5.0)
