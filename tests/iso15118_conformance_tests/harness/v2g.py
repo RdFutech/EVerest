@@ -931,6 +931,36 @@ class Iso2Session:
         return decoded, time.monotonic() - t0
 
     # -- MeteringReceipt (PnC / ReceiptRequired) ---------------------------
+    def certificate_update(self, contract_cert, emaid, contract_key_path,
+                           contract_key_password="", sub_certificates=None,
+                           root_certificate_ids=None, cert_id="id1",
+                           session_id=None, timeout_s=5.0, **overrides):
+        """Send a CertificateUpdateReq (PnC contract renewal) and return
+        (decoded_res, latency_s).
+
+        Mirrors certificate_installation but carries the EV's existing contract
+        certificate chain (contract_cert DER hex + optional sub_certificates) and
+        eMAID, signed over its EXI fragment with the contract leaf key
+        (contract_key_path/password). The SECC relays the request to its backend
+        and relays the CertificateUpdateRes back verbatim."""
+        chain = {"Certificate": contract_cert}
+        if sub_certificates:
+            chain["SubCertificates"] = sub_certificates
+        req = {
+            "Id": cert_id,
+            "eMAID": emaid,
+            "ContractSignatureCertChain": chain,
+            "ListOfRootCertificateIDs": root_certificate_ids
+            or [{"X509IssuerName": "CN=V2G Root CA", "X509SerialNumber": 0}],
+            "Sign": {"key_path": str(contract_key_path), "key_password": contract_key_password},
+        }
+        body = {"CertificateUpdateReq": req}
+        _deep_merge(body, overrides)
+        t0 = time.monotonic()
+        self.send_message(body, session_id=session_id)
+        decoded, _ = self.expect(timeout_s)
+        return decoded, time.monotonic() - t0
+
     def metering_receipt(self, meter_reading=1234, sa_schedule_tuple_id=None,
                          session_id=None, timeout_s=5.0, **overrides):
         """Send a MeteringReceiptReq and return (decoded_res, latency_s).

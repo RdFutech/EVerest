@@ -104,6 +104,38 @@ async def _pnc_certificate_installation(ev, pki, iso_stack):
     return pd["msg"]["GenChallenge"]
 
 
+async def _pnc_certificate_update(ev, pki, iso_stack):
+    """Shared PnC precondition for the CertificateUpdate-variant TCs: reach Contract
+    selection over TLS, run a CertificateUpdate (the EV signs a CertificateUpdateReq
+    with its contract leaf key), then a PaymentDetails with the renewed contract
+    chain. Returns the GenChallenge. Both SECC stacks relay CertificateUpdate via the iso15118_extensions interface
+    (EvseV2G forwards the EXI like CertificateInstallation; Evse15118D20 relays it
+    through the d2 relay state)."""
+    ev.enable_pnc_provisioning(pki)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+    ps, _ = await ev.payment_service_selection(
+        payment_option="Contract", selected_services=[{"ServiceID": 1}])
+    assert ps["msg"]["ResponseCode"] == "OK", \
+        f"PaymentServiceSelection(Contract) not OK: {ps}"
+    try:
+        cu, _ = await ev.certificate_update(
+            contract_cert=pki.leaf_der_hex, emaid=pki.emaid,
+            contract_key_path=pki.leaf_key_path,
+            contract_key_password=pki.leaf_key_password,
+            sub_certificates=pki.sub_ca_der_hex)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT did not answer CertificateUpdateReq (relay unsupported?): {exc!r}"
+    assert cu.get("name") == "CertificateUpdateRes" and \
+        cu["msg"]["ResponseCode"] == "OK", f"CertificateUpdateRes not OK: {cu}"
+    pd, _ = await ev.payment_details(
+        emaid=pki.emaid, certificate=pki.leaf_der_hex,
+        sub_certificates=pki.sub_ca_der_hex)
+    assert pd.get("name") == "PaymentDetailsRes" and \
+        pd["msg"]["ResponseCode"] == "OK", f"PaymentDetails not OK: {pd}"
+    return pd["msg"]["GenChallenge"]
+
+
 def _require_v2g(ev):
     if not ev.has_v2g():
         pics.skip_not_implemented(
@@ -479,13 +511,32 @@ async def test_tc_secc_cmn_vtb_authorization_012(conformance_ev, pki, iso_stack)
     ev.record_value("PnC Authorization polls to Finished (post-install)", polls)
 
 
-async def test_tc_secc_cmn_vtb_authorization_013():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_authorization_013(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_Authorization_013.
 
     Test objective: as _012 but after a certificate update provisioning -> OK,
     Finished. PnC.
+
+    Runs a CertificateUpdate provisioning first, then a PaymentDetails to obtain
+    the GenChallenge, then a signed AuthorizationReq -> OK / Finished. Runs on both
+    stacks: both relay CertificateUpdate via the iso15118_extensions interface
+    (EvseV2G forwards the EXI like CertificateInstallation; Evse15118D20 through the
+    d2 relay state).
     """
-    pics.skip_not_implemented(_UPDATE_UNSUPPORTED)
+    ev = conformance_ev
+    _require_v2g(ev)
+    gen_challenge = await _pnc_certificate_update(ev, pki, iso_stack)
+
+    decoded, _, polls = await ev.authorization_until_finished(
+        gen_challenge=gen_challenge, sign_key=pki.leaf_key_path,
+        sign_password=pki.leaf_key_password, auth_id="ID1")
+    assert decoded.get("name") == "AuthorizationRes" and \
+        decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected AuthorizationRes(OK), got {decoded}"
+    assert decoded["msg"]["EVSEProcessing"] == "Finished", \
+        f"expected EVSEProcessing Finished, got {decoded['msg']['EVSEProcessing']}: {decoded}"
+    ev.record_value("PnC Authorization polls to Finished (post-update)", polls)
 
 
 async def test_tc_secc_cmn_vtb_authorization_014(conformance_ev):
@@ -577,10 +628,27 @@ async def test_tc_secc_cmn_vtb_authorization_016(conformance_ev, pki, iso_stack)
     pytest.xfail(_ONGOING_TIMER_UNSTIMULABLE)
 
 
-async def test_tc_secc_cmn_vtb_authorization_017():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_authorization_017(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_Authorization_017.
 
     Test objective: as _015/_016 (Ongoing repetition -> V2G_SECC_Ongoing_Timer
     expiry -> TCP close), PnC (certificate update provisioning variant).
+
+    The CertificateUpdate provisioning precondition is exercised (both stacks relay
+    it via the extensions interface); the second objective --
+    driving V2G_SECC_Ongoing_Timer to expiry -- is not stimulable on this SUT
+    (same as _014/_015/_016), so the TC xfails on that limitation after Finished.
     """
-    pics.skip_not_implemented(_UPDATE_UNSUPPORTED)
+    ev = conformance_ev
+    _require_v2g(ev)
+    gen_challenge = await _pnc_certificate_update(ev, pki, iso_stack)
+
+    decoded, _, polls = await ev.authorization_until_finished(
+        gen_challenge=gen_challenge, sign_key=pki.leaf_key_path,
+        sign_password=pki.leaf_key_password, auth_id="ID1")
+    assert decoded.get("name") == "AuthorizationRes" and \
+        decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected AuthorizationRes(OK), got {decoded}"
+    ev.record_value("PnC Authorization polls to Finished (post-update)", polls)
+    pytest.xfail(_ONGOING_TIMER_UNSTIMULABLE)

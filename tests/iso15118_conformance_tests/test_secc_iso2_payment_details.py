@@ -159,12 +159,53 @@ async def test_tc_secc_cmn_vtb_payment_details_002(conformance_ev, pki, iso_stac
                     challenge_len, "bytes", expected=16)
 
 
-async def test_tc_secc_cmn_vtb_payment_details_003():
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_cmn_vtb_payment_details_003(conformance_ev, pki, iso_stack):
     """TC_SECC_CMN_VTB_PaymentDetails_003.
 
     Test objective: as _001 but after a certificate update provisioning. PnC.
+
+    Over TLS: select Contract, run a CertificateUpdate (the EV signs a
+    CertificateUpdateReq with its contract leaf key, presenting its existing
+    contract chain; the SIL provisioning responder answers via the SECC's
+    extensions interface with a CertificateUpdateRes carrying the renewed chain),
+    then send a PaymentDetailsReq with the contract chain -> PaymentDetailsRes(OK).
+    Both SECC stacks relay CertificateUpdate via the iso15118_extensions interface
+    (EvseV2G forwards the EXI like CertificateInstallation; Evse15118D20 relays it
+    through the d2 relay state), so both are expected to pass.
     """
-    pics.skip_not_implemented(_UPDATE_UNSUPPORTED)
+    ev = conformance_ev
+    _require_v2g(ev)
+    ev.enable_pnc_provisioning(pki)
+    await ev.good_case(up_to="service_discovery", tls=True,
+                       tls_root=pki.v2g_root_pem)
+
+    ps, _ = await ev.payment_service_selection(
+        payment_option="Contract", selected_services=[{"ServiceID": 1}])
+    assert ps["msg"]["ResponseCode"] == "OK", \
+        f"PaymentServiceSelection(Contract) not OK: {ps}"
+
+    # CertificateUpdate provisioning. Both stacks relay the request through their extensions interface
+    # to the SIL responder, which returns a CertificateUpdateRes that the SECC splices back.
+    try:
+        cu, _ = await ev.certificate_update(
+            contract_cert=pki.leaf_der_hex, emaid=pki.emaid,
+            contract_key_path=pki.leaf_key_path,
+            contract_key_password=pki.leaf_key_password,
+            sub_certificates=pki.sub_ca_der_hex)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT did not answer CertificateUpdateReq (relay unsupported?): {exc!r}"
+    assert cu.get("name") == "CertificateUpdateRes" and \
+        cu["msg"]["ResponseCode"] == "OK", \
+        f"CertificateUpdateRes not OK: {cu}"
+
+    # PaymentDetails with the (renewed) contract chain.
+    decoded, _ = await ev.payment_details(
+        emaid=pki.emaid, certificate=pki.leaf_der_hex,
+        sub_certificates=pki.sub_ca_der_hex)
+    assert decoded.get("name") == "PaymentDetailsRes" and \
+        decoded["msg"]["ResponseCode"] == "OK", \
+        f"PaymentDetailsRes not OK: {decoded}"
 
 
 @pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")

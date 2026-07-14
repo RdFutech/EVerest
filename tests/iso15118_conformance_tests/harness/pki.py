@@ -199,6 +199,40 @@ class ContractChain:
                            "key_password": self.cps_leaf_key_password}
         return {"CertificateInstallationRes": res}
 
+    def certificate_update_response(self, *, sign=True, retry_counter=None) -> dict:
+        """Build the CertificateUpdateRes Body dict the SIL provisioning responder
+        relays back through the SECC. Same shape as certificate_installation_response
+        (renewed contract chain, opaque encrypted key + DH key, eMAID), plus an
+        optional RetryCounter. Signed with the CPS leaf key when ``sign``."""
+        import os
+        res = {
+            "ResponseCode": "OK",
+            "SAProvisioningCertificateChain": {
+                "Certificate": self.cps_leaf_der_hex,
+                "SubCertificates": self.cps_sub_ca_der_hex,
+            },
+            "ContractSignatureCertChain": {
+                "Id": "contractcert",
+                "Certificate": self.leaf_der_hex,
+                "SubCertificates": self.sub_ca_der_hex,
+            },
+            "ContractSignatureEncryptedPrivateKey": {
+                "Id": "contractkey",
+                "CONTENT": os.urandom(48).hex(),
+            },
+            "DHpublickey": {
+                "Id": "dhpublickey",
+                "CONTENT": "04" + os.urandom(64).hex(),
+            },
+            "eMAID": {"Id": "emaid", "CONTENT": self.emaid},
+        }
+        if retry_counter is not None:
+            res["RetryCounter"] = int(retry_counter)
+        if sign:
+            res["Sign"] = {"key_path": self.cps_leaf_key_path,
+                           "key_password": self.cps_leaf_key_password}
+        return {"CertificateUpdateRes": res}
+
     # -- throwaway wrong key (invalid-signature negatives) ----------------
     @property
     def wrong_leaf_key_path(self) -> str:

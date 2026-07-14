@@ -807,18 +807,20 @@ class ConformanceTestEv:
         try:
             action = (request or {}).get("certificate_action", "Install")
             logger.info("PnC provisioning responder: certificate_request action=%s", action)
-            if action != "Install":
-                # CertificateUpdate provisioning is not supported by the SUT(s).
+            if action == "Update":
+                body = self._pnc_pki.certificate_update_response()
+            elif action == "Install":
+                body = self._pnc_pki.certificate_installation_response()
+            else:
                 self._send_certificate_response(status="Failed", action=action)
                 return
             sid = None
             if self.iso2 is not None and self.iso2.session_id:
                 sid = bytes(self.iso2.session_id).hex()
-            body = self._pnc_pki.certificate_installation_response()
             msg = {"Header": {"SessionID": sid or "00" * 8}, "Body": body}
             exi = self._exi.encode("iso2", msg)
             self._send_certificate_response(
-                status="Accepted", action="Install",
+                status="Accepted", action=action,
                 exi_response=base64.b64encode(exi).decode("ascii"))
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("PnC provisioning responder failed: %s", exc)
@@ -846,6 +848,19 @@ class ConformanceTestEv:
             self.iso2.certificate_installation, oem_cert, oem_key_path,
             oem_key_password, None, "id1", None, timeout_s, **overrides)
         self.record_measurement("CertificateInstallationRes response time",
+                                latency, "V2G_EVCC_Msg_Timeout")
+        return decoded, latency
+
+    async def certificate_update(self, contract_cert, emaid, contract_key_path,
+                                 contract_key_password="", timeout_s=10.0,
+                                 **overrides):
+        """Send a CertificateUpdateReq (PnC contract renewal) -> (decoded_res,
+        latency_s). Requires enable_pnc_provisioning() to have armed the SIL
+        provisioning responder so the SECC can be answered."""
+        decoded, latency = await asyncio.to_thread(
+            self.iso2.certificate_update, contract_cert, emaid, contract_key_path,
+            contract_key_password, timeout_s=timeout_s, **overrides)
+        self.record_measurement("CertificateUpdateRes response time",
                                 latency, "V2G_EVCC_Msg_Timeout")
         return decoded, latency
 

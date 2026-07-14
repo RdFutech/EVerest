@@ -899,6 +899,86 @@ void sign_certificate_installation_res(iso2_MessageHeaderType& header,
 }
 
 // -- CertificateInstallation JSON<->cbv2g field helpers ---------------------
+std::vector<std::uint8_t> cert_update_req_fragment_digest(const iso2_CertificateUpdateReqType& req) {
+    iso2_exiFragment frag{};
+    frag.CertificateUpdateReq_isUsed = 1;
+    frag.CertificateUpdateReq = req;
+    return exi_fragment_digest(frag);
+}
+
+// Fill Header.Signature so a signed CertificateUpdateReq verifies (signed with the contract leaf key --
+// same one-reference scheme as the signed CertificateInstallationReq/AuthorizationReq).
+void sign_certificate_update_req(iso2_MessageHeaderType& header, const iso2_CertificateUpdateReqType& req,
+                                 const std::string& reference_id, EVP_PKEY* pkey) {
+    auto& sig = header.Signature;
+    const auto ref_digest = cert_update_req_fragment_digest(req);
+    const auto si_digest = signed_info_digest(sig.SignedInfo, "#" + reference_id, ref_digest);
+    const auto rs = ecdsa_sign_rs(pkey, si_digest);
+    set_cb_bytes(sig.SignatureValue.CONTENT, rs);
+    header.Signature_isUsed = 1;
+}
+
+// Fill Header.Signature for a CertificateUpdateRes exactly as for CertificateInstallationRes: the
+// signature covers the same four elements, each hashed as its own exiFragment and referenced by its Id.
+void sign_certificate_update_res(iso2_MessageHeaderType& header, const iso2_CertificateUpdateResType& res,
+                                 EVP_PKEY* pkey) {
+    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> refs;
+    {
+        iso2_exiFragment f{};
+        f.ContractSignatureCertChain_isUsed = 1;
+        f.ContractSignatureCertChain = res.ContractSignatureCertChain;
+        refs.emplace_back("#" + std::string(res.ContractSignatureCertChain.Id.characters,
+                                            res.ContractSignatureCertChain.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    {
+        iso2_exiFragment f{};
+        f.ContractSignatureEncryptedPrivateKey_isUsed = 1;
+        f.ContractSignatureEncryptedPrivateKey = res.ContractSignatureEncryptedPrivateKey;
+        refs.emplace_back("#" + std::string(res.ContractSignatureEncryptedPrivateKey.Id.characters,
+                                            res.ContractSignatureEncryptedPrivateKey.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    {
+        iso2_exiFragment f{};
+        f.DHpublickey_isUsed = 1;
+        f.DHpublickey = res.DHpublickey;
+        refs.emplace_back("#" + std::string(res.DHpublickey.Id.characters, res.DHpublickey.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    {
+        iso2_exiFragment f{};
+        f.eMAID_isUsed = 1;
+        f.eMAID = res.eMAID;
+        refs.emplace_back("#" + std::string(res.eMAID.Id.characters, res.eMAID.Id.charactersLen),
+                          exi_fragment_digest(f));
+    }
+    auto& sig = header.Signature;
+    const auto si_digest = signed_info_digest_multi(sig.SignedInfo, refs);
+    const auto rs = ecdsa_sign_rs(pkey, si_digest);
+    set_cb_bytes(sig.SignatureValue.CONTENT, rs);
+    header.Signature_isUsed = 1;
+}
+
+std::vector<std::uint8_t> metering_receipt_req_fragment_digest(const iso2_MeteringReceiptReqType& req) {
+    iso2_exiFragment frag{};
+    frag.MeteringReceiptReq_isUsed = 1;
+    frag.MeteringReceiptReq = req;
+    return exi_fragment_digest(frag);
+}
+
+// Fill Header.Signature so a signed MeteringReceiptReq verifies (PnC; signed with the contract leaf key
+// over the MeteringReceiptReq fragment -- same one-reference scheme as the signed AuthorizationReq).
+void sign_metering_receipt_req(iso2_MessageHeaderType& header, const iso2_MeteringReceiptReqType& req,
+                               const std::string& reference_id, EVP_PKEY* pkey) {
+    auto& sig = header.Signature;
+    const auto ref_digest = metering_receipt_req_fragment_digest(req);
+    const auto si_digest = signed_info_digest(sig.SignedInfo, "#" + reference_id, ref_digest);
+    const auto rs = ecdsa_sign_rs(pkey, si_digest);
+    set_cb_bytes(sig.SignatureValue.CONTENT, rs);
+    header.Signature_isUsed = 1;
+}
+
 void fill_cert_chain(iso2_CertificateChainType& out, const json& j) {
     if (j.contains("Id")) {
         set_cb_string(out.Id, j.at("Id").get<std::string>());
@@ -1203,6 +1283,58 @@ json encode_iso2(const json& msg) {
                                          s.value("key_password", std::string("")));
             sign_certificate_installation_res(doc.V2G_Message.Header, ci, pkey.get());
         }
+    } else if (body_in.contains("CertificateUpdateReq")) {
+        // PnC contract renewal (EV side): eMAID + the existing ContractSignatureCertChain +
+        // ListOfRootCertificateIDs, Header.Signature over the CertificateUpdateReq fragment signed with
+        // the contract leaf key (Sign block). The SECC relays this request to its backend verbatim.
+        const auto& req = body_in.at("CertificateUpdateReq");
+        auto& cu = body.CertificateUpdateReq;
+        const std::string id = req.value("Id", std::string("id1"));
+        set_cb_string(cu.Id, id); // Id is a mandatory attribute on CertificateUpdateReq (no _isUsed)
+        set_cb_string(cu.eMAID, req.at("eMAID").get<std::string>());
+        fill_cert_chain(cu.ContractSignatureCertChain, req.at("ContractSignatureCertChain"));
+        fill_root_cert_ids(cu.ListOfRootCertificateIDs, req.at("ListOfRootCertificateIDs"));
+        body.CertificateUpdateReq_isUsed = 1;
+        if (req.contains("Sign")) {
+            const auto& s = req.at("Sign");
+            auto pkey = load_private_key(s.at("key_path").get<std::string>(),
+                                         s.value("key_password", std::string("")));
+            sign_certificate_update_req(doc.V2G_Message.Header, cu, id, pkey.get());
+        }
+    } else if (body_in.contains("CertificateUpdateRes")) {
+        // PnC contract renewal response (CPS/SA side, used by the SIL provisioning responder): same
+        // shape as CertificateInstallationRes plus an optional RetryCounter.
+        const auto& res = body_in.at("CertificateUpdateRes");
+        auto& cu = body.CertificateUpdateRes;
+        cu.ResponseCode = iso2_response_code_from(res.value("ResponseCode", std::string("OK")));
+        fill_cert_chain(cu.SAProvisioningCertificateChain, res.at("SAProvisioningCertificateChain"));
+        fill_cert_chain(cu.ContractSignatureCertChain, res.at("ContractSignatureCertChain"));
+        {
+            const auto& k = res.at("ContractSignatureEncryptedPrivateKey");
+            set_cb_string(cu.ContractSignatureEncryptedPrivateKey.Id, k.value("Id", std::string("contractkey")));
+            set_cb_bytes(cu.ContractSignatureEncryptedPrivateKey.CONTENT, from_hex(k.at("CONTENT").get<std::string>()));
+        }
+        {
+            const auto& d = res.at("DHpublickey");
+            set_cb_string(cu.DHpublickey.Id, d.value("Id", std::string("dhpublickey")));
+            set_cb_bytes(cu.DHpublickey.CONTENT, from_hex(d.at("CONTENT").get<std::string>()));
+        }
+        {
+            const auto& e = res.at("eMAID");
+            set_cb_string(cu.eMAID.Id, e.value("Id", std::string("emaid")));
+            set_cb_string(cu.eMAID.CONTENT, e.at("CONTENT").get<std::string>());
+        }
+        if (res.contains("RetryCounter")) {
+            cu.RetryCounter = res.at("RetryCounter").get<std::int16_t>();
+            cu.RetryCounter_isUsed = 1;
+        }
+        body.CertificateUpdateRes_isUsed = 1;
+        if (res.contains("Sign")) {
+            const auto& s = res.at("Sign");
+            auto pkey = load_private_key(s.at("key_path").get<std::string>(),
+                                         s.value("key_password", std::string("")));
+            sign_certificate_update_res(doc.V2G_Message.Header, cu, pkey.get());
+        }
     } else if (body_in.contains("ChargeParameterDiscoveryReq")) {
         // DC ChargeParameterDiscoveryReq: RequestedEnergyTransferMode (mandatory)
         // + an optional DC_EVChargeParameter. A negative TC may omit the
@@ -1349,6 +1481,19 @@ json encode_iso2(const json& msg) {
         meter_info_from_json(mr.MeterInfo,
                              req.contains("MeterInfo") ? req.at("MeterInfo") : json::object());
         body.MeteringReceiptReq_isUsed = 1;
+        if (req.contains("Sign")) {
+            // PnC: sign the whole MeteringReceiptReq element with the contract leaf key, referenced by
+            // its Id (defaulted if the caller didn't provide one).
+            const auto& s = req.at("Sign");
+            if (not mr.Id_isUsed) {
+                set_cb_string(mr.Id, std::string("id1"));
+                mr.Id_isUsed = 1;
+            }
+            const std::string ref_id(mr.Id.characters, mr.Id.charactersLen);
+            auto pkey = load_private_key(s.at("key_path").get<std::string>(),
+                                         s.value("key_password", std::string("")));
+            sign_metering_receipt_req(doc.V2G_Message.Header, mr, ref_id, pkey.get());
+        }
     } else {
         throw std::runtime_error("iso2 encode: no known Body message");
     }
@@ -1584,6 +1729,44 @@ json decode_iso2(const std::string& hex) {
         out["msg"] = {
             {"Id", std::string(req.Id.characters, req.Id.charactersLen)},
             {"OEMProvisioningCert", to_hex(req.OEMProvisioningCert.bytes, req.OEMProvisioningCert.bytesLen)},
+            {"ListOfRootCertificateIDs", ids},
+        };
+    } else if (body.CertificateUpdateRes_isUsed) {
+        // PnC contract renewal response (EV side): same shape as CertificateInstallationRes plus an
+        // optional RetryCounter. The test EV checks ResponseCode; the crypto material is opaque.
+        const auto& res = body.CertificateUpdateRes;
+        json m{
+            {"ResponseCode", iso2_response_code_name(res.ResponseCode)},
+            {"ResponseCodeValue", static_cast<int>(res.ResponseCode)},
+            {"eMAID", std::string(res.eMAID.CONTENT.characters, res.eMAID.CONTENT.charactersLen)},
+            {"ContractCertificate", to_hex(res.ContractSignatureCertChain.Certificate.bytes,
+                                           res.ContractSignatureCertChain.Certificate.bytesLen)},
+        };
+        if (res.RetryCounter_isUsed) {
+            m["RetryCounter"] = res.RetryCounter;
+        }
+        out["name"] = "CertificateUpdateRes";
+        out["msg"] = m;
+    } else if (body.CertificateUpdateReq_isUsed) {
+        // PnC contract renewal request (CPS side, decoded by the SIL provisioning responder): the
+        // existing contract cert + eMAID + the roots the EV trusts.
+        const auto& req = body.CertificateUpdateReq;
+        json ids = json::array();
+        for (std::uint16_t i = 0; i < req.ListOfRootCertificateIDs.RootCertificateID.arrayLen; ++i) {
+            const auto& id = req.ListOfRootCertificateIDs.RootCertificateID.array[i];
+            std::int64_t serial = 0;
+            exi_basetypes_convert_64_from_signed(&id.X509SerialNumber, &serial);
+            ids.push_back({
+                {"X509IssuerName", std::string(id.X509IssuerName.characters, id.X509IssuerName.charactersLen)},
+                {"X509SerialNumber", serial},
+            });
+        }
+        out["name"] = "CertificateUpdateReq";
+        out["msg"] = {
+            {"Id", std::string(req.Id.characters, req.Id.charactersLen)},
+            {"eMAID", std::string(req.eMAID.characters, req.eMAID.charactersLen)},
+            {"ContractCertificate", to_hex(req.ContractSignatureCertChain.Certificate.bytes,
+                                           req.ContractSignatureCertChain.Certificate.bytesLen)},
             {"ListOfRootCertificateIDs", ids},
         };
     } else if (body.ChargeParameterDiscoveryRes_isUsed) {
