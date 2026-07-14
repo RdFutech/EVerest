@@ -962,7 +962,13 @@ void ISO15118_chargerImpl::handle_cable_check_finished(bool& status) {
 }
 
 void ISO15118_chargerImpl::handle_receipt_is_required(bool& receipt_required) {
-    // your code for cmd receipt_is_required goes here
+    // Request a (signed) MeteringReceipt from the EV: the SECC sets ReceiptRequired in the DC
+    // CurrentDemandRes / AC ChargingStatusRes charge loop (PnC only). Threaded into the session config
+    // (used when the next session is created), mirroring EvseV2G's evse_v2g_data.receipt_required.
+    std::scoped_lock lock(GEL);
+    if (controller) {
+        controller->update_receipt_required(receipt_required);
+    }
 }
 
 void ISO15118_chargerImpl::handle_stop_charging(bool& stop) {

@@ -53,22 +53,32 @@ Result MeteringReceipt::feed(Event ev) {
 
     message_2::MeteringReceiptResponse res;
     res.header.session_id = m_ctx.get_session_id();
-    res.response_code = dt::ResponseCode::OK;
+    set_evse_status(m_ctx, res);
 
-    // Plug-and-Charge: the MeteringReceiptReq is signed with the contract certificate (the same leaf
-    // captured in PaymentDetails). Verify it; a bad signature is answered FAILED_SignatureError + close.
-    if (m_ctx.contract_selected) {
-        if (not crypto::verify_metering_receipt_signature(variant->get_exi_payload(), m_ctx.contract_leaf_der)) {
-            m_ctx.log("PnC MeteringReceipt: signature verification failed");
-            res.response_code = dt::ResponseCode::FAILED_SignatureError;
-            set_evse_status(m_ctx, res);
-            m_ctx.respond(res);
-            m_ctx.session_stopped = true;
-            return {};
-        }
+    // A MeteringReceiptReq is only in sequence after the SUT set ReceiptRequired=true (PnC, configured
+    // via ev_receipt_required). Otherwise it is unexpected -> FAILED_SequenceError + close.
+    const bool was_requested =
+        m_ctx.session_config.receipt_required and m_ctx.contract_selected and not m_ctx.receipt_received;
+    if (not was_requested) {
+        m_ctx.log("MeteringReceipt: unexpected MeteringReceiptReq (ReceiptRequired was not set)");
+        res.response_code = dt::ResponseCode::FAILED_SequenceError;
+        m_ctx.respond(res);
+        m_ctx.session_stopped = true;
+        return {};
     }
 
-    set_evse_status(m_ctx, res);
+    // Plug-and-Charge: the MeteringReceiptReq is signed with the contract certificate (the same leaf
+    // captured in PaymentDetails). Verify it; a bad signature -> FAILED_MeteringSignatureNotValid + close.
+    if (not crypto::verify_metering_receipt_signature(variant->get_exi_payload(), m_ctx.contract_leaf_der)) {
+        m_ctx.log("PnC MeteringReceipt: signature verification failed");
+        res.response_code = dt::ResponseCode::FAILED_MeteringSignatureNotValid;
+        m_ctx.respond(res);
+        m_ctx.session_stopped = true;
+        return {};
+    }
+
+    m_ctx.receipt_received = true;
+    res.response_code = dt::ResponseCode::OK;
     m_ctx.respond(res);
 
     // Resume the charge loop the MeteringReceipt was requested from.

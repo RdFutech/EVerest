@@ -47,7 +47,8 @@ void forward_ev_setpoint(const message_2::CurrentDemandRequest& req, const sessi
 message_2::CurrentDemandResponse handle_request(const message_2::CurrentDemandRequest& req,
                                                 const dt::SessionId& session_id, const d2::SessionConfig& config,
                                                 float present_voltage, float present_current,
-                                                uint8_t sa_schedule_tuple_id, bool charger_stop) {
+                                                uint8_t sa_schedule_tuple_id, bool charger_stop,
+                                                bool request_receipt) {
     message_2::CurrentDemandResponse res;
     res.header.session_id = session_id;
     res.response_code = dt::ResponseCode::OK;
@@ -73,7 +74,9 @@ message_2::CurrentDemandResponse handle_request(const message_2::CurrentDemandRe
 
     res.evse_id = config.evse_id;
     res.sa_schedule_tuple_id = sa_schedule_tuple_id;
-    res.receipt_required = std::nullopt; // EIM: no metering receipt
+    // PnC: request a signed MeteringReceipt from the EV when configured (ev_receipt_required); EIM never
+    // sets it ([V2G2-691]).
+    res.receipt_required = request_receipt ? std::optional<bool>{true} : std::nullopt;
 
     return res;
 }
@@ -123,8 +126,12 @@ Result CurrentDemand::feed(Event ev) {
 
     forward_ev_setpoint(req, m_ctx.feedback);
 
+    // Request a signed MeteringReceipt (PnC only, when configured and not yet received).
+    const bool request_receipt =
+        m_ctx.session_config.receipt_required and m_ctx.contract_selected and not m_ctx.receipt_received;
     const auto res = handle_request(req, m_ctx.get_session_id(), m_ctx.session_config, m_ctx.present_voltage,
-                                    m_ctx.present_current, m_ctx.sa_schedule_tuple_id, m_ctx.charger_stop_requested);
+                                    m_ctx.present_current, m_ctx.sa_schedule_tuple_id, m_ctx.charger_stop_requested,
+                                    request_receipt);
     m_ctx.respond(res);
 
     return {};

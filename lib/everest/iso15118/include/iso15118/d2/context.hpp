@@ -175,6 +175,9 @@ public:
     // PaymentDetails (leaf DER + eMAID + chain PEM + GenChallenge); consumed by the Authorization state
     // to verify the AuthorizationReq signature and challenge and to publish the require_auth_pnc token.
     bool contract_selected{false};
+    // Set once the SUT has received and accepted a MeteringReceipt, so it stops setting ReceiptRequired
+    // in the subsequent charge-loop responses.
+    bool receipt_received{false};
     std::vector<uint8_t> contract_leaf_der{};
     std::string contract_emaid{};
     std::string contract_chain_pem{};

@@ -17,7 +17,7 @@ SCENARIO("ISO 15118-2 SECC ChargingStatus handling") {
     message_2::ChargingStatusRequest req;
 
     GIVEN("A normal AC charge-loop request") {
-        const auto res = d2::state::handle_request(req, id, config, 1, false);
+        const auto res = d2::state::handle_request(req, id, config, 1, false, false);
         THEN("OK, EVSE id and tuple id echoed, receipt present but false for EIM") {
             REQUIRE(res.response_code == dt::ResponseCode::OK);
             REQUIRE(res.evse_id == "DE*PNX*E12345*1");
@@ -30,7 +30,7 @@ SCENARIO("ISO 15118-2 SECC ChargingStatus handling") {
     }
 
     GIVEN("A charger-initiated stop") {
-        const auto res = d2::state::handle_request(req, id, config, 1, true);
+        const auto res = d2::state::handle_request(req, id, config, 1, true, false);
         THEN("EVSENotification StopCharging") {
             REQUIRE(res.ac_evse_status.notification == dt::EVSENotification::StopCharging);
         }

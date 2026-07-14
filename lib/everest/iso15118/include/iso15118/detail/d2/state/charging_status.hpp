@@ -14,6 +14,7 @@ namespace dt = message_2::datatypes;
 
 message_2::ChargingStatusResponse handle_request(const message_2::ChargingStatusRequest& req,
                                                  const dt::SessionId& session_id, const d2::SessionConfig& config,
-                                                 uint8_t sa_schedule_tuple_id, bool charger_stop);
+                                                 uint8_t sa_schedule_tuple_id, bool charger_stop,
+                                                 bool request_receipt);
 
 } // namespace iso15118::d2::state

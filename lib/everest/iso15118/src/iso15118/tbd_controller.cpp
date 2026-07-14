@@ -141,6 +141,10 @@ void TbdController::update_powersupply_limits(const d20::DcTransferLimits& limit
     evse_setup.powersupply_limits = limits;
 }
 
+void TbdController::update_receipt_required(bool receipt_required) {
+    evse_setup.iso2_receipt_required = receipt_required;
+}
+
 void TbdController::update_energy_modes(const std::vector<message_20::datatypes::ServiceCategory>& modes) {
     evse_setup.supported_energy_services = modes;
 

@@ -44,6 +44,8 @@ public:
                                        bool cert_install_service);
     void update_dc_limits(const d20::DcTransferLimits&);
     void update_powersupply_limits(const d20::DcTransferLimits&);
+    // ISO 15118-2: request a (signed) MeteringReceipt from the EV (ReceiptRequired in the charge loop).
+    void update_receipt_required(bool);
     void update_energy_modes(const std::vector<message_20::datatypes::ServiceCategory>&);
     void update_ac_limits(const d20::AcTransferLimits&);
 

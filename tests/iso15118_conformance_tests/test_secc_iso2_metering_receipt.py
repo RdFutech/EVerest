@@ -25,8 +25,24 @@ import pytest
 
 from everest.testing.core_utils.common import Requirement
 
+from copy import deepcopy
+
+from everest.testing.core_utils._configuration.everest_configuration_strategies.everest_configuration_strategy import \
+    EverestConfigAdjustmentStrategy
+
 from harness import pics
 from harness.v2g import ConnectionClosed
+
+
+class _ReceiptRequiredStrategy(EverestConfigAdjustmentStrategy):
+    """Set EvseManager's ev_receipt_required=true so the SUT requests a signed MeteringReceipt
+    (ReceiptRequired in the charge loop). Only effective for PnC/Contract sessions."""
+
+    def adjust_everest_configuration(self, everest_config: dict) -> dict:
+        cfg = deepcopy(everest_config)
+        cfg["active_modules"]["connector_1"]["config_module"]["ev_receipt_required"] = True
+        return cfg
+
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -63,6 +79,7 @@ def _require_v2g(ev):
 # DC 001 -- empirical discovery: the SUT never requests a receipt (N/A)
 # ---------------------------------------------------------------------------
 @pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+@pytest.mark.everest_config_adaptions(_ReceiptRequiredStrategy())
 async def test_tc_secc_dc_vtb_metering_receipt_001(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_001.
 

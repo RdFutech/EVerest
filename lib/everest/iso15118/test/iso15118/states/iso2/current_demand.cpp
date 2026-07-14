@@ -21,7 +21,7 @@ SCENARIO("ISO 15118-2 SECC CurrentDemand handling") {
     req.ev_target_voltage = dt::to_physical_value(400.0f, dt::Unit::V);
 
     GIVEN("A normal charge-loop request") {
-        const auto res = d2::state::handle_request(req, id, config, 400.0f, 20.0f, 1, false);
+        const auto res = d2::state::handle_request(req, id, config, 400.0f, 20.0f, 1, false, false);
         THEN("OK, present values, EVSE id and tuple id echoed, EIM has no receipt") {
             REQUIRE(res.response_code == dt::ResponseCode::OK);
             REQUIRE(res.evse_id == "DE*PNX*E12345*1");
@@ -35,7 +35,7 @@ SCENARIO("ISO 15118-2 SECC CurrentDemand handling") {
     }
 
     GIVEN("A charger-initiated stop") {
-        const auto res = d2::state::handle_request(req, id, config, 400.0f, 20.0f, 1, true);
+        const auto res = d2::state::handle_request(req, id, config, 400.0f, 20.0f, 1, true, false);
         THEN("EVSENotification StopCharging and EVSE_Shutdown") {
             REQUIRE(res.dc_evse_status.notification == dt::EVSENotification::StopCharging);
             REQUIRE(res.dc_evse_status.status_code == dt::DC_EVSEStatusCode::EVSE_Shutdown);

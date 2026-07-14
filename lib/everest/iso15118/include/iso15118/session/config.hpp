@@ -125,6 +125,10 @@ struct EvseSetupConfig {
     // Contract payment option and runs the PnC PaymentDetails/Authorization flow. The MO/V2G root paths
     // are used to validate the contract certificate chain.
     bool iso2_pnc_enabled{false};
+    // ISO 15118-2: request a (signed) MeteringReceipt from the EV (sets ReceiptRequired in the DC
+    // CurrentDemandRes / AC ChargingStatusRes charge loop). Only effective for PnC (Contract) sessions
+    // per [V2G2-691]. Driven by EvseManager's ev_receipt_required config via receipt_is_required.
+    bool iso2_receipt_required{false};
     std::string contract_mo_root_path{};
     std::string contract_v2g_root_path{};
 };
@@ -171,6 +175,10 @@ struct SessionConfig {
 
     // ISO 15118-2 Plug-and-Charge (Contract payment); see EvseSetupConfig.
     bool iso2_pnc_enabled{false};
+    // ISO 15118-2: request a (signed) MeteringReceipt from the EV (sets ReceiptRequired in the DC
+    // CurrentDemandRes / AC ChargingStatusRes charge loop). Only effective for PnC (Contract) sessions
+    // per [V2G2-691]. Driven by EvseManager's ev_receipt_required config via receipt_is_required.
+    bool iso2_receipt_required{false};
     std::string contract_mo_root_path{};
     std::string contract_v2g_root_path{};
 };

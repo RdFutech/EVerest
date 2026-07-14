@@ -14,7 +14,8 @@ namespace iso15118::d2::state {
 
 message_2::ChargingStatusResponse handle_request([[maybe_unused]] const message_2::ChargingStatusRequest& req,
                                                  const dt::SessionId& session_id, const d2::SessionConfig& config,
-                                                 uint8_t sa_schedule_tuple_id, bool charger_stop) {
+                                                 uint8_t sa_schedule_tuple_id, bool charger_stop,
+                                                 bool request_receipt) {
     message_2::ChargingStatusResponse res;
     res.header.session_id = session_id;
     res.response_code = dt::ResponseCode::OK;
@@ -26,7 +27,8 @@ message_2::ChargingStatusResponse handle_request([[maybe_unused]] const message_
     res.ac_evse_status = make_ac_evse_status();
     res.ac_evse_status.notification = charger_stop ? dt::EVSENotification::StopCharging : dt::EVSENotification::None;
 
-    res.receipt_required = false; // EIM: [V2G2-691] field present, always false
+    // [V2G2-691] field always present. PnC: request a signed MeteringReceipt when configured; EIM false.
+    res.receipt_required = request_receipt;
 
     return res;
 }
@@ -71,8 +73,10 @@ Result ChargingStatus::feed(Event ev) {
         first_response = false;
     }
 
+    const bool request_receipt =
+        m_ctx.session_config.receipt_required and m_ctx.contract_selected and not m_ctx.receipt_received;
     const auto res = handle_request(req, m_ctx.get_session_id(), m_ctx.session_config, m_ctx.sa_schedule_tuple_id,
-                                    m_ctx.charger_stop_requested);
+                                    m_ctx.charger_stop_requested, request_receipt);
     m_ctx.respond(res);
 
     return {};

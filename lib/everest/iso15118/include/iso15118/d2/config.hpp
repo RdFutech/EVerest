@@ -44,6 +44,10 @@ struct SessionConfig {
     bool pnc_enabled{false};
     std::string mo_root_cert_path{};
     std::string v2g_root_cert_path{};
+
+    // Request a (signed) MeteringReceipt from the EV: set ReceiptRequired in the CurrentDemandRes (DC) /
+    // ChargingStatusRes (AC) charge loop. Effective only for PnC sessions ([V2G2-691]).
+    bool receipt_required{false};
 };
 
 // Retained across a paused session so a returning EV can re-join with OK_OldSessionJoined. For EIM the

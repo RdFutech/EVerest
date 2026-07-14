@@ -76,6 +76,7 @@ d2::SessionConfig make_d2_config(const session::SessionConfig& config) {
     out.pnc_enabled = config.iso2_pnc_enabled;
     out.mo_root_cert_path = config.contract_mo_root_path;
     out.v2g_root_cert_path = config.contract_v2g_root_path;
+    out.receipt_required = config.iso2_receipt_required;
 
     return out;
 }
