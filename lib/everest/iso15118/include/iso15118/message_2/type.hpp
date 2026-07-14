@@ -38,10 +38,13 @@ enum class Type {
     WeldingDetectionRes,
     SessionStopReq,
     SessionStopRes,
+    MeteringReceiptReq,
+    MeteringReceiptRes,
     // Relay-only: the SECC does not decode/verify CertificateInstallation (Plug-and-Charge
     // provisioning). The raw request EXI is forwarded to the module and the raw response EXI is
     // spliced back verbatim, so only the request type is tracked here (no message struct / TypeTrait).
     CertificateInstallationReq,
+    CertificateUpdateReq,
 };
 
 template <typename T> struct TypeTrait {
@@ -93,6 +96,8 @@ CREATE_TYPE_TRAIT(WeldingDetectionRequest, WeldingDetectionReq);
 CREATE_TYPE_TRAIT(WeldingDetectionResponse, WeldingDetectionRes);
 CREATE_TYPE_TRAIT(SessionStopRequest, SessionStopReq);
 CREATE_TYPE_TRAIT(SessionStopResponse, SessionStopRes);
+CREATE_TYPE_TRAIT(MeteringReceiptRequest, MeteringReceiptReq);
+CREATE_TYPE_TRAIT(MeteringReceiptResponse, MeteringReceiptRes);
 
 #ifdef CREATE_TYPE_TRAIT_PUSHED
 #define CREATE_TYPE_TRAIT CREATE_TYPE_TRAIT_PUSHED

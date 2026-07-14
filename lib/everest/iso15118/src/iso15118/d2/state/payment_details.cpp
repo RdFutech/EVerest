@@ -42,8 +42,10 @@ Result PaymentDetails::feed(Event ev) {
     }
 
     // Plug-and-Charge: after PaymentServiceSelection(Contract) the EV may run a CertificateInstallation
-    // before PaymentDetails. Relay it (raw pass-through), then return here for the PaymentDetailsReq.
-    if (m_ctx.peek_request_type() == message_2::Type::CertificateInstallationReq) {
+    // or CertificateUpdate before PaymentDetails. Relay it (raw pass-through) via the same state, then
+    // return here for the PaymentDetailsReq.
+    if (m_ctx.peek_request_type() == message_2::Type::CertificateInstallationReq or
+        m_ctx.peek_request_type() == message_2::Type::CertificateUpdateReq) {
         return m_ctx.create_state<CertificateInstallation>();
     }
 

@@ -71,6 +71,12 @@ using AcChargeLoopReq = std::variant<AcReqControlMode, dt::DisplayParameters, Me
 using AcLimits = std::variant<dt::AC_CPDReqEnergyTransferMode, dt::BPT_AC_CPDReqEnergyTransferMode,
                               dt::DER_AC_CPDReqEnergyTransferMode>;
 
+// Which PnC certificate exchange the SECC is relaying to the backend (ISO 15118-2).
+enum class CertificateExchangeAction {
+    Install,
+    Update,
+};
+
 struct Callbacks {
     std::function<void(Signal)> signal;
     std::function<void(float)> dc_pre_charge_target_voltage;
@@ -96,10 +102,12 @@ struct Callbacks {
     // authorization for the given eMAID (and PEM contract certificate chain) from the higher layer.
     std::function<void(const std::string& emaid, const std::string& contract_chain_pem)> require_auth_pnc;
 
-    // ISO 15118-2 Plug-and-Charge CertificateInstallation relay: the SECC received a
-    // CertificateInstallationReq and forwards the raw request EXI (base64) to the higher layer (CSMS/CPS
-    // backend). The response is injected back asynchronously via a CertificateResponse control event.
-    std::function<void(const std::string& exi_request_base64)> certificate_request;
+    // ISO 15118-2 Plug-and-Charge certificate relay: the SECC received a CertificateInstallationReq or
+    // CertificateUpdateReq and forwards the raw request EXI (base64) plus which action it is to the higher
+    // layer (CSMS/CPS backend). The response is injected back asynchronously via a CertificateResponse
+    // control event.
+    std::function<void(const std::string& exi_request_base64, CertificateExchangeAction action)>
+        certificate_request;
 };
 
 } // namespace feedback
@@ -129,7 +137,7 @@ public:
     void ac_limits(const feedback::AcLimits&) const;
     void ev_termination(const std::string&, const std::string&) const;
     void require_auth_pnc(const std::string& emaid, const std::string& contract_chain_pem) const;
-    void certificate_request(const std::string& exi_request_base64) const;
+    void certificate_request(const std::string& exi_request_base64, feedback::CertificateExchangeAction action) const;
 
 private:
     feedback::Callbacks callbacks;

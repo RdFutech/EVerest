@@ -783,11 +783,15 @@ iso15118::session::feedback::Callbacks ISO15118_chargerImpl::create_callbacks() 
     // CertificateInstallationReq EXI (base64). Republish it verbatim on the iso15118_extensions
     // interface (iso15118_certificate_request) so the CSMS/CPS backend can build the response. The
     // response is delivered async via handle_set_get_certificate_response (see on_certificate_response).
-    callbacks.certificate_request = [this](const std::string& exi_request_base64) {
+    callbacks.certificate_request = [this](const std::string& exi_request_base64,
+                                           iso15118::session::feedback::CertificateExchangeAction action) {
         types::iso15118::RequestExiStreamSchema request;
         request.exi_request = exi_request_base64;
         request.iso15118_schema_version = "urn:iso:15118:2:2013:MsgDef";
-        request.certificate_action = types::iso15118::CertificateActionEnum::Install;
+        request.certificate_action =
+            (action == iso15118::session::feedback::CertificateExchangeAction::Update)
+                ? types::iso15118::CertificateActionEnum::Update
+                : types::iso15118::CertificateActionEnum::Install;
         this->mod->p_extensions->publish_iso15118_certificate_request(request);
     };
 

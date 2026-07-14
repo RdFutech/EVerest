@@ -38,4 +38,12 @@ ContractValidationResult validate_contract_chain(const std::vector<uint8_t>& lea
 // and the ECDSA-P256 signature verifies.
 bool verify_authorization_signature(const std::vector<uint8_t>& request_exi, const std::vector<uint8_t>& leaf_der);
 
+// Verify the ISO 15118-2 xmldsig signature carried in the message header over the signed
+// MeteringReceiptReq element. Same scheme as verify_authorization_signature (contract-key ECDSA-P256
+// over the SignedInfo, digest over the signed element fragment) but the signed element is the whole
+// MeteringReceiptReq. `request_exi` is the raw EXI of the received message; the contract public key is
+// taken from `leaf_der`.
+bool verify_metering_receipt_signature(const std::vector<uint8_t>& request_exi,
+                                       const std::vector<uint8_t>& leaf_der);
+
 } // namespace iso15118::d2::crypto

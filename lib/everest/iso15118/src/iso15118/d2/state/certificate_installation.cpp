@@ -116,12 +116,19 @@ Result CertificateInstallation::feed(Event ev) {
     }
 
     const auto variant = m_ctx.pull_request();
-    if (variant->get_type() != message_2::Type::CertificateInstallationReq) {
-        m_ctx.log("CertificateInstallation: expected CertificateInstallationReq, got type id: %d",
-                  variant->get_type());
+    // This relay handles both PnC certificate exchanges (identical raw-EXI pass-through); the action
+    // tells the backend which one it is.
+    const auto type = variant->get_type();
+    if (type != message_2::Type::CertificateInstallationReq and type != message_2::Type::CertificateUpdateReq) {
+        m_ctx.log("CertificateInstallation: expected CertificateInstallationReq/CertificateUpdateReq, "
+                  "got type id: %d",
+                  type);
         m_ctx.session_stopped = true;
         return {};
     }
+    const auto action = (type == message_2::Type::CertificateUpdateReq)
+                            ? session::feedback::CertificateExchangeAction::Update
+                            : session::feedback::CertificateExchangeAction::Install;
 
     const auto& exi = variant->get_exi_payload();
     if (exi.empty()) {
@@ -131,7 +138,7 @@ Result CertificateInstallation::feed(Event ev) {
     }
 
     request_forwarded = true;
-    m_ctx.feedback.certificate_request(base64_encode(exi));
+    m_ctx.feedback.certificate_request(base64_encode(exi), action);
 
     // Park: no response is staged until the module injects the CertificateInstallationRes.
     return {};

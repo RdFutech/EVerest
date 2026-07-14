@@ -97,13 +97,19 @@ Variant::Variant(const io::StreamInputView& buffer_view) {
         insert_type(va, body.SessionStopReq);
     } else if (body.SessionStopRes_isUsed) {
         insert_type(va, body.SessionStopRes);
+    } else if (body.MeteringReceiptReq_isUsed) {
+        insert_type(va, body.MeteringReceiptReq);
     } else if (body.CertificateInstallationReq_isUsed) {
         // Relay-only: mark the type so the d2 SECC engine can forward the raw request EXI
         // (get_exi_payload()) to the module and splice the raw CertificateInstallationRes back. No
         // message struct is decoded here (data stays null, no custom deleter).
         type = Type::CertificateInstallationReq;
+    } else if (body.CertificateUpdateReq_isUsed) {
+        // Relay-only, same as CertificateInstallationReq: forward the raw request EXI and splice the raw
+        // CertificateUpdateRes back. The action (Update) is derived from this type in the relay state.
+        type = Type::CertificateUpdateReq;
     } else {
-        // CertificateUpdate, MeteringReceipt are out of scope
+        // MeteringReceipt is out of scope
         error = "chosen message type unhandled";
     }
 

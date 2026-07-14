@@ -125,6 +125,7 @@ target_sources(iso15118
         d2/state/charging_status.cpp
         d2/state/welding_detection.cpp
         d2/state/session_stop.cpp
+        d2/state/metering_receipt.cpp
 
         d20/state/session_setup.cpp
         d20/state/authorization_setup.cpp
@@ -202,6 +203,7 @@ target_sources(iso15118
         message_2/current_demand.cpp
         message_2/welding_detection.cpp
         message_2/session_stop.cpp
+        message_2/metering_receipt.cpp
 
         tbd_controller.cpp
         ev_controller.cpp

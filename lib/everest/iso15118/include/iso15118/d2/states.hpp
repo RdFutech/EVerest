@@ -29,6 +29,7 @@ enum class StateID {
     ChargeParameterDiscovery,
     PowerDelivery,
     SessionStop,
+    MeteringReceipt,
     // DC branch
     CableCheck,
     PreCharge,

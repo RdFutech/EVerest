@@ -52,6 +52,8 @@ CREATE_TYPE_TRAIT(WeldingDetectionRequest, SAP);
 CREATE_TYPE_TRAIT(WeldingDetectionResponse, SAP);
 CREATE_TYPE_TRAIT(SessionStopRequest, SAP);
 CREATE_TYPE_TRAIT(SessionStopResponse, SAP);
+CREATE_TYPE_TRAIT(MeteringReceiptRequest, SAP);
+CREATE_TYPE_TRAIT(MeteringReceiptResponse, SAP);
 
 #ifdef CREATE_TYPE_TRAIT_PUSHED
 #define CREATE_TYPE_TRAIT CREATE_TYPE_TRAIT_PUSHED

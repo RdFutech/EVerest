@@ -337,4 +337,108 @@ bool verify_authorization_signature(const std::vector<uint8_t>& request_exi, con
     return ok;
 }
 
+bool verify_metering_receipt_signature(const std::vector<uint8_t>& request_exi,
+                                       const std::vector<uint8_t>& leaf_der) {
+    if (request_exi.empty() or leaf_der.empty()) {
+        return false;
+    }
+
+    // Re-decode the raw request to recover the cbv2g iso2 structs (Header.Signature + MeteringReceiptReq).
+    exi_bitstream_t in_stream;
+    exi_bitstream_init(&in_stream, const_cast<uint8_t*>(request_exi.data()), request_exi.size(), 0, nullptr);
+    auto doc = std::make_unique<iso2_exiDocument>();
+    if (decode_iso2_exiDocument(&in_stream, doc.get()) != 0) {
+        logf_error("PnC: failed to re-decode MeteringReceiptReq for signature verification");
+        return false;
+    }
+
+    if (doc->V2G_Message.Header.Signature_isUsed == 0) {
+        logf_error("PnC: MeteringReceiptReq carries no signature");
+        return false;
+    }
+    if (doc->V2G_Message.Body.MeteringReceiptReq_isUsed == 0) {
+        logf_error("PnC: re-decoded message is not a MeteringReceiptReq");
+        return false;
+    }
+
+    const iso2_SignatureType& signature = doc->V2G_Message.Header.Signature;
+
+    auto leaf = der_to_x509(leaf_der);
+    if (leaf == nullptr) {
+        return false;
+    }
+    PKEY_ptr pkey(X509_get_pubkey(leaf.get()), &EVP_PKEY_free);
+    if (pkey == nullptr) {
+        return false;
+    }
+
+    std::array<uint8_t, MAX_EXI_SIZE> exi_buffer{};
+    exi_bitstream_t stream;
+
+    // 1) digest over the signed MeteringReceiptReq EXI fragment; compare against Reference[0].DigestValue.
+    {
+        auto fragment = std::make_unique<iso2_exiFragment>();
+        init_iso2_exiFragment(fragment.get());
+        fragment->MeteringReceiptReq_isUsed = 1;
+        std::memcpy(&fragment->MeteringReceiptReq, &doc->V2G_Message.Body.MeteringReceiptReq,
+                    sizeof(fragment->MeteringReceiptReq));
+
+        exi_bitstream_init(&stream, exi_buffer.data(), MAX_EXI_SIZE, 0, nullptr);
+        if (encode_iso2_exiFragment(&stream, fragment.get()) != 0) {
+            logf_error("PnC: failed to encode MeteringReceiptReq fragment");
+            return false;
+        }
+
+        std::array<uint8_t, SHA256_LEN> digest{};
+        if (not sha256(exi_buffer.data(), exi_bitstream_get_length(&stream), digest)) {
+            return false;
+        }
+
+        const iso2_ReferenceType& ref = signature.SignedInfo.Reference.array[0];
+        if (ref.DigestValue.bytesLen != digest.size() or
+            std::memcmp(ref.DigestValue.bytes, digest.data(), digest.size()) != 0) {
+            logf_error("PnC: MeteringReceiptReq digest mismatch");
+            return false;
+        }
+    }
+
+    // 2) digest over the SignedInfo xmldsig fragment; ECDSA-verify against the contract public key.
+    std::array<uint8_t, SHA256_LEN> si_digest{};
+    {
+        auto sig_fragment = std::make_unique<iso2_xmldsigFragment>();
+        init_iso2_xmldsigFragment(sig_fragment.get());
+        sig_fragment->SignedInfo_isUsed = 1;
+        sig_fragment->SignedInfo = signature.SignedInfo;
+
+        // [V2G2-771] the optional fields below must not be present in the fragment to be verified.
+        sig_fragment->SignedInfo.Id_isUsed = 0;
+        sig_fragment->SignedInfo.CanonicalizationMethod.ANY_isUsed = 0;
+        sig_fragment->SignedInfo.SignatureMethod.HMACOutputLength_isUsed = 0;
+        sig_fragment->SignedInfo.SignatureMethod.ANY_isUsed = 0;
+        for (auto* ref = sig_fragment->SignedInfo.Reference.array;
+             ref != sig_fragment->SignedInfo.Reference.array + sig_fragment->SignedInfo.Reference.arrayLen; ++ref) {
+            ref->Type_isUsed = 0;
+            ref->Transforms.Transform.ANY_isUsed = 0;
+            ref->Transforms.Transform.XPath_isUsed = 0;
+            ref->DigestMethod.ANY_isUsed = 0;
+        }
+
+        exi_bitstream_init(&stream, exi_buffer.data(), MAX_EXI_SIZE, 0, nullptr);
+        if (encode_iso2_xmldsigFragment(&stream, sig_fragment.get()) != 0) {
+            logf_error("PnC: failed to encode SignedInfo fragment");
+            return false;
+        }
+        if (not sha256(exi_buffer.data(), exi_bitstream_get_length(&stream), si_digest)) {
+            return false;
+        }
+    }
+
+    const bool ok = ecdsa_verify(pkey.get(), signature.SignatureValue.CONTENT.bytes,
+                                 signature.SignatureValue.CONTENT.bytesLen, si_digest);
+    if (not ok) {
+        logf_error("PnC: MeteringReceiptReq signature verification failed");
+    }
+    return ok;
+}
+
 } // namespace iso15118::d2::crypto

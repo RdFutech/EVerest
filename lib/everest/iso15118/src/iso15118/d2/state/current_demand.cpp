@@ -2,6 +2,7 @@
 // Copyright 2025 Pionix GmbH and Contributors to EVerest
 #include <iso15118/d2/state/current_demand.hpp>
 
+#include <iso15118/d2/state/metering_receipt.hpp>
 #include <iso15118/d2/state/power_delivery.hpp>
 
 #include <iso15118/message/common_types.hpp>
@@ -96,6 +97,11 @@ Result CurrentDemand::feed(Event ev) {
         return {};
     }
 
+    // A MeteringReceiptReq (PnC, after ReceiptRequired) is handled by the MeteringReceipt state, which
+    // returns to this loop afterwards.
+    if (m_ctx.peek_request_type() == message_2::Type::MeteringReceiptReq) {
+        return m_ctx.create_state<MeteringReceipt>();
+    }
     // The charge loop ends when the EV sends PowerDeliveryReq(Stop); hand it to PowerDelivery.
     if (m_ctx.peek_request_type() != message_2::Type::CurrentDemandReq) {
         return m_ctx.create_state<PowerDelivery>();
