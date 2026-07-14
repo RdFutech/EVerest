@@ -962,22 +962,28 @@ class Iso2Session:
         return decoded, time.monotonic() - t0
 
     def metering_receipt(self, meter_reading=1234, sa_schedule_tuple_id=None,
-                         session_id=None, timeout_s=5.0, **overrides):
+                         session_id=None, sign_key=None, sign_password="",
+                         receipt_id="id1", timeout_s=5.0, **overrides):
         """Send a MeteringReceiptReq and return (decoded_res, latency_s).
 
-        eIM: unsigned (no XML signature). Carries its own SessionID (the current
-        session's), the selected SAScheduleTupleID and a MeterInfo. Provided for
-        the MeteringReceipt discovery TC; the eIM SUT never requests a receipt so
-        this is out of sequence in practice."""
+        Carries its own SessionID (the current session's), the selected
+        SAScheduleTupleID and a MeterInfo. When sign_key is given (Plug-and-Charge)
+        the whole MeteringReceiptReq element is signed over its EXI fragment with
+        that key (the contract leaf key), referenced by receipt_id; the SUT
+        validates the signature. Without sign_key it is unsigned (eIM)."""
         tuple_id = (self.sa_schedule_tuple_id if sa_schedule_tuple_id is None
                     else sa_schedule_tuple_id)
         sid = self.session_id if session_id is None else session_id
-        body = {"MeteringReceiptReq": {
+        req = {
+            "Id": receipt_id,
             "SessionID": bytes(sid).hex(),
             "SAScheduleTupleID": int(tuple_id),
             "MeterInfo": {"MeterID": "DEPNX0000000001",
                           "MeterReading": int(meter_reading)},
-        }}
+        }
+        if sign_key is not None:
+            req["Sign"] = {"key_path": str(sign_key), "key_password": sign_password}
+        body = {"MeteringReceiptReq": req}
         _deep_merge(body, overrides)
         t0 = time.monotonic()
         self.send_message(body, session_id=session_id)

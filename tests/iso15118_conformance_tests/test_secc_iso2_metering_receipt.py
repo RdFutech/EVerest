@@ -26,6 +26,7 @@ import pytest
 from everest.testing.core_utils.common import Requirement
 
 from harness import pics
+from harness.v2g import ConnectionClosed
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -44,11 +45,12 @@ _PNC_NOTE = (
     "requests via ReceiptRequired). This is an eIM free-service SUT "
     "(identification_mode=eIM) that never sets ReceiptRequired -- MeteringReceipt "
     "is out of sequence and unreachable. See DC_001 for the empirical evidence. "
-    "NB: even a PnC config cannot exercise this group here -- EvseManager honours "
-    "ev_receipt_required only on EvseV2G (ReceiptRequired=true when the Contract "
-    "payment option is selected), Evse15118D20 stubs handle_receipt_is_required "
-    "as a no-op, and the exi_codec_bridge does not sign a MeteringReceiptReq, so "
-    "the signed-receipt flow cannot be driven on this SUT/harness.")
+    "EvseManager honours ev_receipt_required on EvseV2G (ReceiptRequired=true when "
+    "the Contract payment option is selected); Evse15118D20 stubs "
+    "handle_receipt_is_required as a no-op, so it never sets ReceiptRequired and "
+    "the receipt flow is unreachable on d20. (The exi_codec_bridge and libiso15118 "
+    "SECC now do support signing/verifying a MeteringReceiptReq -- the gap is the "
+    "d20 EVSE-side ReceiptRequired trigger.)")
 
 
 def _require_v2g(ev):
@@ -60,36 +62,54 @@ def _require_v2g(ev):
 # ---------------------------------------------------------------------------
 # DC 001 -- empirical discovery: the SUT never requests a receipt (N/A)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_dc_vtb_metering_receipt_001(conformance_ev):
+@pytest.mark.everest_core_config("config-test-conformance-pnc.yaml")
+async def test_tc_secc_dc_vtb_metering_receipt_001(conformance_ev, pki, iso_stack):
     """TC_SECC_DC_VTB_MeteringReceipt_001.
 
     Test objective: GoodCase; MeteringReceiptReq carrying a valid signature, the
     current SessionID, a valid SAScheduleTupleID and MeterInfo -> MeteringReceiptRes
-    OK. Only reachable when the SUT set ReceiptRequired=true in a prior
-    CurrentDemandRes. This test drives the DC charge loop and checks whether this
-    eIM free-service SUT ever requests a receipt; it does not, so the case is
-    gated N/A with that evidence.
+    OK.
+
+    Driven from the EV side (the Test System is the EV): run a full Plug-and-Charge
+    DC session to the CurrentDemand loop (Contract -> PaymentDetails so the SECC
+    captures the contract leaf, signed Authorization, CableCheck/PreCharge/
+    PowerDelivery(Start)), then send a MeteringReceiptReq signed with the contract
+    leaf key and check the SUT validates it -> MeteringReceiptRes(OK). No xfail
+    masking: Evse15118D20 verifies the signature and answers OK; a stack that does
+    not handle the MeteringReceipt fails honestly.
     """
     ev = conformance_ev
     _require_v2g(ev)
-    await ev.good_case(up_to="power_delivery_start")
+    # Full Plug-and-Charge DC session to the CurrentDemand loop (good_case coordinates
+    # the BSP/contactor handshake CableCheck needs). pnc=True runs Contract ->
+    # PaymentDetails (SECC captures the contract leaf) -> signed Authorization.
+    await ev.good_case(up_to="power_delivery_start", tls=True,
+                       tls_root=pki.v2g_root_pem, pnc=True, pki=pki)
 
-    # Drive several CurrentDemand exchanges and watch for ReceiptRequired.
+    # A MeteringReceiptReq is only in sequence after the SUT sets ReceiptRequired=true
+    # in a CurrentDemandRes. Drive the charge loop and watch for it.
     _decoded, _latency, loops, receipt_seen = await ev.current_demand_loop(loops=5)
     if not receipt_seen:
         pics.skip_not_applicable(
-            f"empirically confirmed: the SUT set ReceiptRequired=false in all "
-            f"{loops} CurrentDemandRes of the charge loop -- it never requests a "
-            f"metering receipt (eIM free service, no pnC). {_PNC_NOTE}")
+            f"SUT set ReceiptRequired=false in all {loops} CurrentDemandRes: it did "
+            f"not request a metering receipt, so MeteringReceiptReq is out of "
+            f"sequence. EvseManager sets ev_receipt_required under Contract and "
+            f"EvseV2G honours it, but Evse15118D20 stubs the EVSE-side "
+            f"ReceiptRequired trigger (handle_receipt_is_required), so the receipt "
+            f"flow is unreachable on d20. {_PNC_NOTE}")
         return
-    # If the SUT unexpectedly requested a receipt, send an (unsigned, eIM)
-    # MeteringReceiptReq and check the response is accepted or a signature error.
-    decoded, latency = await ev.metering_receipt()
+
+    # Receipt requested -> send a MeteringReceiptReq signed with the contract leaf
+    # key; the SUT validates the signature -> MeteringReceiptRes(OK).
+    try:
+        decoded, latency = await ev.metering_receipt(
+            sign_key=pki.leaf_key_path, sign_password=pki.leaf_key_password)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT did not answer the signed MeteringReceiptReq: {exc!r}"
     assert decoded.get("name") == "MeteringReceiptRes", \
         f"expected MeteringReceiptRes, got {decoded.get('name')}: {decoded}"
-    assert decoded["msg"]["ResponseCode"] in (
-        "OK", "FAILED_MeteringSignatureNotValid"), \
-        f"unexpected MeteringReceiptRes ResponseCode ({latency:.1f}s): {decoded}"
+    assert decoded["msg"]["ResponseCode"] == "OK", \
+        f"expected MeteringReceiptRes OK, got {decoded['msg']['ResponseCode']}: {decoded}"
 
 
 # ---------------------------------------------------------------------------

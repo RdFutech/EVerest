@@ -1029,7 +1029,7 @@ class ConformanceTestEv:
     # -- composite good-case procedure ------------------------------------
     async def good_case(self, up_to: str, run_id=DEFAULT_RUN_ID,
                        cp_state="B", ac=False, ac_energy_transfer_mode="AC_three_phase_core",
-                       tls=False, tls_root=None):
+                       tls=False, tls_root=None, pnc=False, pki=None):
         """Run the GoodCase procedure up to a given phase.
 
         Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
@@ -1106,16 +1106,32 @@ class ConformanceTestEv:
         if up_to == "service_discovery":
             return result
 
-        # eIM: select ExternalPayment for the offered ChargeService.
-        ps_res, ps_latency = await self.payment_service_selection()
+        if pnc:
+            # Plug-and-Charge: select Contract for the offered ChargeService.
+            ps_res, ps_latency = await self.payment_service_selection(
+                payment_option="Contract", selected_services=[{"ServiceID": 1}])
+        else:
+            # eIM: select ExternalPayment for the offered ChargeService.
+            ps_res, ps_latency = await self.payment_service_selection()
         result["payment_selection_res"] = ps_res
         result["payment_selection_latency"] = ps_latency
         if up_to == "payment_selection":
             return result
 
-        # eIM auto-authorization: drive the EVSEProcessing loop to Finished.
-        auth_res, auth_latency, auth_polls = \
-            await self.authorization_until_finished()
+        if pnc:
+            # Plug-and-Charge: present the contract chain in PaymentDetails, then a
+            # signed AuthorizationReq (signed with the contract leaf key).
+            pd_res, _ = await self.payment_details(
+                emaid=pki.emaid, certificate=pki.leaf_der_hex,
+                sub_certificates=pki.sub_ca_der_hex)
+            result["payment_details_res"] = pd_res
+            auth_res, auth_latency, auth_polls = await self.authorization_until_finished(
+                gen_challenge=pd_res["msg"]["GenChallenge"], sign_key=pki.leaf_key_path,
+                sign_password=pki.leaf_key_password, auth_id="ID1")
+        else:
+            # eIM auto-authorization: drive the EVSEProcessing loop to Finished.
+            auth_res, auth_latency, auth_polls = \
+                await self.authorization_until_finished()
         result["authorization_res"] = auth_res
         result["authorization_latency"] = auth_latency
         result["authorization_polls"] = auth_polls
