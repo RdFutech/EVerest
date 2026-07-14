@@ -66,6 +66,28 @@ _AMP_MAP_NO_CNF_XFAIL = (
     "so the SUT never answers with the CM_AMP_MAP.CNF this TC requires.")
 
 
+# TCs whose observable behaviour requires the CM_AMP_MAP feature. EvseSlacNeo
+# implements it (transmit-power limitation, ISO 15118-3 A.9.6) and runs the real
+# assertions; the legacy EvseSlac stack has no CM_AMP_MAP handler
+# (PIXIT_CMN_CMN_CmAmpMap := false) and records the deviation. 002/003/004 observe
+# a SUT-initiated CM_AMP_MAP.REQ; 001/006/007 require a CM_AMP_MAP.CNF answer.
+_AMP_MAP_INITIATOR_TCS = ("002", "003", "004")
+_AMP_MAP_RESPONDER_TCS = ("001", "006", "007")
+
+
+@pytest.fixture(autouse=True)
+def _amp_map_xfail_for_evseslac(request, slac_impl):
+    if slac_impl == "EvseSlacNeo":
+        return
+    name = request.node.name
+    for tc in _AMP_MAP_INITIATOR_TCS:
+        if f"cm_amp_map_{tc}" in name:
+            pytest.xfail(_AMP_MAP_ABSENT_XFAIL)
+    for tc in _AMP_MAP_RESPONDER_TCS:
+        if f"cm_amp_map_{tc}" in name:
+            pytest.xfail(_AMP_MAP_NO_CNF_XFAIL)
+
+
 def _amp_map_req_frame(ev, amlen, amdata=b""):
     """Build a CM_AMP_MAP.REQ ethernet frame (AMLEN[2, little-endian] + AMDATA)
     addressed to the learned SUT MAC. AMDATA carries packed 4-bit amplitude
@@ -77,7 +99,6 @@ def _amp_map_req_frame(ev, amlen, amdata=b""):
     return build_frame(dst, ev.mac, CM_AMP_MAP_REQ_MMTYPE, payload)
 
 
-@pytest.mark.xfail(reason=_AMP_MAP_NO_CNF_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_amp_map_001(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_001.
 
@@ -97,6 +118,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_001(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # Valid CM_AMP_MAP.REQ (amLen=2 nibbles at max amplitude); expect a CM_AMP_MAP
     # .CNF result=00. EvseSlac does not answer -> expect() raises TimeoutError -> xfail.
     ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))
@@ -106,7 +133,6 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_001(conformance_ev):
     assert frame is not None
 
 
-@pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_amp_map_002(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_002.
 
@@ -117,6 +143,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_002(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # ATS: the SUT transmits CM_AMP_MAP.REQ after establishing the AVLN. EvseSlac
     # does not -> expect() raises TimeoutError -> xfail (see _AMP_MAP_ABSENT_XFAIL).
     frame, _ = await asyncio.to_thread(
@@ -125,7 +157,6 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_002(conformance_ev):
     assert frame is not None
 
 
-@pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_amp_map_003(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_003.
 
@@ -138,6 +169,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_003(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # ATS: the SUT repeats CM_AMP_MAP.REQ (limited to 2). EvseSlac sends none.
     frame, _ = await asyncio.to_thread(
         ev.link.expect, CM_AMP_MAP_REQ_MMTYPE,
@@ -145,7 +182,6 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_003(conformance_ev):
     assert frame is not None
 
 
-@pytest.mark.xfail(reason=_AMP_MAP_ABSENT_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_amp_map_004(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_004.
 
@@ -157,6 +193,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_004(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # ATS: the SUT (re)transmits CM_AMP_MAP.REQ after an invalid CNF; EvseSlac
     # never sends a CM_AMP_MAP.REQ in the first place.
     frame, _ = await asyncio.to_thread(
@@ -180,6 +222,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_005(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # Two retries of the invalid (amLen=0) CM_AMP_MAP.REQ; no CNF must follow.
     for _ in range(2):
         ev.link.send(_amp_map_req_frame(ev, amlen=0x0000))
@@ -188,7 +236,6 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_005(conformance_ev):
             TT_MATCH_RESPONSE_S + SIL_TIMING_MARGIN_S)
 
 
-@pytest.mark.xfail(reason=_AMP_MAP_NO_CNF_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_amp_map_006(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_006.
 
@@ -201,6 +248,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_006(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # Valid CM_AMP_MAP.REQ (amLen=2 nibbles at max amplitude); expect a CNF.
     # EvseSlac does not answer -> expect() raises TimeoutError -> xfail.
     ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))
@@ -210,7 +263,6 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_006(conformance_ev):
     assert frame is not None
 
 
-@pytest.mark.xfail(reason=_AMP_MAP_NO_CNF_XFAIL, strict=False)
 async def test_tc_secc_cmn_vtb_cm_amp_map_007(conformance_ev):
     """TC_SECC_CMN_VTB_CmAmpMap_007.
 
@@ -222,6 +274,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_007(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # Burst of 3 valid CM_AMP_MAP.REQ; expect a CM_AMP_MAP.CNF for each. EvseSlac
     # answers none -> expect() raises TimeoutError -> xfail on the first CNF.
     for _ in range(3):
@@ -250,6 +308,12 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_008(conformance_ev):
     """
     ev = conformance_ev
     await ev.good_case(up_to="matched", run_id=RUN_ID)
+    # The CM_AMP_MAP precondition (f_SECC_CMN_PR_PLCLinkStatus_001) is an
+    # established AVLN. good_case("matched") programs the NMK but returns before
+    # the SECC finishes WaitForLink -> MATCHED, so wait for the matched state
+    # before exercising the amp-map exchange (otherwise a REQ can race in during
+    # WaitForLink, where the SECC does not yet answer it).
+    await ev.wait_for_slac_state("MATCHED", timeout_s=5.0)
     # Initiate the amplitude-map process (SUT ignores CM_AMP_MAP -- see the module
     # docstring), then send a valid SDP request and require a valid SDP response.
     ev.link.send(_amp_map_req_frame(ev, amlen=0x0002, amdata=b"\xff"))

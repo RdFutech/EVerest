@@ -8,6 +8,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include <everest/slac/EvseSlacConfig.hpp>
 #include <everest/slac/slac.hpp>
@@ -33,6 +34,9 @@ template <> struct MMTYPE<messages::cm_validate_cnf> {
 };
 template <> struct MMTYPE<messages::cm_slac_match_cnf> {
     static const uint16_t value = defs::MMTYPE_CM_SLAC_MATCH | defs::MMTYPE_MODE_CNF;
+};
+template <> struct MMTYPE<messages::cm_amp_map_cnf> {
+    static const uint16_t value = defs::MMTYPE_CM_AMP_MAP | defs::MMTYPE_MODE_CNF;
 };
 
 template <> struct MMTYPE<messages::qualcomm::cm_reset_device_req> {
@@ -87,6 +91,11 @@ template <typename SlacMessageType> struct MMV {
     // CM_AMP_MAP and CM_NW_STATS, these need to use AV_2_0
     // older av 1.0 message need to use AV_1_0
     static constexpr auto value = defs::MMV::AV_1_1;
+};
+
+// CM_AMP_MAP is not backward-compatible to AV 1.1 and must use AV 2.0 framing.
+template <> struct MMV<messages::cm_amp_map_cnf> {
+    static constexpr auto value = defs::MMV::AV_2_0;
 };
 
 template <> struct MMV<messages::qualcomm::cm_reset_device_req> {
@@ -179,6 +188,27 @@ struct Context {
     }
     template <typename SlacMessageType> bool send_slac_message(uint8_t const* mac, SlacMessageType const& message) {
         return send_slac_message(byte_array_from_wire<MacAddress>(mac), message);
+    }
+
+    // CM_AMP_MAP.REQ carries a variable-length amplitude map (am_len 4-bit entries,
+    // packed 2 per byte) that does not fit the fixed-struct send_slac_message path,
+    // so it is framed here directly (AV 2.0, per defs::MMV). am_data holds the
+    // ceil(am_len/2) pre-packed amplitude bytes.
+    bool send_amp_map_req(MacAddress const& mac, std::uint16_t am_len, std::vector<std::uint8_t> const& am_data) {
+        std::vector<std::uint8_t> payload;
+        payload.reserve(sizeof(std::uint16_t) + am_data.size());
+        payload.push_back(static_cast<std::uint8_t>(am_len & 0xFF));
+        payload.push_back(static_cast<std::uint8_t>((am_len >> 8) & 0xFF));
+        payload.insert(payload.end(), am_data.begin(), am_data.end());
+
+        messages::HomeplugMessage hp_message;
+        hp_message.setup_payload(payload.data(), payload.size(),
+                                 defs::MMTYPE_CM_AMP_MAP | defs::MMTYPE_MODE_REQ, defs::MMV::AV_2_0);
+        hp_message.set_destination(mac);
+        if (not callbacks.send_raw_slac) {
+            return false;
+        }
+        return callbacks.send_raw_slac(hp_message);
     }
 
     // signal handlers

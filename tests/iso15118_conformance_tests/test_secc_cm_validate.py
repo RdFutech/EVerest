@@ -277,7 +277,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_009(conformance_ev):
 # Note: an older EvseSlac FIXME suggested CM_VALIDATE.REQ was unhandled; the
 # current libslac answers it with CM_VALIDATE.CNF result=0x03 (failure) as
 # ISO 15118-3 requires from SUTs without BCB validation support -> plain PASS.
-async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev):
+async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_010.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -295,6 +295,18 @@ async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev):
     expected to fail: it is recorded as a KNOWN DEVIATION (xfail).
     """
     ev = conformance_ev
+    # PIXIT gating (ISO 15118-5): this TC is the only CmValidate case with
+    # PIXIT_SECC_CMN_CmValidate := none_ -- it applies to a SUT that cannot
+    # BCB-toggle and must therefore answer 0x03. EvseSlacNeo IS a cmValidate SUT
+    # (real BCB-toggle validation, answers step-1 with 0x01 in-progress, see
+    # CmValidate_001..008), so the none_ PIXIT is not selected for it and the TC
+    # does not apply. Record the deviation rather than assert the none_ result.
+    if slac_impl == "EvseSlacNeo":
+        pytest.xfail("PIXIT_SECC_CMN_CmValidate := none_ is not selected for "
+                     "EvseSlacNeo (a cmValidate SUT with real BCB-toggle "
+                     "validation); TC_010 applies only to SUTs that cannot "
+                     "BCB-toggle. EvseSlacNeo answers step-1 with 0x01 "
+                     "(in-progress), which CmValidate_001..008 assert.")
     # Pre-condition f_SECC_CMN_PR_AttenuationCharacterization_001.
     await ev.good_case(up_to="atten_char", run_id=RUN_ID)
 
@@ -315,7 +327,20 @@ async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev):
         f"CM_VALIDATE.CNF result {cnf.result:#04x} != 0x03 (failure)"
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev):
+def _xfail_if_validation_required(slac_impl):
+    """CmValidate_011/012 carry PIXIT_SECC_CMN_ArchitectureValidationNotRequired
+    := true -- they apply only to a SUT that indicates validation is NOT required
+    (answers step-1 with result 0x04). EvseSlacNeo always performs the validation
+    (answers 0x01 in-progress), so that PIXIT is not selected for it and the TC
+    does not apply."""
+    if slac_impl == "EvseSlacNeo":
+        pytest.xfail("PIXIT_SECC_CMN_ArchitectureValidationNotRequired := true is "
+                     "not selected for EvseSlacNeo (it always performs BCB-toggle "
+                     "validation and answers step-1 with 0x01 in-progress, not "
+                     "0x04 not-required); TC_011/012 do not apply.")
+
+
+async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_011.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -328,11 +353,12 @@ async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev):
     continues the process by sending a CM_VALIDATE.REQ message (step 2) with a
     valid 'pilotTimer' unequals to '00'H and all additional valid parameters.
     """
+    _xfail_if_validation_required(slac_impl)
     await _cm_validate_step1(conformance_ev, RUN_ID,
                              CM_VALIDATE_CNF_RESULT_NOT_REQUIRED)
 
 
-async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev):
+async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_012.
 
     Test objective: Test System executes GoodCase procedure, sends the
@@ -346,6 +372,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev):
     NMK, EV MAC, EVSE MAC and all additional valid parameters if Test System
     skips the validation process.
     """
+    _xfail_if_validation_required(slac_impl)
     await _cm_validate_step1(conformance_ev, RUN_ID,
                              CM_VALIDATE_CNF_RESULT_NOT_REQUIRED)
 

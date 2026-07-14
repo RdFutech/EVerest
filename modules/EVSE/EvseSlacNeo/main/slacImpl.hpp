@@ -68,6 +68,8 @@ struct Conf {
     int max_matching_sessions;
     bool print_state_transitions;
     bool hack_disable_regenerate_key_on_reset;
+    bool initiate_amp_map;
+    std::string amp_map_file;
 };
 
 class slacImpl : public slacImplBase {

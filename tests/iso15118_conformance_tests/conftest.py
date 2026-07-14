@@ -329,8 +329,26 @@ class SlacImplementationStrategy(EverestConfigAdjustmentStrategy):
         slac["module"] = self.slac_impl
         main = slac.setdefault("config_implementation", {}).setdefault("main", {})
         main["device"] = EVSE_IFACE
+        # slac_init_timeout_ms exists in BOTH modules' manifests and governs the
+        # TT_EVSE_SLAC_init matching window. The base config pins it to 20000 (the
+        # ISO 15118-3 compliant minimum, kept in sync with SUT_TT_EVSE_SLAC_INIT_MS
+        # in harness/pics.py) so the CmSlacParm_004/005/006 timeout TCs can dwell
+        # just past it. EvseSlacNeo's default is 40000, so it MUST keep the 20000
+        # override too -- dropping it made Neo answer CM_SLAC_PARM.REQ inside its
+        # still-open 40 s window and fail 004/005/006 that EvseSlac passes.
         if self.slac_impl == "EvseSlacNeo":
-            main.pop("slac_init_timeout_ms", None)
+            # PLCLinkStatus_004 runs five parallel SLAC sessions on the one wire.
+            # EvseSlacNeo caps concurrent CM_SLAC_PARM sessions at max_matching_
+            # sessions (default 4), so it dropped the 5th and failed the TC; raise
+            # it to cover the five-instance case (EvseSlac has no such cap).
+            main["max_matching_sessions"] = 5
+            # EvseSlacNeo implements CM_AMP_MAP (ISO 15118-3 A.9.6). Enable the
+            # SECC-initiated transmit-power-limitation exchange so the CmAmpMap
+            # initiator TCs (002/003/004) observe the CM_AMP_MAP.REQ; the built-in
+            # all-maximum-TX default map is used (no amp_map_file). EvseSlac has no
+            # such config key, so this is Neo-only. The single extra CM_AMP_MAP.REQ
+            # after MATCHED does not affect the other SLAC TCs' assertions.
+            main["initiate_amp_map"] = True
         return cfg
 
 
@@ -415,6 +433,19 @@ def iso_stack(stack_variant):
     (libiso15118 PnC lands in part B) while asserting a pass on EvseV2G. For the
     SLAC family the HLC is always Evse15118D20 ("d20")."""
     return stack_variant.iso_impl
+
+
+@pytest.fixture
+def slac_impl(stack_variant):
+    """The active SLAC module for this parametrization ("EvseSlac"|"EvseSlacNeo").
+
+    Lets a CmValidate TC apply the ISO 15118-5 PIXIT gating: EvseSlacNeo is a
+    cmValidate SUT that performs real BCB-toggle validation (answers step-1 with
+    result 0x01 in-progress), whereas EvseSlac has no BCB-toggle support. TCs
+    whose PIXIT selection is not satisfied for a given SUT (e.g. CmValidate_010
+    requires PIXIT := none_, i.e. a SUT that cannot BCB-toggle) do not apply to
+    that SUT."""
+    return stack_variant.slac_impl
 
 
 # ---------------------------------------------------------------------------

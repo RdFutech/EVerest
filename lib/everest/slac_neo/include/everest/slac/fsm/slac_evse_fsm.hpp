@@ -370,7 +370,12 @@ struct Session_def     : public state_machine_def<Session_def> {
     struct retry_limit {
         template <class Fsm, class Evt, class SrcT, class TarT>
         bool operator()(Evt const&, Fsm& fsm, SrcT&, TarT& ) {
-            return fsm.session_data.num_retries > slac::defs::C_EV_MATCH_RETRY;
+            // CM_ATTEN_CHAR.IND retransmission is limited to C_EV_match_retry (2)
+            // retries after the initial IND (ISO 15118-3, C_EV_match_retry). Fail
+            // once num_retries reaches the limit (>=), matching EvseSlac which
+            // retransmits at num_retries 1 and 2 then fails; a strict '>' sent a
+            // third retransmission and failed AttenuationCharacterization_004..011.
+            return fsm.session_data.num_retries >= slac::defs::C_EV_MATCH_RETRY;
         }
     };
 
@@ -511,6 +516,7 @@ struct Matching_def    : public state_machine_def<Matching_def> {
             messages::cm_validate_cnf reply{};
             reply.signal_type = defs::CM_VALIDATE_REQ_SIGNAL_TYPE;
 
+            const auto* src_mac = e.payload.get_src_mac();
             const auto req = e.payload.payload_as<messages::cm_validate_req>();
             if (not req.has_value() or req->signal_type != defs::CM_VALIDATE_REQ_SIGNAL_TYPE) {
                 // Unknown/unsupported signal type: cannot validate.
@@ -521,8 +527,17 @@ struct Matching_def    : public state_machine_def<Matching_def> {
                 // First exchange: arm counting and tell the EV we are ready to observe its toggles.
                 fsm.validate_baseline_bc = ctx.bc_transition_count.load();
                 fsm.validate_in_progress = true;
+                if (src_mac != nullptr) {
+                    fsm.validate_owner_mac = byte_array_from_wire<MacAddress>(src_mac);
+                }
                 reply.toggle_num = 0;
                 reply.result = defs::CM_VALIDATE_REQ_RESULT_READY;
+            } else if (src_mac != nullptr and not wire_pointer_equal(src_mac, fsm.validate_owner_mac)) {
+                // A second, concurrent instance requests validation while the first is still
+                // in progress: it is blocked (ISO 15118-5 CmValidate_009). Leave the first
+                // instance's validation state untouched.
+                reply.toggle_num = 0;
+                reply.result = defs::CM_VALIDATE_REQ_RESULT_NOT_READY;
             } else {
                 // Second exchange: report the number of B/C edges observed since the first exchange.
                 const int edges = ctx.bc_transition_count.load() - fsm.validate_baseline_bc;
@@ -653,6 +668,7 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         to.reset();
         failed_matching_reset_once = false;
         validate_in_progress = false;
+        validate_owner_mac = MacAddress{};
         ctx->status.match_state = SlacState::Matching;
         ctx->signal_state("MATCHING");
         ctx->status.d3_state = D3State::Matching;
@@ -671,6 +687,10 @@ struct Matching_def    : public state_machine_def<Matching_def> {
     // CM_VALIDATE BCB-toggle handshake state (see send_validate_cnf).
     bool validate_in_progress{false};
     int validate_baseline_bc{0};
+    // The EV MAC that armed the in-progress validation. A CM_VALIDATE.REQ from a
+    // different instance while this one is validating is answered NOT_READY (0x00,
+    // processing blocked by the first instance -- ISO 15118-5 CmValidate_009).
+    MacAddress validate_owner_mac{};
 
     static int clamp_max_matching_sessions(int max_matching_sessions) {
         return std::max(1, max_matching_sessions);
@@ -989,6 +1009,33 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         }
     };
 
+    // A valid CM_AMP_MAP.REQ (am_len != 0) received while matched. am_len == 0 is
+    // invalid and must be left unanswered (ISO 15118-5 CmAmpMap_005).
+    struct is_amp_map_req {
+        template <class Fsm, class SrcT, class TarT>
+        bool operator()(message const& e, Fsm&, SrcT&, TarT&) {
+            if (e.payload.get_mmtype() != (defs::MMTYPE_CM_AMP_MAP | defs::MMTYPE_MODE_REQ)) {
+                return false;
+            }
+            auto const req = e.payload.payload_as<messages::cm_amp_map_req>();
+            return req.has_value() and req->am_len != 0;
+        }
+    };
+
+    // Answer a valid CM_AMP_MAP.REQ with CM_AMP_MAP.CNF(result=0x00). On real HW
+    // the requested transmit-power reduction is applied to the modem; that RF
+    // effect is out of scope for the SLAC stack.
+    struct send_amp_map_cnf {
+        template <class Fsm, class SrcT, class TarT>
+        void operator()(message const& e, Fsm& fsm, SrcT&, TarT&) {
+            messages::cm_amp_map_cnf reply{};
+            reply.result = defs::CM_AMP_MAP_CNF_RESULT_SUCCESS;
+            if (not fsm.ctx->send_slac_message(e.payload.get_src_mac(), reply)) {
+                fsm.ctx->log_warn("Failed to send CM_AMP_MAP.CNF");
+            }
+        }
+    };
+
     // Transitions
     using initial_state = Init;
     using p = ResetChip_def;
@@ -1004,9 +1051,20 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         //    +----------+---------+----------+-----------------+--------------------+
         Row   < Lumissil , update  , Lumissil , link_status_req , timeout            >,
         Row   < Lumissil , message , Failed   , none            , link_status_neg    >,
+        Row   < Lumissil , message , Lumissil , send_amp_map_cnf, is_amp_map_req      >,
         //    +----------+---------+----------+-----------------+--------------------+
         Row   < Qualcomm , update  , Qualcomm , link_status_req , timeout            >,
-        Row   < Qualcomm , message , Failed   , none            , link_status_neg    >
+        Row   < Qualcomm , message , Failed   , none            , link_status_neg    >,
+        Row   < Qualcomm , message , Qualcomm , send_amp_map_cnf, is_amp_map_req      >,
+        //    +----------+---------+----------+-----------------+--------------------+
+        // Respond to an incoming CM_AMP_MAP.REQ without leaving the matched state
+        // (ISO 15118-5 CmAmpMap responder, TC 001/006/007). The invalid am_len==0
+        // case is filtered by is_amp_map_req so no CNF is emitted (TC 005). Covered
+        // for the link-detection-off (NoDetect) and pre-detection (Other/Init)
+        // substates too so the responder works regardless of the matched substate.
+        Row   < NoDetect , message , NoDetect , send_amp_map_cnf, is_amp_map_req      >,
+        Row   < Other    , message , Other    , send_amp_map_cnf, is_amp_map_req      >,
+        Row   < Init     , message , Init     , send_amp_map_cnf, is_amp_map_req      >
         //    +----------+---------+----------+-----------------+--------------------+
         >{};
 
@@ -1024,6 +1082,16 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         ctx->signal_state("MATCHED");
         ctx->status.d3_state = D3State::Matched;
         ctx->status.modem_link_ready = true;
+
+        // ISO 15118-3 A.9.6 transmit-power limitation: once the AVLN is up, send
+        // the operator-configured amplitude map to the peer (CmAmpMap_002..004).
+        // Disabled by default; the map is provided via the amp_map_file config.
+        if (ctx->slac_config.initiate_amp_map and ctx->slac_config.amp_map_len > 0) {
+            if (not ctx->send_amp_map_req(ctx->status.ev_mac, ctx->slac_config.amp_map_len,
+                                          ctx->slac_config.amp_map_data)) {
+                ctx->log_warn("Failed to send CM_AMP_MAP.REQ");
+            }
+        }
     }
 
     template <class Event, class Fsm>
