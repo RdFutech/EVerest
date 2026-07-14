@@ -110,6 +110,34 @@ async def _resume_then_cpd(ev, iso_stack, wake, ac=False):
     _assert_cpd_finished(ev, decoded, polls)
 
 
+async def _renegotiate_then_cpd(ev, ac=False):
+    """Body of the ChargeParameterDiscovery renegotiation TCs.
+
+    GoodCase into the charge loop, then send PowerDeliveryReq(ChargeProgress=
+    Renegotiate) -- which the SECC acknowledges and, per ISO 15118-2, returns to
+    ChargeParameterDiscovery -- then send a fresh ChargeParameterDiscoveryReq and
+    check the SUT completes it (EVSEProcessing Finished + a valid SAScheduleList).
+    Follows the standard on both stacks (no xfail masking): a stack that does not
+    perform the renegotiation fails honestly.
+    """
+    _require_v2g(ev)
+    mode = "AC_three_phase_core" if ac else "DC_extended"
+    await ev.good_case(up_to="charging_status" if ac else "current_demand", ac=ac)
+    try:
+        reneg, _ = await ev.power_delivery("Renegotiate", dc=not ac)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT closed the connection on PowerDelivery(Renegotiate): {exc!r}"
+    assert reneg.get("name") == "PowerDeliveryRes" and reneg["msg"]["ResponseCode"] == "OK", \
+        f"PowerDelivery(Renegotiate) not OK: {reneg}"
+    try:
+        decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
+            energy_transfer_mode=mode)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, ("SUT did not accept a new ChargeParameterDiscoveryReq after "
+                       f"renegotiation (connection error: {exc!r})")
+    _assert_cpd_finished(ev, decoded, polls)
+
+
 def _assert_cpd_finished(ev, decoded, polls):
     assert decoded.get("name") == "ChargeParameterDiscoveryRes", \
         f"expected ChargeParameterDiscoveryRes, got {decoded.get('name')}: {decoded}"
@@ -481,77 +509,77 @@ async def test_tc_secc_dc_vtb_charge_parameter_discovery_014(conformance_ev):
 # ---------------------------------------------------------------------------
 # DC 005, 009, 023-028 -- renegotiation (needs a charge-loop precondition; deferred)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_005():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_005(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_005.
 
     Test objective: GoodCase; initiate a renegotiation and send a new
     ChargeParameterDiscoveryReq (valid mode, no MaxEntries/DepartureTime) -> OK,
     Finished, valid SAScheduleList.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_009():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_009(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_009.
 
     Test objective: as _005 but with salesTariff -> OK, Finished, scheduleList +
     salesTariff. Renegotiation.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_023():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_023(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_023.
 
     Test objective: renegotiation; new ChargeParameterDiscoveryReq without
     MaxEntries, with DepartureTime -> OK, Finished, valid SAScheduleList.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_024():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_024(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_024.
 
     Test objective: renegotiation; new ChargeParameterDiscoveryReq without
     MaxEntries, with DepartureTime, salesTariff -> OK, Finished.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_025():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_025(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_025.
 
     Test objective: renegotiation; new ChargeParameterDiscoveryReq with MaxEntries,
     without DepartureTime -> OK, Finished.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_026():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_026(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_026.
 
     Test objective: renegotiation; new ChargeParameterDiscoveryReq with MaxEntries,
     without DepartureTime, salesTariff -> OK, Finished.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_027():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_027(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_027.
 
     Test objective: renegotiation; new ChargeParameterDiscoveryReq with MaxEntries
     and DepartureTime, salesTariff -> OK, Finished.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
-async def test_tc_secc_dc_vtb_charge_parameter_discovery_028():
+async def test_tc_secc_dc_vtb_charge_parameter_discovery_028(conformance_ev):
     """TC_SECC_DC_VTB_ChargeParameterDiscovery_028.
 
     Test objective: renegotiation; new ChargeParameterDiscoveryReq with MaxEntries
     and DepartureTime -> OK, Finished.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    await _renegotiate_then_cpd(conformance_ev)
 
 
 # ---------------------------------------------------------------------------

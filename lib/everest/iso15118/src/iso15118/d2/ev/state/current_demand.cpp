@@ -136,10 +136,18 @@ d2::ev::Result CurrentDemand::feed(Event ev) {
             return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Stop);
         }
 
-        // ReNegotiation or ReceiptRequired: EIM has no MeteringReceipt path, so gracefully terminate via
+        // EVSE-requested schedule renegotiation: perform it. The EV re-enters PowerDelivery with
+        // ChargeProgress=Renegotiate, which the SECC answers by returning to ChargeParameterDiscovery for
+        // a new SAScheduleList; the session stays alive.
+        if (result.notification == dt::EVSENotification::ReNegotiation) {
+            m_ctx.log("CurrentDemand received ReNegotiation; renegotiating via PowerDelivery(Renegotiate)");
+            return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Renegotiate);
+        }
+
+        // ReceiptRequired: EIM has no MeteringReceipt path, so gracefully terminate via
         // PowerDelivery(Stop) -> WeldingDetection -> SessionStop instead of continuing the loop.
         if (result.renegotiation_or_receipt) {
-            m_ctx.log("CurrentDemand received ReNegotiation/ReceiptRequired (unsupported under EIM), "
+            m_ctx.log("CurrentDemand received ReceiptRequired (unsupported under EIM), "
                       "terminating session gracefully");
             m_ctx.pending_stop = dt::ChargingSession::Terminate;
             return m_ctx.create_state<PowerDelivery>(PowerDelivery::Phase::Stop);

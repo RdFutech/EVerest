@@ -7,12 +7,14 @@
 namespace iso15118::d2::ev::state {
 
 // Shared AC + DC state.
-//   Start -> DC: CurrentDemand, AC: ChargingStatus
-//   Stop  -> DC: WeldingDetection, AC: SessionStop
+//   Start       -> DC: CurrentDemand, AC: ChargingStatus
+//   Stop        -> DC: WeldingDetection, AC: SessionStop
+//   Renegotiate -> ChargeParameterDiscovery (schedule renegotiation; session continues)
 struct PowerDelivery : public StateBase {
     enum class Phase {
         Start,
         Stop,
+        Renegotiate,
     };
 
     PowerDelivery(Context& ctx, Phase phase) : StateBase(ctx, StateID::PowerDelivery), m_phase(phase) {

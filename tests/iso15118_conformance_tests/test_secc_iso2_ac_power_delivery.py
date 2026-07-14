@@ -190,15 +190,34 @@ async def test_tc_secc_ac_vtb_power_delivery_003(conformance_ev):
 # ---------------------------------------------------------------------------
 # AC 004 -- Start after a full renegotiation (deferred RENEG)
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_power_delivery_004():
+async def test_tc_secc_ac_vtb_power_delivery_004(conformance_ev):
     """TC_SECC_AC_VTB_PowerDelivery_004.
 
     Test objective: GoodCase; initiate a renegotiation, then send a
-    PowerDeliveryReq with ChargeProgress=Start -> PowerDeliveryRes OK. Needs the
-    renegotiation -> ChargeParameterDiscovery -> PowerDelivery(Start) chain;
-    deferred.
+    PowerDeliveryReq with ChargeProgress=Start -> PowerDeliveryRes OK. Drives the
+    renegotiation -> ChargeParameterDiscovery -> PowerDelivery(Start) chain (AC has
+    no CableCheck/PreCharge). Follows the standard on both stacks (no xfail
+    masking): a stack that does not perform the renegotiation fails honestly.
     """
-    pics.skip_not_implemented(_RENEG_DEFERRED)
+    ev = conformance_ev
+    _require_v2g(ev)
+    await ev.good_case(up_to="charging_status", ac=True)
+    reneg, _ = await ev.power_delivery("Renegotiate", dc=False)
+    assert reneg.get("name") == "PowerDeliveryRes" and reneg["msg"]["ResponseCode"] == "OK", \
+        f"PowerDelivery(Renegotiate) not OK: {reneg}"
+    # Renegotiation returns the SECC to ChargeParameterDiscovery; re-run the AC
+    # ChargeParameterDiscovery, then PowerDelivery(Start) to resume.
+    try:
+        cpd, _, _ = await ev.charge_parameter_discovery_until_finished(
+            energy_transfer_mode="AC_three_phase_core")
+        assert cpd.get("name") == "ChargeParameterDiscoveryRes" and cpd["msg"]["ResponseCode"] == "OK", \
+            f"ChargeParameterDiscovery after renegotiation not OK: {cpd}"
+        decoded, _ = await ev.power_delivery("Start", dc=False)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, ("SUT did not complete the renegotiation charge-setup loop "
+                       f"(ChargeParameterDiscovery/PowerDelivery(Start)); connection error: {exc!r}")
+    assert decoded.get("name") == "PowerDeliveryRes" and decoded["msg"]["ResponseCode"] == "OK", \
+        f"PowerDelivery(Start) after renegotiation not OK: {decoded}"
 
 
 # ---------------------------------------------------------------------------

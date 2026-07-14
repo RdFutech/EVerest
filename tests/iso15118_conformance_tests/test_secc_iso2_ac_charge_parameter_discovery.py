@@ -148,6 +148,30 @@ async def _resume_then_cpd(ev, iso_stack, wake):
     _assert_cpd_finished(ev, decoded, polls)
 
 
+async def _renegotiate_then_cpd(ev):
+    """Body of the AC ChargeParameterDiscovery renegotiation TCs: GoodCase into the
+    AC charge loop (ChargingStatus), send PowerDeliveryReq(ChargeProgress=Renegotiate)
+    -- which the SECC acknowledges and returns to ChargeParameterDiscovery -- then a
+    fresh AC ChargeParameterDiscoveryReq -> Finished + valid SAScheduleList. Follows
+    the standard on both stacks (no xfail masking): a stack that does not perform the
+    renegotiation fails honestly."""
+    _require_v2g(ev)
+    await ev.good_case(up_to="charging_status", ac=True)
+    try:
+        reneg, _ = await ev.power_delivery("Renegotiate", dc=False)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, f"SUT closed the connection on PowerDelivery(Renegotiate): {exc!r}"
+    assert reneg.get("name") == "PowerDeliveryRes" and reneg["msg"]["ResponseCode"] == "OK", \
+        f"PowerDelivery(Renegotiate) not OK: {reneg}"
+    try:
+        decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
+            energy_transfer_mode=AC_MODE)
+    except (ConnectionClosed, TimeoutError, ConnectionError, OSError) as exc:
+        assert False, ("SUT did not accept a new ChargeParameterDiscoveryReq after "
+                       f"renegotiation (connection error: {exc!r})")
+    _assert_cpd_finished(ev, decoded, polls)
+
+
 # ---------------------------------------------------------------------------
 # AC 001 -- primary happy path
 # ---------------------------------------------------------------------------
@@ -425,6 +449,18 @@ def _make_deferred(ordinal, reason):
     return _tc
 
 
+def _make_reneg_tc(ordinal):
+    async def _tc(conformance_ev):
+        await _renegotiate_then_cpd(conformance_ev)
+    _tc.__name__ = f"test_tc_secc_ac_vtb_charge_parameter_discovery_{ordinal}"
+    _tc.__doc__ = (
+        f"TC_SECC_AC_VTB_ChargeParameterDiscovery_{ordinal}.\n\n"
+        f"    Test objective: renegotiation variant of the AC ChargeParameterDiscovery "
+        f"happy path; initiate a renegotiation and send a new ChargeParameterDiscoveryReq "
+        f"-> OK, EVSEProcessing Finished, valid SAScheduleList.")
+    return _tc
+
+
 # Pause/resume wake mechanism per ordinal (mirrors the DC scheme):
 # 007/011/017-022 wake by BCB toggle, 029-036 wake by a B1/B2 CP transition.
 _PAUSE_BCB = {"007", "011", "017", "018", "019", "020", "021", "022"}
@@ -446,7 +482,7 @@ def _make_pause_tc(ordinal, wake):
 
 for _ord in _RENEG_ORDINALS:
     globals()[f"test_tc_secc_ac_vtb_charge_parameter_discovery_{_ord}"] = \
-        _make_deferred(_ord, _RENEG_DEFERRED)
+        _make_reneg_tc(_ord)
 for _ord in _PAUSE_ORDINALS:
     globals()[f"test_tc_secc_ac_vtb_charge_parameter_discovery_{_ord}"] = \
         _make_pause_tc(_ord, "bcb" if _ord in _PAUSE_BCB else "b1b2")
