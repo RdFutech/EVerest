@@ -95,6 +95,13 @@ and provides the virtual PLC modem logic needed for the SLAC FSMs:
   enables link detection at all), and `LINK_STATUS.REQ` -> `LINK_STATUS.CNF`
   carrying the current link-up/down state. Vendor MMEs use MMV `AV_1_0` (no
   fragmentation part), matching how the FSM encodes/parses them.
+- Answers `CM_NW_STATS.REQ` locally per side (never forwarded): the CNF
+  lists the stations sharing that side's logical network (the peer modem's
+  MAC when the NMKs match and the CP coupling is closed, else an empty
+  list). This is the ISO 15118-5 observable for logical-network membership
+  at the Test System's node (`ev.nw_stats()` et al.) -- all PLC-link
+  verdicts run on the wire, no MQTT state involved, identical with real
+  PLC chips in the loop.
 
 It also runs a trivial CP-wire model bridging the `evse_board_support`
 (`cb_bsp`) and `ev_board_support` (`ev_bsp`) MQTT APIs (see
@@ -323,7 +330,7 @@ the -5 text (all findings + per-TC verdicts) lives in
 | AttenuationCharacterization (§8.3.2) | `test_secc_atten_char.py` | 001-020 run on both variants (020 is SIL-only: sim attenuation control as RF-attenuator stand-in; one-sided ≥ `par_SECC_attenuationDeviation` verdict) |
 | CmValidate (§8.3.3) | `test_secc_cm_validate.py` | 001-009/013 run on EvseSlacNeo (PIXIT cmValidate, full step-2/BCB-toggle procedures); 010 runs on EvseSlac (PIXIT none_); 011/012 N/A on both (ArchitectureValidationNotRequired=false) |
 | CmSlacMatch (§8.3.4) | `test_secc_cm_slac_match.py` | odd 001-023 run on EvseSlac (no-validation); even 002-024 run on EvseSlacNeo with the REAL validation precondition (step-1 + BCB toggles + success); each N/A on the other variant |
-| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py`, `test_secc_ac_plc_link_status.py` | CMN/AC/DC implemented with standard-exact timing bounds (TP_match_leave 1.25 s, T_conn_resume 6 s, T_conn_max_comm 8 s, T_step_EF [4,8] s, par_SECC_T_step_X1 ≥3 s); SUT-initiated-wake TCs N/A (no self-wake declared); failed-link-at-resume TCs NOT IMPLEMENTED (rig keeps the link across pause) |
+| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py`, `test_secc_ac_plc_link_status.py` | CMN/AC/DC implemented with standard-exact timing bounds (TP_match_leave 1.25 s, TT_match_join 12 s, T_conn_resume 6 s, T_conn_max_comm 8 s, T_step_EF [4,8] s; the par_SECC_T_step_X1 check is dead code in the published -5 and recorded informationally). Link establish/terminate/leave observed ON THE WIRE via CM_NW_STATS at the Test System's PLC node; +12 V-during-sleep asserted from the EV-side CP state stream; failed-link-at-resume TCs (AC_004/DC_003) RUN via a random-NMK re-key of the tester's node during the pause; SUT-initiated-wake TCs N/A (no self-wake declared) |
 | AC CmSlacParm (§8.3.1.2) | `test_secc_ac_cm_slac_parm.py` | 001-004 implemented with the full post-fallback matching chain; genuine SUT deviations are `xfail(strict=True)` (reported as FAIL with note) |
 | CmAmpMap (§8.3.6) | `test_secc_cm_amp_map.py` | 001-008 run on EvseSlacNeo (PIXIT CmAmpMap=true; template-exact full amplitude map, result-byte and retry-limit checks); all N/A on EvseSlac (PIXIT false); RF/TX-power measurements documented as not instrumentable in SIL |
 
@@ -340,8 +347,18 @@ Verdict-semantics notes (mirroring the ISO 15118-5 ATS):
   REQ + `C_EV_match_retry` = 2 retransmissions, each with a
   `TT_match_response` + 0.25 s `par_CMN_Transmission_Delay` window;
   exhaustion = matching FAILED) — not via single-shot timeouts.
+- Explicit ATS `repeat` branches are mirrored actively: a late
+  `CM_ATTEN_CHAR.IND` retransmission during a CNF wait is ANSWERED with a
+  fresh RSP and the response window restarts; a CM_VALIDATE step-1
+  `notReady` answer is re-polled after 0.5 s (`f_checkResultFieldStep1`).
 - Precondition failures raise `PreconditionInconclusive` (the ATS's `inconc`
-  verdict), distinguishable from behavior FAILs; both are non-green.
+  verdict), distinguishable from behavior FAILs; both are non-green — the
+  report renders them as a distinct INCONCLUSIVE verdict (counted like
+  NOT RUN, never green).
+- Annex B deselection is applied at COLLECTION time
+  (`@pics.requires_pics` markers + the conftest hook): N/A variants skip
+  before fixture setup (no EVerest boot), and the report reconstructs their
+  TC ids from the test node ids so every TC keeps its per-TC N/A row.
 - The only latency allowance on acceptance windows is the ATS's own 0.25 s
   transmission delay; minimum-duration bounds carry no margin at all.
 
@@ -364,7 +381,11 @@ Notable conformance notes discovered by this suite:
 `test_codec_selftest.py` is not a conformance test case against the SUT; it
 validates the SLAC codec itself (struct sizes, pack/unpack roundtrips,
 frame building/parsing, MMTYPE constants, NID/NMK derivation) against the
-packed C++ layout in `lib/everest/slac/include/slac/slac.hpp`.
+packed C++ layout in `lib/everest/slac/include/slac/slac.hpp` AND against
+standard-derived values transcribed from the PDFs (the A.9 MMTYPE set, MVF
+lengths, Annex A stimulus constants, the CM_NW_STATS / CM_AMP_MAP record
+layouts) — so a header and the codec drifting together away from the
+standard is caught, breaking the circularity noted in the review (H-7).
 
 ## Adding test cases
 
@@ -381,8 +402,13 @@ packed C++ layout in `lib/everest/slac/include/slac/slac.hpp`.
   C++ structs; add new message types there if a test needs one not yet
   covered (see `MESSAGE_BY_MMTYPE` for the decode table).
 - **PLC wire access**: `harness/plc_link.py`'s `PlcLink` gives raw
-  `send`/`expect`/`expect_none`/`drain` primitives with monotonic receive
-  timestamps, useful for timing assertions against the ISO 15118-3 timers.
+  `send`/`expect`/`expect_silence`/`expect_none`/`drain` primitives plus a
+  background `silence_monitor()` context manager. A reader thread routes
+  frames into per-destination-MAC queues (register a virtual EV session's
+  MAC via `register_mac`; `VirtualEvSession` does this automatically), so
+  parallel sessions never steal each other's frames, and receive timestamps
+  are stamped at frame ARRIVAL — accurate for timing assertions even when a
+  frame is consumed later.
 - **Reference material**: ISO 15118-5 §8.3 gives the natural-language test
   case objectives/preconditions per procedure; Annex C.1 gives the formal
   (MSC/state-based) specification of each test case. The ISO 15118-3 timer
@@ -392,5 +418,8 @@ packed C++ layout in `lib/everest/slac/include/slac/slac.hpp`.
   `TT_EVSE_MATCH_SESSION_MS`, `TT_EVSE_SLAC_INIT_MS`, `TT_MATCH_JOIN_MS`,
   `T_STEP_EF_MS`, `C_EV_START_ATTEN_CHAR_INDS`, `C_EV_MATCH_RETRY`,
   `C_EV_MATCH_MNBC`) are defined in `harness/slac_messages.py`'s `Defs`
-  class -- use these (plus a SIL margin, see `SIL_TIMING_MARGIN_S` in the
-  existing test files) instead of hardcoding new timeouts.
+  class -- use these instead of hardcoding new timeouts. For the -5 SLAC
+  TCs the ONLY latency allowance permitted on top of a -3 timer is the
+  ATS's own `par_CMN_Transmission_Delay` (0.25 s, `TRANSMISSION_DELAY_MS`);
+  minimum-duration bounds carry no margin at all. (`SIL_TIMING_MARGIN_S`
+  exists only in the -4/iso2 message-layer tests.)

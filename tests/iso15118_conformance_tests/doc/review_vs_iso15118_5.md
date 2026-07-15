@@ -1,5 +1,37 @@
 # Independent review: SLAC conformance tests vs. ISO 15118-5:2018 (SIST EN ISO 15118-5:2019)
 
+> **RESOLUTION STATUS (2026-07-15)** — this document is the point-in-time
+> findings record of the strict review; the body below describes the suite
+> AS REVIEWED and is deliberately left unchanged. Since then the entire
+> §9 fix list (items 1–10) has been implemented, plus the gaps the review
+> could only report:
+> - **F-1/H-7 (observation by proxy / no CM_NW_STATS)**: resolved — every
+>   PLC-link establish/terminate/leave verdict now runs ON THE WIRE via
+>   CM_NW_STATS queries to the Test System's own PLC node
+>   (`harness/test_ev.py` `nw_stats()` / `check_leaving_logical_network()`;
+>   cb_tandem_sim answers from its NMK membership model). No MQTT state is
+>   used in any link verdict.
+> - **H-7 (codec circularity)**: `test_codec_selftest.py` now also asserts
+>   standard-derived values transcribed from the PDFs.
+> - **H-9 (no continuous CP listener)**: closed via the EV-side board
+>   support's continuous CP sampling (`assert_cp_duty_within` /
+>   `assert_cp_supply_held`; the +12 V-during-sleep checks are asserted).
+> - **AC_004/DC_003 (UNVERIFIABLE)**: now RUN — the tester re-keys its PLC
+>   node with a random NMK during the pause, producing the failed-link
+>   resume stimulus.
+> - The per-TC verdicts in the tables below (WEAKENED/DEVIATES/…) describe
+>   the PRE-FIX suite; current dispositions live in `doc/tc_catalog_*.md`
+>   and the test files themselves.
+>
+> With the wire-level observation in place, live runs surface five genuine
+> SUT deviations (previously masked by the proxies): no logical-network
+> leave after SessionStop(Terminate) (DC_005/AC_008, both variants); the
+> X2→X1 step before E/F skipped on connection loss (DC_004/AC_005, both);
+> EvseSlacNeo not leaving the network within TP_match_leave on loss
+> (CMN_005); failed-link resume not detected (DC_003/AC_004); no nominal
+> duty within par_SECC_change_to_Nominal after a duringSlac EIM (AC_001).
+> These are implementation work items, tracked as plain FAILs.
+
 **Scope**: the 8 SLAC/link-layer test files of `tests/iso15118_conformance_tests/`
 (the full §8.3 SECC TC space, 102 TCs) plus the harness they run on, compared
 **only** against the standard texts (`sist-en-iso-15118-5-2019.pdf`,
