@@ -200,6 +200,15 @@ void bsp_bridge::dispatch_evse(std::string const& var, std::string const& payloa
 
 void bsp_bridge::refresh_evse_cp_event() {
     using E = API_EVSE_BSP::Event;
+    // The PLC coupling is closed only while the EV control pilot is plugged (B/C/D) and no diode
+    // fault is present; otherwise (A unplugged, E, diode fault) the modems are physically apart.
+    const bool cp_connected = not m_cp.ev_diode_fail and
+                              (m_cp.ev_cp_state == API_EV_BSP::EvCpState::B or
+                               m_cp.ev_cp_state == API_EV_BSP::EvCpState::C or
+                               m_cp.ev_cp_state == API_EV_BSP::EvCpState::D);
+    if (m_config.on_cp_connected) {
+        m_config.on_cp_connected(cp_connected);
+    }
     if (m_cp.ev_diode_fail) {
         publish_evse_event(E::E);
         publish_evse_raise_error(API_EVSE_BSP::ErrorEnum::DiodeFault, "Diode Fault");

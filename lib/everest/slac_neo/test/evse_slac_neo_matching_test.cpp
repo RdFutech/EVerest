@@ -136,10 +136,10 @@ messages::HomeplugMessage create_short_cm_slac_match_req(EvMac const& ev_mac, Ru
     return message;
 }
 
-messages::HomeplugMessage create_cm_validate_req(EvMac const& ev_mac) {
+messages::HomeplugMessage create_cm_validate_req(EvMac const& ev_mac, std::uint8_t pilot_timer = 0) {
     messages::cm_validate_req msg{};
     msg.signal_type = defs::CM_VALIDATE_REQ_SIGNAL_TYPE;
-    msg.timer = 0;
+    msg.timer = pilot_timer; // 0 = step 1 (ready); != 0 = step 2 (toggle-observation window)
     msg.result = defs::CM_VALIDATE_REQ_RESULT_READY;
 
     messages::HomeplugMessage message;
@@ -1488,14 +1488,16 @@ bool test_cm_validate_bcb_toggle_detection() {
         return false;
     }
 
-    // --- EV toggles its CP (B->C->B ...): EvseManager would push the growing edge count in. Simulate
-    //     three BCB toggles = 6 B/C edges on top of the baseline of 7. ------------------------------
-    ctx.bc_transition_count.store(7 + 6);
+    // --- EV toggles its CP (B->C->B ...): EvseManager counts one B->C edge per toggle and pushes the
+    //     growing count in. Simulate three BCB toggles = 3 counted edges on top of the baseline of 7. --
+    ctx.bc_transition_count.store(7 + 3);
 
-    // --- Second exchange: EVSE reports the 6 edges counted since the baseline, result SUCCESS -------
+    // --- Second exchange (step 2): a REQ with a non-zero pilotTimer opens the toggle-observation
+    //     window (pilotTimer 1 = 200 ms). The EVSE does not answer until the window elapses, then
+    //     reports the number of BCB toggles = 3 counted B->C edges, result SUCCESS. -----------------
     expected_cnf_count = count_cm_validate_cnf(sent_messages) + 1;
-    machine.message(create_cm_validate_req(ev_mac));
-    if (!wait_for(std::chrono::milliseconds(200), machine, [&sent_messages, expected_cnf_count]() {
+    machine.message(create_cm_validate_req(ev_mac, /*pilot_timer=*/1));
+    if (!wait_for(std::chrono::milliseconds(600), machine, [&sent_messages, expected_cnf_count]() {
             return count_cm_validate_cnf(sent_messages) == expected_cnf_count;
         })) {
         return assert_true(false, test_name, "did not emit second CM_VALIDATE.CNF");
@@ -1506,8 +1508,9 @@ bool test_cm_validate_bcb_toggle_detection() {
     }
     return assert_true(second_cnf.signal_type == defs::CM_VALIDATE_REQ_SIGNAL_TYPE, test_name,
                        "second CM_VALIDATE.CNF has unexpected signal_type") and
-           assert_true(second_cnf.toggle_num == 6, test_name,
-                       "second CM_VALIDATE.CNF toggle_num does not match the detected B/C edges") and
+           assert_true(second_cnf.toggle_num == 3, test_name,
+                       "second CM_VALIDATE.CNF toggle_num does not match the detected BCB toggles "
+                       "(3 counted B->C edges = 3 toggles)") and
            assert_true(second_cnf.result == defs::CM_VALIDATE_REQ_RESULT_SUCCESS, test_name,
                        "second CM_VALIDATE.CNF result is not SUCCESS");
 }

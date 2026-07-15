@@ -15,12 +15,13 @@ nothing from it.
 
 import asyncio
 import base64
+import contextlib
 import logging
 import os
 import threading
 import time
 
-from .plc_link import PlcLink
+from .plc_link import PlcLink, UnexpectedSlacMessage
 from .v2g import (
     SdpClient, V2gtpConnection, Iso2Session, iface_mac,
     SECURITY_NO_TRANSPORT, SECURITY_TLS, TRANSPORT_TCP,
@@ -41,6 +42,24 @@ from .slac_messages import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_RUN_ID = bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+
+# Per-attempt acceptance window for REQ->CNF exchanges: the -3 EV-side wait
+# timer plus the ONLY latency allowance the -5 ATS grants
+# (par_CMN_Transmission_Delay = 0.25 s). The SECC's response time is enforced
+# procedurally, exactly as the ATS does: initial REQ + C_EV_match_retry
+# retries, each with this window; exhaustion => "matching FAILED".
+ATTEMPT_WINDOW_S = (Defs.TT_MATCH_RESPONSE_MS
+                    + Defs.TRANSMISSION_DELAY_MS) / 1000.0
+
+
+class PreconditionInconclusive(Exception):
+    """A GoodCase/precondition phase failed or saw invalid traffic.
+
+    Maps the ATS's parameterized verdict: behavior functions invoked from a
+    precondition chain set `inconc`, not `fail`, on such events. pytest has no
+    inconclusive outcome, so this surfaces as a test ERROR whose message makes
+    the INCONCLUSIVE nature explicit (never a PASS, distinguishable from a
+    genuine behavior FAIL)."""
 
 # cb_tandem_sim runtime attenuation control topic (SIL-only). The sim's
 # bsp_bridge subscribes to this unprefixed topic and forwards the integer dB
@@ -167,6 +186,9 @@ class ConformanceTestEv:
         "TT_EV_atten_results": Defs.TT_EV_ATTEN_RESULTS_MS,
         "TT_EVSE_match_MNBC": Defs.TT_EVSE_MATCH_MNBC_MS,
         "TT_match_join": Defs.TT_MATCH_JOIN_MS,
+        "T_conn_max_comm": 8000,   # par_T_conn_max_comm = 8.0 s
+        "T_conn_resume": 6000,     # par_T_conn_resume = 6.0 s
+        "TP_match_leave": 1000,    # -3: max time to leave the logical network
         # ISO 15118-2/-4 V2G timers (Annex A.1). Standard budget values only; the
         # TCs fold their own SIL margin into their assertions but report the pure
         # value against these budgets.
@@ -443,9 +465,10 @@ class ConformanceTestEv:
                             msg.pack())
         self.link.send(frame)
 
-    async def _expect(self, mm_type, timeout_s, predicate=None, dst_mac=None):
+    async def _expect(self, mm_type, timeout_s, predicate=None, dst_mac=None,
+                      strict=False, ignore=()):
         return await asyncio.to_thread(self.link.expect, mm_type, timeout_s,
-                                       predicate, dst_mac)
+                                       predicate, dst_mac, strict, ignore)
 
     # -- pre-conditions / behaviours --------------------------------------
     async def plug_in(self, cp_state: str = "B", duty_timeout_s: float = 30.0,
@@ -494,29 +517,138 @@ class ConformanceTestEv:
         await self.probe.call_command(self._ev_bsp, "set_cp_state",
                                       {"cp_state": state})
 
+    # -- Annex F receive-template predicates (field-exact) ------------------
+    @staticmethod
+    def parm_cnf_matches(cnf, run_id, forwarding_sta) -> bool:
+        """md_CMN_CMN_CmSlacParmCnf_001: every fixed field of the template.
+        A CNF failing this is a TTCN template mismatch -> ATS catch-all."""
+        return (cnf is not None
+                and cnf.application_type == Defs.COMMON_APPLICATION_TYPE
+                and cnf.security_type == Defs.COMMON_SECURITY_TYPE
+                and bytes(cnf.run_id) == bytes(run_id)
+                and bytes(cnf.m_sound_target) == b"\xff" * 6
+                and cnf.num_sounds == Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS
+                and cnf.timeout == Defs.CM_SLAC_PARM_CNF_TIMEOUT
+                and cnf.resp_type == Defs.CM_SLAC_PARM_CNF_RESP_TYPE
+                and bytes(cnf.forwarding_sta) == bytes(forwarding_sta))
+
+    @staticmethod
+    def match_cnf_matches(cnf, run_id, pev_mac, evse_mac) -> bool:
+        """md_CMN_CMN_CmSlacMatchCnf_001: fixed fields incl. the zero pevid/
+        evseid/res0/res1 the template pins; NID/NMK are template wildcards."""
+        return (cnf is not None
+                and cnf.application_type == Defs.COMMON_APPLICATION_TYPE
+                and cnf.security_type == Defs.COMMON_SECURITY_TYPE
+                and cnf.mvf_length == Defs.CM_SLAC_MATCH_CNF_MVF_LENGTH
+                and bytes(cnf.pev_id) == b"\x00" * Defs.STATION_ID_LEN
+                and bytes(cnf.evse_id) == b"\x00" * Defs.STATION_ID_LEN
+                and bytes(cnf.pev_mac) == bytes(pev_mac)
+                and bytes(cnf.evse_mac) == bytes(evse_mac)
+                and bytes(cnf.run_id) == bytes(run_id)
+                and bytes(cnf._reserved) == b"\x00" * 8
+                and cnf._reserved2 == 0x00)
+
+    @staticmethod
+    def atten_char_ind_matches(ind, run_id, source_address) -> bool:
+        """mdw_SECC_CMN_CmAttenCharInd_001: fixed fields (appheader 00/00,
+        17-byte zero SOURCE_ID/RESP_ID, num_groups '3A'H); num_sounds is a
+        template wildcard in the -5 invocations."""
+        return (ind is not None
+                and ind.application_type == Defs.COMMON_APPLICATION_TYPE
+                and ind.security_type == Defs.COMMON_SECURITY_TYPE
+                and bytes(ind.source_address) == bytes(source_address)
+                and bytes(ind.run_id) == bytes(run_id)
+                and bytes(ind.source_id) == b"\x00" * Defs.STATION_ID_LEN
+                and bytes(ind.resp_id) == b"\x00" * Defs.STATION_ID_LEN
+                and ind.num_groups == Defs.AAG_LIST_LEN)
+
+    # -- precondition verdict mapping ----------------------------------------
+    @contextlib.contextmanager
+    def precondition(self, phase: str = "GoodCase precondition"):
+        """Map failures inside a precondition phase to INCONCLUSIVE.
+
+        The ATS invokes behavior functions from precondition chains with the
+        `inconc` verdict parameter: invalid traffic or timeouts there make the
+        TC inconclusive, not failed. Wrap precondition phases (`good_case`
+        calls etc.) so pytest reports them as errors marked INCONCLUSIVE
+        instead of behavior FAILs (never a PASS either way)."""
+        try:
+            yield
+        except (UnexpectedSlacMessage, TimeoutError, AssertionError) as exc:
+            raise PreconditionInconclusive(
+                f"INCONCLUSIVE ({phase}): {exc}") from exc
+
     async def slac_parm(self, run_id=DEFAULT_RUN_ID, application_type=0,
                         security_type=0, wait=True,
-                        timeout_s=1.0, session=None, **overrides):
-        """f_SECC_CMN_PR_CmSlacParm_001: send CM_SLAC_PARM.REQ, optionally
-        wait for CM_SLAC_PARM.CNF. Returns (CmSlacParmCnf|None, latency_s).
+                        timeout_s=None, session=None, retries=None,
+                        strict=True, **overrides):
+        """CM_SLAC_PARM exchange per the ATS procedure.
 
-        Pass ``session`` (a VirtualEvSession) to send from a spoofed EV MAC and
-        demux the CNF addressed back to it (parallel-session tests)."""
+        Sends CM_SLAC_PARM.REQ and (with ``wait``) awaits a CNF matching the
+        full Annex F template within TT_match_response +
+        par_CMN_Transmission_Delay; on expiry the REQ is retransmitted, up to
+        C_EV_match_retry times (``retries``); exhaustion raises TimeoutError
+        ("matching FAILED"), exactly like the ATS retry loop. ``strict``
+        applies the Annex E catch-all to the wait window (any other A.9-set
+        frame, or a CNF failing the template, is a failure). Returns
+        (CmSlacParmCnf, latency_of_answered_attempt_s).
+
+        Pass ``session`` (a VirtualEvSession) to send from a spoofed EV MAC
+        and demux the CNF addressed back to it (parallel-session tests)."""
+        src = self._src_mac(session)
+        window = ATTEMPT_WINDOW_S if timeout_s is None else timeout_s
+        attempts = 1 + (Defs.C_EV_MATCH_RETRY if retries is None else retries)
         req = CmSlacParmReq(application_type=application_type,
                             security_type=security_type, run_id=run_id,
                             **overrides)
-        t0 = time.monotonic()
-        self._send(req, session=session)
-        if not wait:
-            return None, None
-        frame, rx = await self._expect(
-            CmSlacParmCnf.MMTYPE, timeout_s,
-            predicate=lambda f: f.decode().run_id == run_id,
-            dst_mac=self._src_mac(session) if session is not None else None)
-        latency = rx - t0
-        self.record_measurement("CM_SLAC_PARM.CNF response time", latency,
-                                "TT_match_response")
-        return frame.decode(), latency
+        last_exc = None
+        for _ in range(attempts):
+            t0 = time.monotonic()
+            self._send(req, session=session)
+            if not wait:
+                return None, None
+            try:
+                frame, rx = await self._expect(
+                    CmSlacParmCnf.MMTYPE, window,
+                    predicate=lambda f: self.parm_cnf_matches(
+                        f.decode(), run_id, src),
+                    dst_mac=src if session is not None else None,
+                    strict=strict)
+            except TimeoutError as exc:
+                last_exc = exc
+                continue
+            latency = rx - t0
+            self.record_measurement("CM_SLAC_PARM.CNF response time", latency,
+                                    "TT_match_response")
+            return frame.decode(), latency
+        raise TimeoutError(
+            f"no valid CM_SLAC_PARM.CNF after {attempts} attempts of "
+            f"{window:.2f}s (TT_match_response + transmission delay): "
+            f"matching FAILED") from last_exc
+
+    async def slac_parm_until_ready(self, run_id=DEFAULT_RUN_ID,
+                                    deadline_s=None, session=None,
+                                    **overrides):
+        """f_SECC_CMN_TB_VTB_CmSlacParm_001's outer loop: keep sending
+        CM_SLAC_PARM.REQ attempts until a valid CNF arrives or
+        TT_matching_repetition (10 s + transmission delay) expires — the ATS
+        bound on SUT readiness after CP state B. Used as the SLAC-parameter
+        precondition instead of gating on SUT-internal (MQTT) state."""
+        deadline = (Defs.TT_MATCHING_REPETITION_MS
+                    + Defs.TRANSMISSION_DELAY_MS) / 1000.0 \
+            if deadline_s is None else deadline_s
+        t_end = time.monotonic() + deadline
+        last_exc = None
+        while time.monotonic() < t_end:
+            try:
+                return await self.slac_parm(run_id=run_id, session=session,
+                                            **overrides)
+            except TimeoutError as exc:
+                last_exc = exc
+                continue
+        raise TimeoutError(
+            f"TT_matching_repetition ({deadline:.2f}s) expired without a "
+            f"valid CM_SLAC_PARM.CNF") from last_exc
 
     async def start_atten_char(self, run_id=DEFAULT_RUN_ID,
                               num_sounds=Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS,
@@ -556,14 +688,24 @@ class ConformanceTestEv:
                       n_start_atten=Defs.C_EV_START_ATTEN_CHAR_INDS,
                       n_sounds=Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS,
                       inject_profiles=False, profile_db=25,
-                      atten_char_timeout_s=3.0, session=None):
+                      atten_char_timeout_s=None, session=None):
         """f_SECC_CMN_PR_AttenuationCharacterization_001: 3x START_ATTEN_CHAR
         + N x MNBC_SOUND (decrementing countdown), then wait for the SECC's
-        CM_ATTEN_CHAR.IND. Returns (CmAttenCharInd, latency_s).
+        CM_ATTEN_CHAR.IND matching the full Annex F template, within
+        TT_EV_atten_results (+ transmission delay) measured from the FIRST
+        START_ATTEN_CHAR — a TimeoutError is the -3 conformance failure.
+        Returns (CmAttenCharInd, latency_s).
 
         Pass ``session`` (a VirtualEvSession) to run the sounding from a
         spoofed EV MAC and demux the CM_ATTEN_CHAR.IND addressed to it."""
+        src = self._src_mac(session)
         interval = Defs.TP_EV_BATCH_MSG_INTERVAL_MS / 1000.0
+        # tc_TT_EV_atten_results is started before the FIRST
+        # CM_START_ATTEN_CHAR.IND (Annex E f_..._001); the IND must arrive
+        # within 1.2 s + the transmission-delay allowance of that instant.
+        budget_s = ((Defs.TT_EV_ATTEN_RESULTS_MS + Defs.TRANSMISSION_DELAY_MS)
+                    / 1000.0 if atten_char_timeout_s is None
+                    else atten_char_timeout_s)
         t0 = time.monotonic()
         for _ in range(n_start_atten):
             await self.start_atten_char(run_id=run_id, num_sounds=n_sounds,
@@ -575,21 +717,33 @@ class ConformanceTestEv:
                                   inject_profile=inject_profiles,
                                   profile_db=profile_db, session=session)
             await asyncio.sleep(interval)
+        remaining_s = max(0.0, budget_s - (time.monotonic() - t0))
+        # The mirrored Annex E alts explicitly `repeat` on late
+        # CM_SLAC_PARM.CNF and CM_ATTEN_PROFILE.IND while awaiting the
+        # CM_ATTEN_CHAR.IND — tolerate exactly those.
         frame, rx = await self._expect(
-            CmAttenCharInd.MMTYPE, atten_char_timeout_s,
-            predicate=lambda f: f.decode().run_id == run_id,
-            dst_mac=self._src_mac(session) if session is not None else None)
+            CmAttenCharInd.MMTYPE, remaining_s,
+            predicate=lambda f: self.atten_char_ind_matches(
+                f.decode(), run_id, src),
+            dst_mac=src if session is not None else None,
+            strict=True,
+            ignore=(Defs.MMTYPE_CM_SLAC_PARAM, Defs.MMTYPE_CM_ATTEN_PROFILE))
         latency = rx - t0
-        # The tests assert this latency against TT_EV_atten_results (+SIL
-        # margin); report the pure -3 timer as the budget.
         self.record_measurement("CM_ATTEN_CHAR.IND after sounding", latency,
                                 "TT_EV_atten_results")
         return frame.decode(), latency
 
     async def slac_match(self, run_id=DEFAULT_RUN_ID, wait=True,
-                        timeout_s=1.0, session=None, **overrides):
-        """f_SECC_CMN_PR_CmSlacMatch: send CM_SLAC_MATCH.REQ, optionally wait
-        for CM_SLAC_MATCH.CNF. Returns (CmSlacMatchCnf|None, latency_s).
+                        timeout_s=None, session=None, retries=None,
+                        strict=True, **overrides):
+        """CM_SLAC_MATCH exchange per the ATS procedure.
+
+        Sends CM_SLAC_MATCH.REQ and (with ``wait``) awaits a CNF matching the
+        full Annex F template within TT_match_response + transmission delay,
+        retransmitting up to C_EV_match_retry times; exhaustion raises
+        TimeoutError ("matching FAILED"). The strict window tolerates late
+        CM_ATTEN_CHAR.IND retransmissions, mirroring the explicit ignore
+        branch of the Annex E functions. Returns (CmSlacMatchCnf, latency_s).
 
         Pass ``session`` (a VirtualEvSession) to match from a spoofed EV MAC."""
         src_mac = self._src_mac(session)
@@ -600,18 +754,33 @@ class ConformanceTestEv:
         overrides.setdefault("pev_id", b"\x00" * Defs.STATION_ID_LEN)
         overrides.setdefault("evse_id", b"\x00" * Defs.STATION_ID_LEN)
         req = CmSlacMatchReq(evse_mac=evse_mac, run_id=run_id, **overrides)
-        t0 = time.monotonic()
-        self._send(req, session=session)
-        if not wait:
-            return None, None
-        frame, rx = await self._expect(
-            CmSlacMatchCnf.MMTYPE, timeout_s,
-            predicate=lambda f: f.decode().run_id == run_id,
-            dst_mac=src_mac if session is not None else None)
-        latency = rx - t0
-        self.record_measurement("CM_SLAC_MATCH.CNF response time", latency,
-                                "TT_match_response")
-        return frame.decode(), latency
+        window = ATTEMPT_WINDOW_S if timeout_s is None else timeout_s
+        attempts = 1 + (Defs.C_EV_MATCH_RETRY if retries is None else retries)
+        pev_mac = overrides.get("pev_mac", src_mac)
+        last_exc = None
+        for _ in range(attempts):
+            t0 = time.monotonic()
+            self._send(req, session=session)
+            if not wait:
+                return None, None
+            try:
+                frame, rx = await self._expect(
+                    CmSlacMatchCnf.MMTYPE, window,
+                    predicate=lambda f: self.match_cnf_matches(
+                        f.decode(), run_id, pev_mac, evse_mac),
+                    dst_mac=src_mac if session is not None else None,
+                    strict=strict,
+                    ignore=(Defs.MMTYPE_CM_ATTEN_CHAR,))
+            except TimeoutError as exc:
+                last_exc = exc
+                continue
+            latency = rx - t0
+            self.record_measurement("CM_SLAC_MATCH.CNF response time", latency,
+                                    "TT_match_response")
+            return frame.decode(), latency
+        raise TimeoutError(
+            f"no valid CM_SLAC_MATCH.CNF after {attempts} attempts of "
+            f"{window:.2f}s: matching FAILED") from last_exc
 
     async def set_key(self, nmk, timeout_s=1.0, **overrides):
         """Program the EV-side virtual PLC modem with the session NMK.
@@ -640,28 +809,89 @@ class ConformanceTestEv:
     async def cm_validate(self, signal_type=Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
                           timer=0x00,
                           result=Defs.CM_VALIDATE_REQ_RESULT_READY,
-                          wait=True, timeout_s=1.0, session=None, **overrides):
-        """f_SECC_CMN_PR_CmValidate_001 step: send CM_VALIDATE.REQ, optionally
-        wait for CM_VALIDATE.CNF. Returns (CmValidateCnf|None, latency_s).
-
-        This SUT (EvseSlac / libslac) has no BCB-toggle validation support and
-        answers CM_VALIDATE.REQ with CM_VALIDATE.CNF result=0x03 (failure), as
-        ISO 15118-3 mandates for a SUT that cannot BCB-toggle (see
-        CmValidate_010). Used as the "with SLAC validation process" precondition
-        of the even-numbered CmSlacMatch TCs and by the CmValidate TCs."""
+                          wait=True, timeout_s=None, session=None,
+                          retries=None, strict=True, **overrides):
+        """Send CM_VALIDATE.REQ; with ``wait``, await the CNF within
+        TT_match_response + transmission delay, retransmitting up to
+        C_EV_match_retry times per the ATS ([V2G3-A09-62]); exhaustion raises
+        TimeoutError. Returns (CmValidateCnf, latency_s). Which result code
+        the CNF must carry depends on the SUT's PIXIT_SECC_CMN_CmValidate
+        declaration (per-variant, see harness/pics.py) — callers assert it.
+        """
         req = CmValidateReq(signal_type=signal_type, timer=timer, result=result,
                             **overrides)
-        t0 = time.monotonic()
-        self._send(req, session=session)
-        if not wait:
-            return None, None
+        window = ATTEMPT_WINDOW_S if timeout_s is None else timeout_s
+        attempts = 1 + (Defs.C_EV_MATCH_RETRY if retries is None else retries)
         # CM_VALIDATE.CNF carries no run_id, so when several parallel instances
         # validate at once (CmValidate_009) demux the reply by the requester's
         # MAC: the SECC answers each CM_VALIDATE.REQ to its own source MAC.
         dst = session.mac if session is not None else None
-        frame, rx = await self._expect(CmValidateCnf.MMTYPE, timeout_s,
-                                       dst_mac=dst)
-        return frame.decode(), rx - t0
+        last_exc = None
+        for _ in range(attempts):
+            t0 = time.monotonic()
+            self._send(req, session=session)
+            if not wait:
+                return None, None
+            try:
+                frame, rx = await self._expect(
+                    CmValidateCnf.MMTYPE, window,
+                    predicate=lambda f: f.decode().signal_type
+                    == Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
+                    dst_mac=dst, strict=strict)
+            except TimeoutError as exc:
+                last_exc = exc
+                continue
+            return frame.decode(), rx - t0
+        raise TimeoutError(
+            f"no CM_VALIDATE.CNF after {attempts} attempts of {window:.2f}s"
+        ) from last_exc
+
+    async def validation_step2_with_toggles(self, session=None,
+                                            n_toggles=Defs.C_VALD_NB_TOGGLES,
+                                            timeout_s=None, **overrides):
+        """The step-2 half of the -5 validation procedure (Annex E
+        f_SECC_CMN_TB_VTB_CmValidate_001 after a passed step 1):
+
+        - send CM_VALIDATE.REQ (step 2) with pilotTimer encoding
+          par_TP_EV_vald_toggle: int(TP_EV_vald_toggle * 10) - 1 (100 ms
+          units), result 'ready';
+        - perform ``n_toggles`` B-C-B control-pilot toggles, each state held
+          for TP_EV_vald_state_duration (0.3 s);
+        - wait out the remainder of TP_EV_vald_toggle, then await the step-2
+          CM_VALIDATE.CNF within TT_match_response (+ transmission delay).
+
+        Returns (CmValidateCnf, latency_s). The caller asserts result == 0x02
+        (success) and toggle_num == n_toggles per the TC's expected behavior.
+        """
+        pilot_timer = int((Defs.TP_EV_VALD_TOGGLE_MS / 1000.0) * 10.0) - 1
+        req = CmValidateReq(signal_type=Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
+                            timer=pilot_timer,
+                            result=Defs.CM_VALIDATE_REQ_RESULT_READY,
+                            **overrides)
+        t_req = time.monotonic()
+        self._send(req, session=session)
+        # BCB toggle sequence: B -> C -> B per toggle, 0.3 s per state.
+        state_s = Defs.TP_EV_VALD_STATE_DURATION_MS / 1000.0
+        for _ in range(n_toggles):
+            await self.set_cp_state("B")
+            await asyncio.sleep(state_s)
+            await self.set_cp_state("C")
+            await asyncio.sleep(state_s)
+            await self.set_cp_state("B")
+            await asyncio.sleep(state_s)
+        # Dwell until TP_EV_vald_toggle has elapsed since the step-2 REQ.
+        toggle_window = Defs.TP_EV_VALD_TOGGLE_MS / 1000.0
+        elapsed = time.monotonic() - t_req
+        if elapsed < toggle_window:
+            await asyncio.sleep(toggle_window - elapsed)
+        window = ATTEMPT_WINDOW_S if timeout_s is None else timeout_s
+        dst = session.mac if session is not None else None
+        frame, rx = await self._expect(
+            CmValidateCnf.MMTYPE, window,
+            predicate=lambda f: f.decode().signal_type
+            == Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
+            dst_mac=dst, strict=True)
+        return frame.decode(), rx - t_req
 
     # -- V2G layer primitives (ISO 15118-4: SDP -> TCP -> SAP -> SessionSetup) --
     def has_v2g(self) -> bool:
@@ -1029,7 +1259,8 @@ class ConformanceTestEv:
     # -- composite good-case procedure ------------------------------------
     async def good_case(self, up_to: str, run_id=DEFAULT_RUN_ID,
                        cp_state="B", ac=False, ac_energy_transfer_mode="AC_three_phase_core",
-                       tls=False, tls_root=None, pnc=False, pki=None):
+                       tls=False, tls_root=None, pnc=False, pki=None,
+                       send_atten_rsp=True):
         """Run the GoodCase procedure up to a given phase.
 
         Phases (cumulative): the -5 SLAC phases "state_b", "slac_parm",
@@ -1051,7 +1282,10 @@ class ConformanceTestEv:
         if up_to == "state_b":
             return result
 
-        cnf, latency = await self.slac_parm(run_id=run_id)
+        # ATS readiness semantics: REQ attempts until TT_matching_repetition
+        # (10 s) instead of gating on SUT-internal state (plug_in already
+        # waited for the 5% duty as the CP-level precondition).
+        cnf, latency = await self.slac_parm_until_ready(run_id=run_id)
         result["parm_cnf"] = cnf
         result["parm_latency"] = latency
         if up_to == "slac_parm":
@@ -1060,7 +1294,8 @@ class ConformanceTestEv:
         atten, atten_latency = await self.sounding(run_id=run_id)
         result["atten_char"] = atten
         result["atten_latency"] = atten_latency
-        await self.atten_char_rsp(run_id=run_id)
+        if send_atten_rsp:
+            await self.atten_char_rsp(run_id=run_id)
         if up_to == "atten_char":
             return result
 
@@ -1437,7 +1672,7 @@ class VirtualEvSession:
         self.mac = bytes(mac)
         self.run_id = bytes(run_id)
 
-    async def slac_parm(self, wait=True, timeout_s=1.0, **overrides):
+    async def slac_parm(self, wait=True, timeout_s=None, **overrides):
         return await self._ev.slac_parm(run_id=self.run_id, wait=wait,
                                         timeout_s=timeout_s, session=self,
                                         **overrides)
@@ -1458,12 +1693,12 @@ class VirtualEvSession:
         return await self._ev.atten_char_rsp(run_id=self.run_id, session=self,
                                              **overrides)
 
-    async def slac_match(self, wait=True, timeout_s=1.0, **overrides):
+    async def slac_match(self, wait=True, timeout_s=None, **overrides):
         return await self._ev.slac_match(run_id=self.run_id, wait=wait,
                                          timeout_s=timeout_s, session=self,
                                          **overrides)
 
-    async def cm_validate(self, wait=True, timeout_s=1.0, **overrides):
+    async def cm_validate(self, wait=True, timeout_s=None, **overrides):
         """Send CM_VALIDATE.REQ from this session's spoofed MAC and (by default)
         wait for the CM_VALIDATE.CNF addressed back to it. Used by CmValidate_009
         to present a concurrent second instance's validation request."""

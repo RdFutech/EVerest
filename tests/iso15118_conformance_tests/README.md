@@ -309,16 +309,41 @@ Test case IDs follow ISO 15118-5:2018 §8.3 naming
 (102 TCs) is represented** — the authoritative per-TC catalogs (objective,
 steps, expected results, applicability) live in `doc/tc_catalog_*.md`:
 
-| Group (§) | File | Coverage |
+All 102 §8.3 SECC TCs have executable bodies. Applicability is decided at
+runtime per SLAC-module variant from the per-variant PICS/PIXIT record in
+`harness/pics.py` (`pics_for(slac_impl)` + `skip_unless_pics`, citing the
+Annex B selection expression): TCs the standard deselects for a variant are
+reported NOT APPLICABLE, never green. The strict review of this suite against
+the -5 text (all findings + per-TC verdicts) lives in
+`doc/review_vs_iso15118_5.md`; the fixes it mandated are implemented:
+
+| Group (§) | File | Applicability per variant |
 |---|---|---|
-| CmSlacParm (§8.3.1) | `test_secc_cm_slac_parm.py` | CMN 001-007 pass; 008/009 N/A (`par_SECC_waitForPlugin` unsupported); AC TCs in `test_secc_ac_cm_slac_parm.py` |
-| AttenuationCharacterization (§8.3.2) | `test_secc_atten_char.py` | 001-020 all pass (020 is SIL-only: uses the sim's runtime attenuation control as RF-attenuator stand-in) |
-| CmValidate (§8.3.3) | `test_secc_cm_validate.py` | 010 pass (SECC correctly answers `CM_VALIDATE.CNF result=0x03` as a no-validation SUT); 001-009/011-013 N/A (`PIXIT CmValidate := none_`) |
-| CmSlacMatch (§8.3.4) | `test_secc_cm_slac_match.py` | odd 001-023 (no-validation variants) all pass; even 002-024 N/A (with-validation variants) |
-| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py` | CMN 001-005 pass (incl. 5-parallel-sessions and NMK link-loss); AC TCs in `test_secc_ac_plc_link_status.py`; DC 001-007 NOT IMPLEMENTED (need the V2G-session test layer, planned with the -4 work) |
-| AC CmSlacParm (§8.3.1.2) | `test_secc_ac_cm_slac_parm.py` | runs against `config-test-conformance-ac.yaml`; 001/002 xfail = genuine deviations (no EIM->E/F->nominal fallback; no 2-retry limit / oscillator shutdown in the AC 5% error routine); 003 N/A (dc100); 004 NOT IMPLEMENTED (EIM-before-plugin timing) |
-| AC PLCLinkStatus (§8.3.5.2) | `test_secc_ac_plc_link_status.py` | 005/006 pass (NMK connection loss -> CP E/F for T_step_EF, Option A); 007/011 N/A; 001/009 NOT IMPLEMENTED (EIM timing); rest NOT IMPLEMENTED (V2G-session layer) |
-| CmAmpMap (§8.3.6) | `test_secc_cm_amp_map.py` | 001-008 N/A (`PIXIT CmAmpMap = false`; 001/008 additionally need RF/carrier measurement equipment) |
+| CmSlacParm (§8.3.1) | `test_secc_cm_slac_parm.py` | CMN 001-009 run on both variants (008/009 run per Annex B `if (true)`; the SUT-sleep precondition is a documented rig deviation) |
+| AttenuationCharacterization (§8.3.2) | `test_secc_atten_char.py` | 001-020 run on both variants (020 is SIL-only: sim attenuation control as RF-attenuator stand-in; one-sided ≥ `par_SECC_attenuationDeviation` verdict) |
+| CmValidate (§8.3.3) | `test_secc_cm_validate.py` | 001-009/013 run on EvseSlacNeo (PIXIT cmValidate, full step-2/BCB-toggle procedures); 010 runs on EvseSlac (PIXIT none_); 011/012 N/A on both (ArchitectureValidationNotRequired=false) |
+| CmSlacMatch (§8.3.4) | `test_secc_cm_slac_match.py` | odd 001-023 run on EvseSlac (no-validation); even 002-024 run on EvseSlacNeo with the REAL validation precondition (step-1 + BCB toggles + success); each N/A on the other variant |
+| PLCLinkStatus (§8.3.5) | `test_secc_plc_link_status.py`, `test_secc_ac_plc_link_status.py` | CMN/AC/DC implemented with standard-exact timing bounds (TP_match_leave 1.25 s, T_conn_resume 6 s, T_conn_max_comm 8 s, T_step_EF [4,8] s, par_SECC_T_step_X1 ≥3 s); SUT-initiated-wake TCs N/A (no self-wake declared); failed-link-at-resume TCs NOT IMPLEMENTED (rig keeps the link across pause) |
+| AC CmSlacParm (§8.3.1.2) | `test_secc_ac_cm_slac_parm.py` | 001-004 implemented with the full post-fallback matching chain; genuine SUT deviations are `xfail(strict=True)` (reported as FAIL with note) |
+| CmAmpMap (§8.3.6) | `test_secc_cm_amp_map.py` | 001-008 run on EvseSlacNeo (PIXIT CmAmpMap=true; template-exact full amplitude map, result-byte and retry-limit checks); all N/A on EvseSlac (PIXIT false); RF/TX-power measurements documented as not instrumentable in SIL |
+
+Verdict-semantics notes (mirroring the ISO 15118-5 ATS):
+
+- Observation windows implement the Annex E catch-all exactly where the
+  standard has it: any unexpected ISO 15118-3 A.9-set frame fails the window
+  (`PlcLink.expect(strict=True)` / `expect_silence`); vendor MMEs (Qualcomm
+  link telemetry etc.) and non-A.9 traffic are always tolerated, mirroring
+  the `a_SECC_processPLCLinkNotifications_001` altstep; explicitly
+  `repeat`-ignored messages (e.g. late `CM_ATTEN_CHAR.IND`) are tolerated per
+  window.
+- REQ->CNF response times are enforced procedurally like the ATS (initial
+  REQ + `C_EV_match_retry` = 2 retransmissions, each with a
+  `TT_match_response` + 0.25 s `par_CMN_Transmission_Delay` window;
+  exhaustion = matching FAILED) — not via single-shot timeouts.
+- Precondition failures raise `PreconditionInconclusive` (the ATS's `inconc`
+  verdict), distinguishable from behavior FAILs; both are non-green.
+- The only latency allowance on acceptance windows is the ATS's own 0.25 s
+  transmission delay; minimum-duration bounds carry no margin at all.
 
 Notable conformance notes discovered by this suite:
 
@@ -331,9 +356,10 @@ Notable conformance notes discovered by this suite:
   `link_status_detection: true` (the SECC parks in `WaitForLinkState`); with
   link detection off the SECC ignores repeated REQs — a deviation if such a
   configuration is fielded.
-- N/A gating is driven by the SUT's PICS/PIXIT declaration in
-  `harness/pics.py`; runtime skips keep the TC rows visible as NOT RUN in the
-  conformance report.
+- EvseSlacNeo's shipped `max_matching_sessions` default must satisfy
+  [V2G3-M09-01] (`C_EVSE_match_parallel` = 5 parallel matching processes);
+  the conformance config deliberately does NOT override it —
+  PLCLinkStatus_004 tests the shipped default.
 
 `test_codec_selftest.py` is not a conformance test case against the SUT; it
 validates the SLAC codec itself (struct sizes, pack/unpack roundtrips,

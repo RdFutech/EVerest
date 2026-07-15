@@ -132,6 +132,9 @@ int main(int argc, char* argv[]) {
     // Route runtime attenuation-control messages (SIL stand-in for the -5 RF
     // attenuator) from the MQTT-owning bsp_bridge into the PLC modem.
     bsp_cfg.on_attenuation_db = [&plc](int db) { plc.set_attenuation_db(db); };
+    // Open/close the PLC coupling as the EV control pilot leaves/enters a plugged state, so injected
+    // SLAC frames are ignored in CP State A/E/F (models the modem link dropping with the pilot).
+    bsp_cfg.on_cp_connected = [&plc](bool connected) { plc.set_cp_connected(connected); };
 
     cb_tandem_sim::bsp_bridge bsp(bsp_cfg);
 

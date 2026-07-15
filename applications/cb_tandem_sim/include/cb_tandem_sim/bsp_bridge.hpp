@@ -29,6 +29,10 @@ struct bsp_bridge_config {
     // attenuation control topic (see bsp_bridge.cpp). Wired to
     // plc_modem::set_attenuation_db in main.cpp. May be empty (no-op).
     std::function<void(int)> on_attenuation_db;
+    // Runtime control hook: invoked with the EV PLC-coupling state whenever the EV control pilot
+    // changes -- true while plugged (B/C/D), false when unplugged (A) or in CP error (E/F). Wired to
+    // plc_modem::set_cp_connected in main.cpp so the PLC wire only carries frames while coupled.
+    std::function<void(bool)> on_cp_connected;
 };
 
 /**

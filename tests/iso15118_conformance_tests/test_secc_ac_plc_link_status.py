@@ -4,42 +4,45 @@
 ISO 15118-5 SECC conformance tests, section 8.3.5.2 -- AC-specific PLCLinkStatus.
 
 Test System is the pytest process; the SUT is a full EVerest AC charger
-(config-test-conformance-ac.yaml). See conftest.py for the environment / probe /
-PLC-link fixtures.
+(config-test-conformance-ac.yaml; the dc100 TCs re-home to
+config-test-conformance-ac-dc100.yaml per-test). See conftest.py for the
+environment / probe / PLC-link fixtures.
 
-These TCs observe the SUT-driven AC control pilot (5% / nominal / X1 / E-F,
-T_step_EF) via the CP-history APIs on the ConformanceTestEv. CP-wire semantics
-(cb_tandem_sim bsp_bridge): duty==100 -> X1 (oscillator off); duty~=5 -> X2 5%
-HLC; 8<=duty<=97 -> X2 nominal PWM; duty==0 -> CP State E/F step (only F emits a
-bsp_event "F").
+OBSERVATION MODEL: identical to test_secc_plc_link_status.py (see its module
+docstring). The -5 ATS observes the link at the TEST SYSTEM's PLC node
+(D-LINK / CM_NW_STATS); this rig proxies that with the SUT's MQTT `slac state`
+and the SUT-driven CP PWM (cb_tandem_sim bsp_bridge: duty==100 -> X1;
+duty~=5 -> X2 5% HLC; 10..96 -> X2 nominal; duty==0 -> CP E/F). The standard's
+timing bounds are enforced EXACTLY (TP_match_leave 1.0 s + 0.25 s transmission
+delay; par_T_conn_resume 6.0 s; par_T_conn_max_comm 8.0 s; par_SECC_T_step_X1
+3.0 s; par_SECC_change_to_Nominal 3.0 s); the proxy's SUT-internal latency
+counts against the SUT.
 
-Implementability on this rig (ISO 15118-5 Annex B.1.1 AC control part):
-  * AC_PLCLinkStatus_005, _006 : connection-loss -> CP E/F cycle (Option A).
-    IMPLEMENTED -- link-down is driven via a mismatching NMK (set_key) and the
-    resulting CP E/F step is observed on the CP history.
-  * AC_PLCLinkStatus_001 : EIMDone := duringSlac (dc5). IMPLEMENTED and PASSES
-    via the DummyTokenProviderManual inject topic (ManualTokenProviderStrategy
-    config adaption + inject_eim_token during the SLAC matching phase): the SUT
-    steps X2(5%)->X1(100%)->X2(nominal) after the EIM.
-  * AC_PLCLinkStatus_009 : EIMDone := duringSlac but dc100. IMPLEMENTED (runs the
-    duringSlac injection) but XFAILs -- it assumes a dc100 initial duty; this SUT
-    is a dc5 profile (ac_hlc_use_5percent) so the 100% initial duty precondition
-    is never met (cf. _011, CmSlacParm_003).
-  * AC_PLCLinkStatus_007 : ConnectionLossHandling := optionB. RUN -- drives a
-    connection loss and asserts the Option-B observation (SUT stays in CP X2, no
-    CP E/F step). This SUT implements Option A, so the assertion FAILS honestly.
-  * AC_PLCLinkStatus_011 : dc100 profile. NOT APPLICABLE -- this SUT is a dc5
-    profile (ac_hlc_use_5percent=true).
-  * AC_PLCLinkStatus_002, _003, _010, _012 : RUN -- drive the V2G-layer pause ->
-    wake (BCB toggle / B1-B2 CP transition) -> rejoin the retained SessionID and
-    assert OK_OldSessionJoined. The +12 V-held and precise CP-state timing are not
-    instrumented on this rig (documented in each TC's assert message).
-  * AC_PLCLinkStatus_004 : RUN -- pause + a mismatching (new) logical-network key +
-    wake, asserting the SUT does NOT rejoin (failed link detection). This SIL keeps
-    the link MATCHED across a pause, so the assertion FAILS honestly.
-  * AC_PLCLinkStatus_008 : RUN -- SessionStop(Terminate) -> SessionStopRes(OK) +
-    TCP close, then assert the SECC leaves MATCHED (CM_NW_STATS not instrumented;
-    slac-state leave is the proxy). FAILS honestly if the SUT stays MATCHED.
+Dispositions on this rig (Annex B control part, AC section):
+  * AC_001 (dc5, EIM duringSlac)   : RUN via ManualTokenProviderStrategy +
+    inject_eim_token during MATCHING; X2(5)->X1(100)->X2(nominal) asserted with
+    the nominal transition bounded by par_SECC_change_to_Nominal.
+  * AC_002/_010/_012 (BCB wake)    : RUN; pause precondition AFTER the complete
+    charge loop + PowerDelivery(Stop); resume timing bounded by
+    par_T_conn_resume / par_T_conn_max_comm / par_SECC_T_step_X1.
+  * AC_003 (SUT-initiated wake)    : N/A -- Annex B selects it only for
+    PIXIT_CMN_CMN_WakeUp < PICS_CMN_CMN_WakeUp (SUT self-wake), which neither
+    variant declares.
+  * AC_004 (failed link at resume) : NOT IMPLEMENTED skip -- the simulated PLC
+    link stays MATCHED across a pause; the stimulus is not producible.
+  * AC_005/_006 (loss, Option A)   : RUN; full f_..._007 cycle (X2->X1 step
+    BEFORE E/F, SLAC silence during the E/F minimum, T_step_EF in [4, 8] s,
+    post-E/F duty in the exact AC ranges 3..7% / 10..100%). AC_006 first
+    establishes the nominal-duty precondition (INCONCLUSIVE if this SUT keeps
+    the 5% HLC duty).
+  * AC_007 (Option B)              : N/A -- Annex B selects it only for
+    PIXIT_SECC_AC_ConnectionLossHandling == optionB; this SUT declares optionA.
+  * AC_008 (Terminate)             : RUN; complete AC charge sequence, SessionID
+    compared, TCP close, TP_match_leave-bounded leave + wire silence.
+  * AC_009/_011 (dc100)            : RUN against config-test-conformance-ac-
+    dc100.yaml with ManualTokenProviderStrategy so the X1(100%) premise holds
+    (AC_009 injects the EIM duringSlac; AC_011 never authorizes and injects the
+    loss while duty==100).
 """
 
 import asyncio
@@ -52,8 +55,8 @@ import pytest
 from everest.testing.core_utils.common import Requirement
 
 from harness import pics
-from harness.slac_messages import Defs
 from harness.pics import Timers
+from harness.slac_messages import Defs
 from harness.test_ev import inject_eim_token
 
 from conftest import ManualTokenProviderStrategy
@@ -73,27 +76,38 @@ pytestmark = [
 
 RUN_ID = bytes([0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18])
 
-# Pure ISO 15118-3 Annex A budgets (seconds).
-TT_MATCH_JOIN_S = Timers.TT_MATCH_JOIN_MS / 1000.0    # 12.0 s
-T_STEP_EF_MIN_S = Timers.T_STEP_EF_MIN_MS / 1000.0    # 4.0 s
-T_STEP_EF_MAX_S = Timers.T_STEP_EF_MAX_MS / 1000.0    # 8.0 s
+# Pure ISO 15118-3 Annex A / -5 ATS timer values (seconds). Acceptance windows
+# add ONLY the ATS's par_CMN_Transmission_Delay (0.25 s); minima are exact.
+TRANSMISSION_DELAY_S = Defs.TRANSMISSION_DELAY_MS / 1000.0        # 0.25 s
+TT_MATCH_JOIN_S = Timers.TT_MATCH_JOIN_MS / 1000.0                # 12.0 s
+TP_MATCH_LEAVE_S = Timers.TP_MATCH_LEAVE_MS / 1000.0              # 1.0 s
+T_STEP_EF_MIN_S = Timers.T_STEP_EF_MIN_MS / 1000.0                # 4.0 s
+T_STEP_EF_MAX_S = Timers.T_STEP_EF_MAX_MS / 1000.0                # 8.0 s
+T_CONN_RESUME_S = Timers.T_CONN_RESUME_MS / 1000.0                # 6.0 s
+SECC_T_STEP_X1_S = Timers.SECC_T_STEP_X1_MS / 1000.0              # 3.0 s
+# par_T_conn_max_comm (ISO 15118-3 Annex A) = 8.0 s and
+# par_SECC_change_to_Nominal (-5 module Timer_15118, the ATS's verdict window
+# for the EIM -> nominal duty transition, f_SECC_AC_TB_VTB_PLCLinkStatus_001)
+# = 3.0 s. Neither is in pics.Timers yet (harness gap, reported).
+T_CONN_MAX_COMM_S = 8.0
+SECC_CHANGE_TO_NOMINAL_S = 3.0
 
-# SIL margin: on-wire budgets plus MQTT/stack propagation (SLAC link-status poll
-# -> EvseManager error routine -> CP wire). Applied to assertion windows only.
-SIL_TIMING_MARGIN_S = 1.0
-# The MatchedState link-status poll interval the SUT is configured with
-# (EvseSlac link_status.poll_in_matched_state_ms default = 1000 ms): the SUT
-# needs up to one poll to notice the link is down before starting the routine.
-POLL_IN_MATCHED_S = 1.0
-# Window to observe the SUT-driven CP E/F step after a connection loss: link-down
-# detection (poll) + the error routine reaching the E/F step, plus SIL margin.
-CONN_LOSS_EF_WINDOW_S = POLL_IN_MATCHED_S + 6.0 + SIL_TIMING_MARGIN_S
+# Network-leave acceptance bound: par_TP_match_leave + par_CMN_Transmission_
+# Delay, exactly as f_..._002 passes it to f_SECC_getPLCLinkTermination.
+LEAVE_BOUND_S = TP_MATCH_LEAVE_S + TRANSMISSION_DELAY_S           # 1.25 s
 
-# TP_match_leave (1.0 s wire budget) + a clearly-labelled SIL propagation margin
-# for the observable slac-state change (CP/link event -> ev_bsp -> EvseManager ->
-# SLAC reset -> IdleState, each hop over MQTT). See test_secc_plc_link_status.py.
-TP_MATCH_LEAVE_S = Timers.TP_MATCH_LEAVE_MS / 1000.0   # 1.0 s
-LEAVE_WINDOW_S = TP_MATCH_LEAVE_S + POLL_IN_MATCHED_S + 5.0
+# The ATS's AC nominal-duty template range (f_..._004/_005/_010/_012:
+# changeValidDutyCycleRange(10, 96)).
+NOMINAL_LO, NOMINAL_HI = 10.0, 96.0
+
+# Observation window for polls whose PASS bound is asserted separately (the
+# real number is captured for the report; the assert enforces the standard).
+OBSERVE_WINDOW_S = 10.0
+
+# SUT boot/plug-in allowance for the initial CP gates (NOT a -3 timer: the
+# fresh EVerest instance takes several seconds to reach "ready" before it
+# processes CP B; the -3 windows are asserted separately once SLAC runs).
+PLUG_IN_GATE_S = 30.0
 
 
 def _require_v2g(ev):
@@ -105,29 +119,6 @@ def _require_v2g(ev):
             "V2G-layer PLCLinkStatus TCs need it to encode the pause/resume flow.")
 
 
-async def _pause_then_resume(ev, iso_stack, wake, sleep_s=3.0):
-    """Shared pause/resume body for the AC PLCLinkStatus V2G-layer TCs: run the AC
-    GoodCase through SessionSetup + payment selection, SessionStop(Pause), wake the
-    SUT (BCB toggle / B1-B2 CP transition), and rejoin the retained SessionID via a
-    fresh SDP -> TCP -> SupportedAppProtocol -> SessionSetup. Returns the decoded
-    resume SessionSetupRes (caller asserts OK_OldSessionJoined). The SLAC-family HLC
-    is always Evse15118D20 (pause/resume supported); the legacy-stack gate is a
-    no-op on d20 and kept only for provenance."""
-    _require_v2g(ev)
-    setup = await ev.good_case(up_to="session", ac=True)
-    assert setup["session_res"]["msg"]["ResponseCode"] == "OK_NewSessionEstablished", \
-        f"SessionSetup precondition not OK_NewSessionEstablished: {setup['session_res']}"
-    await ev.service_discovery()
-    await ev.payment_service_selection()
-    res, paused_id = await ev.pause(assert_ok=False)
-    pics.xfail_if_pause_unsupported(iso_stack, res)
-    assert res.get("name") == "SessionStopRes" and res["msg"]["ResponseCode"] == "OK", \
-        f"SessionStop(Pause) not OK: {res}"
-    joined = await ev.wake_and_resume(previous_session_id=paused_id, wake=wake,
-                                      sleep_s=sleep_s)
-    return joined, paused_id
-
-
 def _random_nmk(exclude: bytes) -> bytes:
     """A random 16-byte NMK distinct from ``exclude``."""
     while True:
@@ -136,156 +127,186 @@ def _random_nmk(exclude: bytes) -> bytes:
             return nmk
 
 
-async def _wait_until_left_matched(ev, timeout_s):
-    """Poll the SECC slac state until it is no longer MATCHED. Returns the
-    elapsed seconds. Assumes the state is MATCHED when called."""
+async def _wait_until_left_matched(ev, observe_s=OBSERVE_WINDOW_S):
+    """Poll the SECC slac-state proxy until it is no longer MATCHED. Returns
+    (elapsed_s, target_state); the caller asserts elapsed against the
+    standard's bound (the window only captures the real number)."""
     t0 = time.monotonic()
-    deadline = t0 + timeout_s
+    deadline = t0 + observe_s
     while time.monotonic() < deadline:
-        if ev.slac_state() != "MATCHED":
-            return time.monotonic() - t0
+        state = ev.slac_state()
+        if state != "MATCHED":
+            return time.monotonic() - t0, state
         await asyncio.sleep(0.05)
     raise TimeoutError(
-        f"SECC did not leave MATCHED within {timeout_s}s "
-        f"(history {ev.slac_states})")
+        f"SECC did not leave MATCHED within the {observe_s}s observation "
+        f"window (history {ev.slac_states})")
 
 
-async def _connection_loss_ef_cycle(ev):
-    """Shared body for AC_PLCLinkStatus_005/_006: bring up a matched AVLN, then
-    force a connection loss by programming a mismatching NMK, and assert the SUT
-    runs the AC error routine -- CP E/F step for T_step_EF, then back to X1/X2 --
-    and leaves the logical network."""
-    res = await ev.good_case(up_to="matched", run_id=RUN_ID)
-    await ev.wait_for_slac_state(
-        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
-    matched_nmk = res["match_cnf"].nmk
+async def _paused_after_charge(ev, iso_stack):
+    """Pause-TC precondition (Tables 109/110/111/117/119:
+    f_SECC_AC_PR_SessionStop_001 + f_SECC_startSleepingPhase): GoodCase through
+    the COMPLETE AC charge loop and PowerDelivery(Stop), then
+    SessionStopReq(Pause). Stop-point choice documented in the DC twin
+    (_paused_after_charge in test_secc_plc_link_status.py): the -2 pause
+    sequence is PowerDelivery(Stop) then SessionStop(Pause). Precondition
+    failures map to INCONCLUSIVE. Returns the retained SessionID bytes."""
+    _require_v2g(ev)
+    with ev.precondition("AC GoodCase through PowerDelivery(Stop) + "
+                         "SessionStop(Pause)"):
+        await ev.good_case(up_to="power_delivery_stop", ac=True)
+        res, paused_id = await ev.pause(assert_ok=False)
+        pics.xfail_if_pause_unsupported(iso_stack, res)
+        assert res.get("name") == "SessionStopRes" and \
+            res["msg"]["ResponseCode"] == "OK", \
+            f"SessionStop(Pause) not OK: {res}"
+    return paused_id
 
-    # Fresh CP-history window: only the connection-loss activity from here on.
+
+async def _sleep_then_bcb_toggle(ev, sleep_s=3.0, pulses=3, pulse_ms=300):
+    """Sleep-phase dwell + the f_..._004/_010/_012 BCB toggle (B-C-B pulses).
+    Clears the CP history at the train start and returns the monotonic END of
+    the train (the resume-timing anchor). +12 V during the sleep phase is not
+    instrumented on this rig (not asserted, disclosed here once)."""
+    await asyncio.sleep(sleep_s)
     ev.clear_cp_history()
+    step = pulse_ms / 1000.0
+    for _ in range(pulses):
+        await ev.set_cp_state("C")
+        await asyncio.sleep(step)
+        await ev.set_cp_state("B")
+        await asyncio.sleep(step)
+    return time.monotonic()
 
-    # Initiate the connection loss: program a DIFFERENT random NMK on the EV
-    # modem so the two modems no longer share the AVLN key -> the HPGP link
-    # drops. The SUT's MatchedState link-status poll detects it and requests the
-    # error routine.
-    new_nmk = _random_nmk(exclude=matched_nmk)
-    await ev.set_key(nmk=new_nmk)
 
-    # The SUT applies CP State E or F for T_step_EF (observed as a duty==0 step,
-    # F emitting a bsp_event) and then switches to X1 or X2 afterwards.
-    await ev.wait_for_cp_event("F", timeout_s=CONN_LOSS_EF_WINDOW_S)
-    left_s = await _wait_until_left_matched(
-        ev, timeout_s=CONN_LOSS_EF_WINDOW_S)
-    logger.info("SECC left MATCHED %.3fs after connection loss", left_s)
+async def _first_duty_after(ev, t_after, pred, observe_s):
+    """First CP duty period matching ``pred`` starting at/after ``t_after``;
+    returns (duty, t_start). Timestamps are MQTT arrivals of the SUT's duty
+    changes (the rig's CP oscilloscope)."""
+    deadline = time.monotonic() + observe_s
+    while time.monotonic() < deadline:
+        for (v, t0, _t1) in ev.duty_periods():
+            if v is not None and t0 >= t_after - 1e-3 and pred(v):
+                return v, t0
+        await asyncio.sleep(0.05)
+    raise TimeoutError(
+        f"no matching CP duty period within {observe_s}s "
+        f"(periods: {[(v, round(t0, 3)) for (v, t0, _t) in ev.duty_periods()]})")
 
-    # Wait for the E/F (duty 0) step to complete and the SUT to return to a CP
-    # X1 (duty 100) or X2 (5%/nominal) duty afterwards -- i.e. any non-zero duty
-    # observed AFTER the duty==0 step.
-    return_deadline = time.monotonic() + \
-        T_STEP_EF_MAX_S + POLL_IN_MATCHED_S + SIL_TIMING_MARGIN_S
-    while time.monotonic() < return_deadline:
-        if any(abs(v) < 0.5 and t1 is not None
-               for (v, t0, t1) in ev.duty_periods()):
-            break  # the duty==0 (E/F) step has ended and a later duty followed
+
+async def _sdp_rejoin(ev, paused_id):
+    """Post-wake SDP procedure (f_SECC_CMN_TB_VTB_SDP_001 / Binding readiness):
+    fresh SDP -> TCP -> SupportedAppProtocol -> SessionSetup with the retained
+    SessionID. Returns the decoded SessionSetupRes."""
+    await ev.sdp_discover()
+    await ev.v2g_connect()
+    await ev.supported_app_protocol()
+    decoded, _ = await ev.session_setup(session_id=paused_id)
+    return decoded
+
+
+def _ac_valid_resume_duty(d):
+    """f_..._010/_012 AC valid duty: 3..7 % (5 % HLC) or 10..96 % (nominal)
+    -- grp5 extract lines 1650-1655 / 1494-1499."""
+    return (3.0 <= d <= 7.0) or (NOMINAL_LO <= d <= NOMINAL_HI)
+
+
+def _ac_post_ef_duty(d):
+    """f_..._007/_011 AC post-E/F valid duty: 3..7 % or 10..100 % (grp5
+    extract lines 1350-1355 / 1592-1597)."""
+    return (3.0 <= d <= 7.0) or (10.0 <= d <= 100.0)
+
+
+async def _connection_loss_ef_cycle(ev, matched_nmk, *, x2_to_x1_step=True,
+                                    label=""):
+    """The Option-A connection-loss cycle from a matched AVLN
+    (f_SECC_CMN_TB_VTB_PLCLinkStatus_007, or _011 with ``x2_to_x1_step=False``):
+
+    1. connection loss (mismatching NMK at the tester's node);
+    2. network leave within TP_match_leave (+0.25) -- slac-state proxy, the
+       SUT's internal detection latency counts against it (module docstring);
+    3. (``x2_to_x1_step``) the X2 -> X1(100 %) step BEFORE E/F
+       ([V2G3-M07-05/06]), within par_T_conn_max_comm;
+    4. CP State E/F with SLAC silence for the T_step_EF minimum (ATS
+       catch-all, extract lines 1326-1345/1580-1588) and duration in
+       [4.0, 8.0] s ([V2G3-M07-08]);
+    5. return to a valid AC duty (3..7 % or 10..100 %) afterwards.
+    """
+    ev.clear_cp_history()
+    await ev.set_key(nmk=_random_nmk(exclude=matched_nmk))
+    t_loss = time.monotonic()
+
+    elapsed, target = await _wait_until_left_matched(ev)
+    ev.record_value(f"left logical network on connection loss{label}",
+                    round(elapsed, 3), "s", target_max=LEAVE_BOUND_S)
+    assert target != "MATCHED"
+    assert elapsed <= LEAVE_BOUND_S, \
+        (f"SUT did not leave the logical network within TP_match_leave "
+         f"(+transmission delay): {elapsed:.3f}s > {LEAVE_BOUND_S}s")
+
+    t_anchor = t_loss
+    if x2_to_x1_step:
+        # X2 -> X1(100 %) BEFORE the E/F step (f_..._007 confirms duty 100
+        # within par_T_conn_max_comm before switching to the EorF condition).
+        _d100, t_x1 = await _first_duty_after(
+            ev, t_loss, lambda d: d >= 99.5, T_CONN_MAX_COMM_S + 2.0)
+        ev.record_value(f"X1 (100%) step after connection loss{label}",
+                        round(t_x1 - t_loss, 3), "s",
+                        target_max=T_CONN_MAX_COMM_S)
+        assert t_x1 - t_loss <= T_CONN_MAX_COMM_S, \
+            f"X1 step not within par_T_conn_max_comm: {t_x1 - t_loss:.3f}s"
+        t_anchor = t_x1
+
+    # CP State E/F (duty 0). The ATS bound to reach EorF is par_CMN_HAL_Timeout
+    # (tester allowance, value not in the extracts); par_T_conn_max_comm is the
+    # OBSERVATION window here, not a SUT budget.
+    _d0, t_ef = await _first_duty_after(
+        ev, t_anchor, lambda d: abs(d) < 0.5, T_CONN_MAX_COMM_S)
+
+    # SLAC silence during the E/F minimum (ATS catch-all).
+    remaining = max(0.0, T_STEP_EF_MIN_S - (time.monotonic() - t_ef))
+    await asyncio.to_thread(ev.link.expect_silence, remaining)
+
+    # E/F duration: T_step_EF = [4.0, 8.0] s; minimum exact, maximum + the
+    # 0.25 s observation allowance (both endpoints are MQTT-arrival stamps).
+    ef = None
+    nxt = None
+    deadline = t_ef + T_STEP_EF_MAX_S + 2.0
+    while time.monotonic() < deadline:
+        periods = ev.duty_periods()
+        for i, (v, t0, t1) in enumerate(periods):
+            if abs(v) < 0.5 and t0 >= t_ef - 1e-3:
+                if t1 is not None and i + 1 < len(periods):
+                    ef = (v, t0, t1)
+                    nxt = periods[i + 1]
+                break
+        if ef is not None:
+            break
         await asyncio.sleep(0.1)
+    assert ef is not None, \
+        "CP E/F step did not end within T_step_EF_max (no return to X1/X2)"
+    ef_dur = ef[2] - ef[1]
+    ev.record_value(f"T_step_EF on connection loss{label}", round(ef_dur, 3),
+                    "s", target_min=T_STEP_EF_MIN_S, target_max=T_STEP_EF_MAX_S)
+    assert T_STEP_EF_MIN_S <= ef_dur <= T_STEP_EF_MAX_S + TRANSMISSION_DELAY_S, \
+        (f"CP E/F step {ef_dur:.3f}s outside T_step_EF "
+         f"[{T_STEP_EF_MIN_S}, {T_STEP_EF_MAX_S}]s")
 
-    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
-                  if abs(v) < 0.5 and t1 is not None]
-    assert ef_periods, "no CP E/F (duty 0) step observed after connection loss"
-    ev.record_measurement("T_step_EF on connection loss (AC)", ef_periods[0],
-                          budget_name=None)
-    assert T_STEP_EF_MIN_S - SIL_TIMING_MARGIN_S <= ef_periods[0] \
-        <= T_STEP_EF_MAX_S + SIL_TIMING_MARGIN_S, \
-        (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
-         f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
-    final_duty = ev.duty
-    ev.record_value("CP duty after E/F step (return to X1/X2)",
-                    round(final_duty, 1) if final_duty is not None else 0.0,
-                    "%", target_min=0.5)
-    assert final_duty is not None and abs(final_duty) > 0.5, \
-        f"SUT did not return to CP X1/X2 after the E/F step (duty {final_duty})"
+    # Post-E/F duty: the exact AC ranges (a 8% or 98% duty FAILS here).
+    post_duty = nxt[0]
+    ev.record_value(f"CP duty after E/F step (AC: 3..7% or 10..100%){label}",
+                    round(post_duty, 1), "%")
+    assert _ac_post_ef_duty(post_duty), \
+        (f"post-E/F duty {post_duty}% not a valid AC duty "
+         f"(f_..._007/_011: 3..7% or 10..100%)")
 
-    # Restore the previous (matched) NMK on the Test System side.
+    # Post-condition: restore the matched NMK on the Test System side.
     await ev.set_key(nmk=matched_nmk)
 
 
 # ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_PLCLinkStatus_005 / _006 -- connection-loss CP E/F cycle
+# TC_SECC_AC_VTB_PLCLinkStatus_001 -- dc5, EIM duringSlac
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_plc_link_status_005(conformance_ev):
-    """TC_SECC_AC_VTB_PLCLinkStatus_005.
-
-    Test objective: Test System executes GoodCase procedure (5 % duty cycle),
-    indicates the key at the local PLC node and then checks that the data link
-    connection is established within 'TT_match_join'. Afterwards Test System
-    initiates a connection loss by setting a new key at the local node. Test
-    System then checks that the SUT performs a CP State X2 to X1 to E/F
-    transition. Furthermore Test System checks that the SUT applies CP State E or
-    F for T_step_EF and will switch to CP State X1 or X2 afterwards.
-    """
-    await _connection_loss_ef_cycle(conformance_ev)
-
-
-async def test_tc_secc_ac_vtb_plc_link_status_006(conformance_ev):
-    """TC_SECC_AC_VTB_PLCLinkStatus_006.
-
-    Test objective: Test System executes GoodCase procedure (Nominal duty
-    cycle), indicates the key at the local PLC node and then checks that the data
-    link connection is established within 'TT_match_join'. Afterwards Test System
-    initiates a connection loss by setting a new key at the local node. Test
-    System then checks that the SUT performs a CP State X2 to X1 to E/F
-    transition. Furthermore Test System checks that the SUT applys CP State E or
-    F for T_step_EF and will switch to CP State X1 or X2 afterwards (Option A).
-    """
-    await _connection_loss_ef_cycle(conformance_ev)
-
-
-# ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_PLCLinkStatus_001 / _009 -- EIMDone := duringSlac
-# ---------------------------------------------------------------------------
-# Window to observe the SUT-driven CP duty transition after the EIM authorization
-# is injected during SLAC matching (before the SLAC-init timeout, so the unrelated
-# init-timeout routine is not mis-attributed).
-EIM_DURING_SLAC_WINDOW_S = 15.0
-
-
-async def _eim_during_slac_matched(ev):
-    """Shared body for AC_PLCLinkStatus_001/_009: run the GoodCase SLAC procedure
-    and inject an EIM authorization WHILE matching is in progress (duringSlac),
-    then drive the local key and confirm the SUT reaches MATCHED within
-    TT_match_join. Leaves a fresh CP history (cleared at plug-in) so the caller
-    can assert the SUT's initial-duty -> nominal transition."""
-    ev.clear_cp_history()
-    # GoodCase: plug in, CP State B; SUT applies its AC initial duty and SLAC
-    # enters MATCHING.
-    await ev.plug_in(cp_state="B")
-
-    # EIMDone := duringSlac: post the ProvidedIdToken on the manual token provider
-    # inject topic while SLAC is MATCHING (before match completes).
-    assert ev.slac_state() == "MATCHING", \
-        f"expected SLAC MATCHING when injecting EIM, got {ev.slac_state()}"
-    inject_eim_token()
-
-    # Complete the SLAC matching handshake and bring the HPGP link up.
-    cnf, _ = await ev.slac_parm(run_id=RUN_ID)
-    assert cnf is not None and cnf.run_id == RUN_ID
-    await ev.sounding(run_id=RUN_ID)
-    await ev.atten_char_rsp(run_id=RUN_ID)
-    match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
-    assert match_cnf is not None and match_cnf.run_id == RUN_ID
-    # Indicate the key at the local PLC node -> the data link comes up and the
-    # SECC shall reach MATCHED within TT_match_join.
-    await ev.set_key(nmk=match_cnf.nmk)
-    await ev.wait_for_slac_state(
-        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
-    return match_cnf
-
-
-# Implemented via the DummyTokenProviderManual inject topic: the EIM token is
-# posted WHILE SLAC is MATCHING (duringSlac). With the 5% HLC cycle running the
-# EVerest AC SUT completes the EIM authorization, matches, and then steps the CP
-# from X2(5%) via X1(100%) to a nominal X2 duty -- exactly the transition this TC
-# requires. (Contrast CmSlacParm_001, EIMDone afterPlugin, where ac_enforce_hlc
-# keeps the 5% duty; a duringSlac EIM instead drives the nominal transition.)
 @pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
 async def test_tc_secc_ac_vtb_plc_link_status_001(conformance_ev):
     """TC_SECC_AC_VTB_PLCLinkStatus_001.
@@ -299,220 +320,78 @@ async def test_tc_secc_ac_vtb_plc_link_status_001(conformance_ev):
     EIM process during the matching process.
     """
     ev = conformance_ev
-    await _eim_during_slac_matched(ev)
+    ev.clear_cp_history()
+    # Pre-condition f_SECC_CMN_PR_PLCLinkStatus_001 with the EIM injected
+    # duringSlac (ManualTokenProviderStrategy + inject topic).
+    with ev.precondition("f_SECC_CMN_PR_PLCLinkStatus_001 (EIM duringSlac)"):
+        await ev.plug_in(cp_state="B")
+        assert ev.slac_state() == "MATCHING", \
+            f"expected SLAC MATCHING when injecting EIM, got {ev.slac_state()}"
+        ev.record_value("initial CP duty cycle (dc5)",
+                        ev.duty if ev.duty is not None else 0.0, "%",
+                        expected=5, tolerance=1.5)
+        # EIM done := the injection instant (proxy for the ATS's vc_eimDone
+        # operator confirmation; the SUT's token-validation time counts
+        # against the par_SECC_change_to_Nominal window below).
+        t_eim = time.monotonic()
+        inject_eim_token()
+        # Complete the matching handshake (ATS retry procedures, full Annex F
+        # templates) and bring the HPGP link up.
+        cnf, _ = await ev.slac_parm_until_ready(run_id=RUN_ID)
+        await ev.sounding(run_id=RUN_ID)
+        await ev.atten_char_rsp(run_id=RUN_ID)
+        match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
+        t_match = time.monotonic()
+        await ev.set_key(nmk=match_cnf.nmk)
+        # Data link within TT_match_join (+0.25): slac-state proxy, see the
+        # DC file's module docstring.
+        await ev.wait_for_slac_state(
+            "MATCHED", timeout_s=TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S)
+        assert time.monotonic() - t_match <= \
+            TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S
 
-    # Initial duty is the 5% (X2) HLC cycle (dc5 profile).
-    ev.record_value("initial CP duty cycle (dc5)",
-                    ev.duty if ev.duty is not None else 0.0, "%",
-                    expected=5, tolerance=1.5)
-
-    # X2(5%) -> X1(100%) -> X2(nominal) after the EIM during matching.
-    await ev.wait_for_duty(100.0, timeout_s=EIM_DURING_SLAC_WINDOW_S)
-    nominal = await ev.wait_for_nominal_duty(timeout_s=EIM_DURING_SLAC_WINDOW_S)
+    # Expected behavior f_SECC_AC_TB_VTB_PLCLinkStatus_001: the nominal duty
+    # must hold par_SECC_change_to_Nominal (3.0 s) after the EIM completes
+    # (the ATS sleeps exactly that long, then checks the nominal status).
+    nominal_deadline = t_eim + SECC_CHANGE_TO_NOMINAL_S + TRANSMISSION_DELAY_S
+    nominal, t_nominal = await _first_duty_after(
+        ev, t_eim, lambda d: NOMINAL_LO <= d <= NOMINAL_HI,
+        max(0.5, nominal_deadline - time.monotonic()) + 1.0)
+    dt_nominal = t_nominal - t_eim
+    ev.record_value("nominal duty after EIM (par_SECC_change_to_Nominal)",
+                    round(dt_nominal, 3), "s",
+                    target_max=SECC_CHANGE_TO_NOMINAL_S)
+    assert t_nominal <= nominal_deadline, \
+        (f"nominal duty not applied within par_SECC_change_to_Nominal "
+         f"({SECC_CHANGE_TO_NOMINAL_S}s) of the EIM: {dt_nominal:.3f}s")
     ev.record_value("nominal CP duty cycle after EIM (duringSlac)",
-                    round(nominal, 1), "%", target_min=8.0, target_max=97.0)
-    logger.info("AC_PLCLinkStatus_001: nominal duty %.1f%% after EIM duringSlac",
-                nominal)
+                    round(nominal, 1), "%",
+                    target_min=NOMINAL_LO, target_max=NOMINAL_HI)
 
+    # The X2(5%) -> X1(100%) -> X2(nominal) transition chain, in order.
+    periods = ev.duty_periods()
 
-# XFAIL (dc100 precondition not met): this TC assumes a dc100 initial duty cycle
-# stepping X1(100%)->X2(nominal) after EIM during matching. This SUT is a dc5
-# profile (ac_hlc_use_5percent=true): it applies the 5% HLC initial duty, never
-# 100%, so the dc100 precondition is never satisfied (cf. _011, CmSlacParm_003,
-# both skip_not_applicable for dc100). The duringSlac EIM mechanism itself works
-# and the nominal transition IS driven (verified by _001 on the dc5 path); only
-# the 100% initial-duty assertion fails -> xfail. Kept running (boots the SUT +
-# injects the token duringSlac) rather than skipped, per the honest-result rule.
-@pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
-@pytest.mark.xfail(
-    reason="dc100 precondition not met: TC assumes a 100% initial duty cycle, "
-           "but this SUT is a dc5 profile (ac_hlc_use_5percent) and applies the "
-           "5% HLC initial duty, never 100% (cf. _011, CmSlacParm_003). The "
-           "EIM-duringSlac mechanism and the nominal transition themselves work "
-           "(see _001); only the 100% initial-duty assertion fails.",
-    strict=False)
-async def test_tc_secc_ac_vtb_plc_link_status_009(conformance_ev):
-    """TC_SECC_AC_VTB_PLCLinkStatus_009.
+    def _first_idx(pred, start=0):
+        for i in range(start, len(periods)):
+            if pred(periods[i][0]):
+                return i
+        return None
 
-    Test objective: Test System executes GoodCase procedure, initiates an EIM
-    authorization during the SLAC process, indicates the key at the local PLC
-    node and then checks that the data link connection is established within
-    'TT_match_join'. Test System then checks if the SUT has changed from 100 %
-    initial duty cycle to a nominal duty cycle during the matching process by
-    detecting X1(100 %) to X2(nominal) transition after successful EIM process
-    during the matching process.
-    """
-    ev = conformance_ev
-    await _eim_during_slac_matched(ev)
-
-    # ATS expectation: a 100% (X1) initial duty stepping to a nominal (X2) duty
-    # after the EIM during matching. (This dc5 SUT applies a 5% initial duty, not
-    # 100% -- the dc100 precondition is not met; see the xfail note.)
-    ev.record_value("initial CP duty cycle (expected dc100)",
-                    ev.duty if ev.duty is not None else 0.0, "%",
-                    expected=100, tolerance=1.5)
-    assert abs((ev.duty or 0) - 100.0) <= 1.5, \
-        f"expected 100% initial duty (dc100), got {ev.duty}"
-    nominal = await ev.wait_for_nominal_duty(timeout_s=EIM_DURING_SLAC_WINDOW_S)
-    ev.record_value("nominal CP duty cycle after EIM (duringSlac)",
-                    round(nominal, 1), "%", target_min=8.0, target_max=97.0)
-    logger.info("AC_PLCLinkStatus_009: nominal duty %.1f%% after EIM duringSlac",
-                nominal)
+    i5 = _first_idx(lambda d: 3.0 <= d <= 7.0)
+    assert i5 is not None, "no X2(5%) initial-duty period observed"
+    i100 = _first_idx(lambda d: d >= 99.5, i5 + 1)
+    assert i100 is not None, \
+        "no X1(100%) intermediate step observed after the 5% initial duty"
+    inom = _first_idx(lambda d: NOMINAL_LO <= d <= NOMINAL_HI, i100 + 1)
+    assert inom is not None, \
+        "no X2(nominal) duty observed after the X1(100%) step"
+    logger.info("AC_PLCLinkStatus_001: 5%%->100%%->%.1f%% nominal %.3fs "
+                "after EIM duringSlac", nominal, dt_nominal)
 
 
 # ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_PLCLinkStatus_007 -- ConnectionLossHandling := optionB (N/A)
+# TC_SECC_AC_VTB_PLCLinkStatus_002 -- BCB wake, T_conn_resume
 # ---------------------------------------------------------------------------
-async def test_tc_secc_ac_vtb_plc_link_status_007(conformance_ev):
-    """TC_SECC_AC_VTB_PLCLinkStatus_007.
-
-    Test objective: Test System executes GoodCase procedure (Nominal duty
-    cycle), indicates the key at the local PLC node and then checks that the data
-    link connection is established within 'TT_match_join'. Afterwards Test System
-    initiates a connection loss by setting a new key at the local node. Test
-    System then checks that the SUT stays in CP State X2 and will process the
-    start of a new matching process (Option B).
-
-    Driven and asserted for Option B (ConnectionLossHandling := optionB): after a
-    connection loss the SUT must STAY in CP State X2 (no CP E/F step) and restart
-    matching. This SUT implements Option A (CP E/F step, see _005/_006), so the
-    "no E/F step" assertion FAILS honestly here.
-    """
-    ev = conformance_ev
-    res = await ev.good_case(up_to="matched", run_id=RUN_ID)
-    await ev.wait_for_slac_state(
-        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
-    matched_nmk = res["match_cnf"].nmk
-
-    # Fresh CP-history window, then initiate the connection loss (mismatching NMK).
-    ev.clear_cp_history()
-    new_nmk = _random_nmk(exclude=matched_nmk)
-    await ev.set_key(nmk=new_nmk)
-
-    # Option B: no CP E/F (duty 0) step must appear -- the SUT stays in X2 and
-    # restarts matching. Dwell the connection-loss window then check the CP history.
-    await asyncio.sleep(CONN_LOSS_EF_WINDOW_S)
-    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
-                  if abs(v) < 0.5 and t1 is not None]
-    ef_periods += [1.0 for (v, _t0, t1) in ev.duty_periods()
-                   if abs(v) < 0.5 and t1 is None]
-    await ev.set_key(nmk=matched_nmk)
-    assert not ef_periods, \
-        ("SUT drove a CP E/F (duty 0) step on connection loss -> Option A; "
-         "Option B requires the SUT to stay in CP State X2 and restart matching "
-         "(this SUT implements Option A, see _005/_006)")
-
-
-# ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_PLCLinkStatus_011 -- dc100 profile
-# ---------------------------------------------------------------------------
-# Runs against the dedicated dc100 SUT config (config-test-conformance-ac-dc100
-# .yaml: EvseManager ac_hlc_use_5percent=false => "start with X1", a 100% initial
-# duty cycle) bound via the per-test everest_core_config marker, which overrides
-# the module-level config-test-conformance-ac.yaml. Identical otherwise, so the
-# dc5 AC PLCLinkStatus TCs are UNAFFECTED.
-#
-# The dc100 SUT applies the 100% (X1) initial duty, then (after the afterPlugin
-# EIM) a nominal PWM duty during SLAC, reaching MATCHED at the nominal duty. The
-# connection-loss error routine (CP E/F step for T_step_EF, then return to X1/X2)
-# is duty-profile independent (proven by _005/_006), so this TC RUNS the full
-# dc100 good-case (X1 initial duty recorded) + connection loss and asserts the
-# E/F cycle. The ATS's "X1 to E/F" wording refers to the initial-duty profile;
-# the SUT is at the nominal duty by MATCHED, but the observable E/F-for-T_step_EF
-# + return behaviour is what is verified here (as in _006).
-@pytest.mark.everest_core_config("config-test-conformance-ac-dc100.yaml")
-async def test_tc_secc_ac_vtb_plc_link_status_011(conformance_ev):
-    """TC_SECC_AC_VTB_PLCLinkStatus_011.
-
-    Test objective: Test System executes GoodCase procedure (100 % duty cycle),
-    indicates the key at the local PLC node and then checks that the data link
-    connection is established within 'TT_match_join'. Afterwards Test System
-    initiates a connection loss by setting a new key at the local node. Test
-    System then checks that the SUT performs a CP State X1 to E/F transition.
-    Furthermore Test System checks that the SUT applies CP State E or F for
-    T_step_EF and will switch to CP State X1 or X2 afterwards.
-    """
-    ev = conformance_ev
-    ev.clear_cp_history()
-
-    # dc100 GoodCase: plug in CP State B (do NOT gate on the 5% HLC duty -- the
-    # dc100 SUT applies a 100% initial duty and only drops to a nominal PWM once
-    # the afterPlugin EIM completes and SLAC enters MATCHING). Record the 100%
-    # initial duty, then run the SLAC handshake to MATCHED.
-    await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
-    await ev.probe.call_command(ev._ev_bsp, "set_cp_state", {"cp_state": "B"})
-    await ev.wait_for_duty(100.0, timeout_s=EIM_DURING_SLAC_WINDOW_S)
-    ev.record_value("initial CP duty cycle (dc100)",
-                    ev.duty if ev.duty is not None else 0.0, "%",
-                    expected=100, tolerance=1.5)
-    await ev.wait_for_slac_state("MATCHING", timeout_s=EIM_DURING_SLAC_WINDOW_S)
-
-    cnf, _ = await ev.slac_parm(run_id=RUN_ID)
-    assert cnf is not None and cnf.run_id == RUN_ID
-    await ev.sounding(run_id=RUN_ID)
-    await ev.atten_char_rsp(run_id=RUN_ID)
-    match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
-    assert match_cnf is not None and match_cnf.run_id == RUN_ID
-    # Indicate the key at the local PLC node -> the data link comes up and the
-    # SECC shall reach MATCHED within TT_match_join.
-    await ev.set_key(nmk=match_cnf.nmk)
-    await ev.wait_for_slac_state(
-        "MATCHED", timeout_s=TT_MATCH_JOIN_S + SIL_TIMING_MARGIN_S)
-    matched_nmk = match_cnf.nmk
-
-    # Connection loss + CP E/F cycle (Option A), identical to _005/_006: program a
-    # mismatching NMK and assert the SUT drives CP E/F for T_step_EF then returns
-    # to a CP X1/X2 duty and leaves the logical network.
-    ev.clear_cp_history()
-    new_nmk = _random_nmk(exclude=matched_nmk)
-    await ev.set_key(nmk=new_nmk)
-    await ev.wait_for_cp_event("F", timeout_s=CONN_LOSS_EF_WINDOW_S)
-    left_s = await _wait_until_left_matched(ev, timeout_s=CONN_LOSS_EF_WINDOW_S)
-    logger.info("AC_PLCLinkStatus_011: SECC left MATCHED %.3fs after loss (dc100)",
-                left_s)
-
-    return_deadline = time.monotonic() + \
-        T_STEP_EF_MAX_S + POLL_IN_MATCHED_S + SIL_TIMING_MARGIN_S
-    while time.monotonic() < return_deadline:
-        if any(abs(v) < 0.5 and t1 is not None
-               for (v, t0, t1) in ev.duty_periods()):
-            break
-        await asyncio.sleep(0.1)
-
-    ef_periods = [t1 - t0 for (v, t0, t1) in ev.duty_periods()
-                  if abs(v) < 0.5 and t1 is not None]
-    assert ef_periods, "no CP E/F (duty 0) step observed after connection loss"
-    ev.record_measurement("T_step_EF on connection loss (AC dc100)",
-                          ef_periods[0], budget_name=None)
-    assert T_STEP_EF_MIN_S - SIL_TIMING_MARGIN_S <= ef_periods[0] \
-        <= T_STEP_EF_MAX_S + SIL_TIMING_MARGIN_S, \
-        (f"CP E/F step {ef_periods[0]:.3f}s outside T_step_EF window "
-         f"[{T_STEP_EF_MIN_S},{T_STEP_EF_MAX_S}]s (+SIL margin)")
-    final_duty = ev.duty
-    ev.record_value("CP duty after E/F step (return to X1/X2, dc100)",
-                    round(final_duty, 1) if final_duty is not None else 0.0,
-                    "%", target_min=0.5)
-    assert final_duty is not None and abs(final_duty) > 0.5, \
-        f"SUT did not return to CP X1/X2 after the E/F step (duty {final_duty})"
-    await ev.set_key(nmk=matched_nmk)
-
-
-# ---------------------------------------------------------------------------
-# TC_SECC_AC_VTB_PLCLinkStatus_002/_003/_004/_008/_010/_012 -- V2G-session layer
-# ---------------------------------------------------------------------------
-# These assert the SECC's logical-network behaviour around a paused/terminated
-# V2G session. The ISO 15118-3 PHYSICAL signalling they also name (+12 V held
-# during the sleep phase, precise CP E/F / B1-B2 vs par_SECC_T_step_X1 timing,
-# CM_NW_STATS link-leave) is NOT instrumented on this raw-SLAC rig, but the
-# observable V2G-layer outcome IS driven: SessionStop(Pause) -> wake (BCB toggle /
-# B1-B2 CP transition) -> rejoin the retained SessionID (OK_OldSessionJoined), or
-# SessionStop(Terminate) -> TCP close + logical-network leave. Where the SIL cannot
-# reproduce the physical stimulus the assertion fails honestly (see per-TC notes).
-_NO_PLUS12V_NOTE = ("(+12 V-held-during-sleep and precise CP-state timing are not "
-                    "instrumented on this raw-SLAC rig; the V2G-layer resume is the "
-                    "observable asserted here.)")
-
-
 async def test_tc_secc_ac_vtb_plc_link_status_002(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_002.
 
@@ -526,15 +405,31 @@ async def test_tc_secc_ac_vtb_plc_link_status_002(conformance_ev, iso_stack):
     checks the wake-up process (BCB toggle detection) and the successful data
     link detection within 'par_T_conn_resume'.
     """
-    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
-                                                 wake="bcb")
+    ev = conformance_ev
+    paused_id = await _paused_after_charge(ev, iso_stack)
+
+    # Sleep + BCB toggle (f_..._004). PROXY: the simulated link never drops in
+    # sleep, so "data link detection" cannot be observed as a fresh link-up;
+    # the SUT's re-armed CP PWM after the toggle is the closest observable,
+    # bounded by par_T_conn_resume exactly. +12 V not instrumented.
+    t_train_end = await _sleep_then_bcb_toggle(ev, sleep_s=3.0)
+    _duty, t_pwm = await _first_duty_after(
+        ev, t_train_end, lambda d: 3.0 <= d <= 97.0, T_CONN_RESUME_S + 4.0)
+    resume_s = t_pwm - t_train_end
+    ev.record_value("data link ready after BCB toggle (PWM proxy)",
+                    round(resume_s, 3), "s", target_max=T_CONN_RESUME_S)
+    assert resume_s <= T_CONN_RESUME_S, \
+        (f"data link not detected within par_T_conn_resume: "
+         f"{resume_s:.3f}s > {T_CONN_RESUME_S}s")
+
+    joined = await _sdp_rejoin(ev, paused_id)
     assert joined.get("name") == "SessionSetupRes" and \
         joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
-        (f"BCB-toggle wake did not re-establish the data link / rejoin the paused "
-         f"session (expected OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
+        (f"BCB-toggle wake did not rejoin the paused session "
+         f"(expected OK_OldSessionJoined): {joined}")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_003(conformance_ev, iso_stack):
+async def test_tc_secc_ac_vtb_plc_link_status_003(slac_impl):
     """TC_SECC_AC_VTB_PLCLinkStatus_003.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -547,17 +442,16 @@ async def test_tc_secc_ac_vtb_plc_link_status_003(conformance_ev, iso_stack):
     transition) and the successful data link detection within 'par_T_conn_resume'
     and the processing of the SDP procedure (SUT is ready for Binding process).
     """
-    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
-                                                 wake="b1b2")
-    # wake_and_resume drives the SDP -> TCP -> SessionSetup rejoin (the "SDP
-    # procedure" / Binding readiness), so a successful OK_OldSessionJoined proves it.
-    assert joined.get("name") == "SessionSetupRes" and \
-        joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
-        (f"B1/B2 wake did not re-establish the data link / SDP rejoin the paused "
-         f"session (expected OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
+    # The wake here is SUT-SELF-INITIATED (the SUT's wake timer fires before
+    # the tester's). Neither variant declares a self-initiated wake, so the
+    # Annex B selection does not hold -> honest N/A instead of a tester-driven
+    # substitute wake (which would let a broken SUT wake timer pass).
+    pics.skip_unless_pics(
+        slac_impl, "self_initiated_wakeup", True,
+        annex_b="PIXIT_CMN_CMN_WakeUp < PICS_CMN_CMN_WakeUp")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_004(conformance_ev, iso_stack):
+async def test_tc_secc_ac_vtb_plc_link_status_004():
     """TC_SECC_AC_VTB_PLCLinkStatus_004.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -570,35 +464,124 @@ async def test_tc_secc_ac_vtb_plc_link_status_004(conformance_ev, iso_stack):
     sleeping phase. Furthermore Test System checks that the SUT applys CP State E
     or F for T_step_EF and will process the start of a new matching process.
     """
+    pytest.skip("NOT IMPLEMENTED: rig keeps the PLC link MATCHED across pause; "
+                "failed-link-detection resume stimulus not producible")
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_005 / _006 -- connection loss (Option A)
+# ---------------------------------------------------------------------------
+async def test_tc_secc_ac_vtb_plc_link_status_005(conformance_ev):
+    """TC_SECC_AC_VTB_PLCLinkStatus_005.
+
+    Test objective: Test System executes GoodCase procedure (5 % duty cycle),
+    indicates the key at the local PLC node and then checks that the data link
+    connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT performs a CP State X2 to X1 to E/F
+    transition. Furthermore Test System checks that the SUT applies CP State E or
+    F for T_step_EF and will switch to CP State X1 or X2 afterwards.
+    """
     ev = conformance_ev
-    _require_v2g(ev)
-    setup = await ev.good_case(up_to="session", ac=True)
-    assert setup["session_res"]["msg"]["ResponseCode"] == "OK_NewSessionEstablished", \
-        f"SessionSetup precondition not OK_NewSessionEstablished: {setup['session_res']}"
-    await ev.service_discovery()
-    await ev.payment_service_selection()
-    res, paused_id = await ev.pause(assert_ok=False)
-    pics.xfail_if_pause_unsupported(iso_stack, res)
-    assert res.get("name") == "SessionStopRes" and res["msg"]["ResponseCode"] == "OK", \
-        f"SessionStop(Pause) not OK: {res}"
+    # Pre-condition f_SECC_CMN_PR_PLCLinkStatus_001 (5 % duty GoodCase; the
+    # plug-in gate already requires the 5 % HLC duty).
+    with ev.precondition("f_SECC_CMN_PR_PLCLinkStatus_001"):
+        res = await ev.good_case(up_to="matched", run_id=RUN_ID)
+        await ev.wait_for_slac_state(
+            "MATCHED", timeout_s=TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S)
 
-    # "new logical network parameter was set from the Test System before": program
-    # a mismatching NMK on the EV modem so link detection on resume MUST fail. ISO
-    # then requires the SUT to NOT rejoin the old session (it applies CP E/F for
-    # T_step_EF and starts a new matching). This SIL keeps the PLC link MATCHED
-    # across a Pause and does not re-run link detection on the programmed NMK
-    # (and the +12 V / CP E/F timing is not instrumented), so a rejoin is asserted
-    # against the ISO-expected "not joined" outcome and FAILS honestly if it rejoins.
-    await ev.set_key(nmk=_random_nmk(exclude=b"\x00" * Defs.NMK_LEN))
-    joined = await ev.wake_and_resume(previous_session_id=paused_id, wake="bcb")
-    assert joined.get("msg", {}).get("ResponseCode") != "OK_OldSessionJoined", \
-        ("SUT rejoined the paused session despite a mismatching (new) logical "
-         "network key -> failed link detection was NOT honoured. ISO 15118-3 "
-         "requires CP E/F for T_step_EF + a new matching process instead. "
-         f"{_NO_PLUS12V_NOTE}")
+    await _connection_loss_ef_cycle(ev, res["match_cnf"].nmk,
+                                    x2_to_x1_step=True, label=" (AC dc5)")
 
 
-async def test_tc_secc_ac_vtb_plc_link_status_008(conformance_ev, iso_stack):
+async def test_tc_secc_ac_vtb_plc_link_status_006(conformance_ev, slac_impl):
+    """TC_SECC_AC_VTB_PLCLinkStatus_006.
+
+    Test objective: Test System executes GoodCase procedure (Nominal duty
+    cycle), indicates the key at the local PLC node and then checks that the data
+    link connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT performs a CP State X2 to X1 to E/F
+    transition. Furthermore Test System checks that the SUT applys CP State E or
+    F for T_step_EF and will switch to CP State X1 or X2 afterwards (Option A).
+    """
+    # Annex B: dc5 + optionA + eIM + EIMDone == afterPlugin.
+    pics.skip_unless_pics(
+        slac_impl, "connection_loss_handling", "optionA",
+        annex_b="PIXIT_SECC_AC_ConnectionLossHandling == optionA")
+    ev = conformance_ev
+    ev.clear_cp_history()
+    # Pre-condition (Table 113: f_SECC_CMN_PR_StateB_001, then the expected-
+    # behavior chain f_SECC_AC_TB_VTB_CmSlacParm_001 -> ... -> f_..._007 run
+    # here as the NOMINAL-duty GoodCase). The TC requires the loss to be
+    # injected from a NOMINAL duty: after the afterPlugin EIM completes the
+    # SUT must change to a nominal duty within par_SECC_change_to_Nominal.
+    # This SUT (ac_enforce_hlc, dc5) is expected to KEEP the 5 % HLC duty --
+    # that unmet TC premise surfaces below as INCONCLUSIVE (not PASS/FAIL).
+    with ev.precondition("StateB + nominal duty after afterPlugin EIM"):
+        await ev.plug_in(cp_state="B")
+        # EIM done := afterPlugin auto-authorization, completed by plug-in
+        # return (proxy anchor for the ATS's vc_eimDone).
+        await ev.wait_for_nominal_duty(
+            timeout_s=SECC_CHANGE_TO_NOMINAL_S + TRANSMISSION_DELAY_S,
+            lo=NOMINAL_LO, hi=NOMINAL_HI)
+        # Nominal-duty SLAC chain (f_SECC_CMN_TB_VTB_CmSlacParm_001 /
+        # AttenuationCharacterization_001 / CmValidate_001 / CmSlacMatch_001 /
+        # CmSetKey_001 / PLCLinkStatus_001).
+        cnf, _ = await ev.slac_parm_until_ready(run_id=RUN_ID)
+        await ev.sounding(run_id=RUN_ID)
+        await ev.atten_char_rsp(run_id=RUN_ID)
+        # The chain's CmValidate step, gated per the variant's declared
+        # PIXIT_SECC_CMN_CmValidate: on the cmValidate variant the full
+        # validation (step 1 + BCB-toggle step 2, result 0x02) runs; on the
+        # none_ variant f_..._CmValidate_001 reduces to the no-validation
+        # answer (asserted by CmValidate_010, only recorded here).
+        if pics.pics_for(slac_impl).get("cm_validate") == "cmValidate":
+            step1, _ = await ev.cm_validate(timer=0x00)
+            assert step1.result == Defs.CM_VALIDATE_REQ_RESULT_READY, \
+                (f"CM_VALIDATE step-1 result {step1.result:#04x} != 0x01 "
+                 f"(ready/in-progress)")
+            step2, _ = await ev.validation_step2_with_toggles()
+            assert step2.result == Defs.CM_VALIDATE_RESULT_SUCCESS, \
+                f"CM_VALIDATE step-2 result {step2.result:#04x} != 0x02"
+        else:
+            v_cnf, _ = await ev.cm_validate(timer=0x00)
+            ev.record_value("CM_VALIDATE.CNF result (none_ variant)",
+                            v_cnf.result, "")
+        match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
+        await ev.set_key(nmk=match_cnf.nmk)
+        await ev.wait_for_slac_state(
+            "MATCHED", timeout_s=TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S)
+
+    await _connection_loss_ef_cycle(ev, match_cnf.nmk,
+                                    x2_to_x1_step=True, label=" (AC nominal)")
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_007 -- ConnectionLossHandling := optionB (N/A)
+# ---------------------------------------------------------------------------
+async def test_tc_secc_ac_vtb_plc_link_status_007(slac_impl):
+    """TC_SECC_AC_VTB_PLCLinkStatus_007.
+
+    Test objective: Test System executes GoodCase procedure (Nominal duty
+    cycle), indicates the key at the local PLC node and then checks that the data
+    link connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT stays in CP State X2 and will process the
+    start of a new matching process (Option B).
+    """
+    # Annex B selects this TC only for a SUT declaring Option B; this SUT
+    # declares Option A (see _005/_006, which positively verify the Option-A
+    # E/F cycle). Honest N/A instead of a designed-in FAIL.
+    pics.skip_unless_pics(
+        slac_impl, "connection_loss_handling", "optionB",
+        annex_b="PIXIT_SECC_AC_ConnectionLossHandling == optionB")
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_008 -- Terminate
+# ---------------------------------------------------------------------------
+async def test_tc_secc_ac_vtb_plc_link_status_008(conformance_ev):
     """TC_SECC_AC_VTB_PLCLinkStatus_008.
 
     Test objective: Test System executes GoodCase procedure and initiates a
@@ -612,23 +595,122 @@ async def test_tc_secc_ac_vtb_plc_link_status_008(conformance_ev, iso_stack):
     """
     ev = conformance_ev
     _require_v2g(ev)
-    await ev.good_case(up_to="power_delivery_start", ac=True)
+    # Pre-condition f_SECC_AC_PR_SessionStop_002: the complete AC charge
+    # sequence (charge loop + PowerDelivery(Stop); no WeldingDetection on AC)
+    # before the terminating SessionStop.
+    with ev.precondition("AC GoodCase through PowerDelivery(Stop)"):
+        await ev.good_case(up_to="power_delivery_stop", ac=True)
 
-    # Terminate the V2G session and require SessionStopRes(OK) + a TCP close.
+    current_sid = bytes(ev.iso2.session_id)
     res, _ = await ev.session_stop("Terminate")
-    assert res.get("name") == "SessionStopRes" and res["msg"]["ResponseCode"] == "OK", \
+    assert res.get("name") == "SessionStopRes" and \
+        res["msg"]["ResponseCode"] == "OK", \
         f"SessionStop(Terminate) not OK: {res}"
+    res_sid = (res.get("session_id") or "").lower()
+    assert res_sid == current_sid.hex().lower(), \
+        (f"SessionStopRes SessionID {res_sid!r} != current session id "
+         f"{current_sid.hex()!r}")
     await ev.v2g_wait_closed(timeout_s=10.0)
 
-    # SUT leaves the logical network after TP_match_leave. CM_NW_STATS is not
-    # instrumented on this raw-SLAC rig; observe the SECC leaving MATCHED (probe
-    # slac state) as the proxy. Fails honestly if the SUT stays MATCHED.
-    left_s = await _wait_until_left_matched(ev, timeout_s=LEAVE_WINDOW_S)
-    ev.record_measurement("left logical network after Terminate (AC)", left_s,
-                          budget_name=None)
-    logger.info("AC_PLCLinkStatus_008: SECC left MATCHED %.3fs after Terminate", left_s)
+    # f_..._008: SLAC silence during the TP_match_leave window (ATS
+    # catch-all), then the CM_NW_STATS absence check. PROXY: CM_NW_STATS is
+    # not instrumented (harness gap, reported); the SECC leaving MATCHED
+    # within TP_match_leave (+0.25) is the observable, asserted HARD.
+    _, (elapsed, target) = await asyncio.gather(
+        asyncio.to_thread(ev.link.expect_silence, TP_MATCH_LEAVE_S),
+        _wait_until_left_matched(ev))
+    ev.record_value("left logical network after Terminate (AC)",
+                    round(elapsed, 3), "s", target_max=LEAVE_BOUND_S)
+    assert target != "MATCHED", \
+        f"SUT stayed MATCHED after Terminate: {target!r}"
+    assert elapsed <= LEAVE_BOUND_S, \
+        (f"SUT did not leave the logical network within TP_match_leave "
+         f"(+transmission delay) after Terminate: {elapsed:.3f}s")
 
 
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_009 -- dc100, EIM duringSlac
+# ---------------------------------------------------------------------------
+# Re-homed to the dedicated dc100 SUT config (EvseManager ac_hlc_use_5percent=
+# false => X1/100% initial duty) with the manual token provider so no EIM
+# exists until the test injects it duringSlac -- exactly the Table 116
+# configuration (PIXIT_SECC_AC_InitialDutyCyle := dc100, EIMDone := duringSlac).
+@pytest.mark.everest_core_config("config-test-conformance-ac-dc100.yaml")
+@pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
+async def test_tc_secc_ac_vtb_plc_link_status_009(conformance_ev):
+    """TC_SECC_AC_VTB_PLCLinkStatus_009.
+
+    Test objective: Test System executes GoodCase procedure, initiates an EIM
+    authorization during the SLAC process, indicates the key at the local PLC
+    node and then checks that the data link connection is established within
+    'TT_match_join'. Test System then checks if the SUT has changed from 100 %
+    initial duty cycle to a nominal duty cycle during the matching process by
+    detecting X1(100 %) to X2(nominal) transition after successful EIM process
+    during the matching process.
+    """
+    ev = conformance_ev
+    ev.clear_cp_history()
+    with ev.precondition("dc100 GoodCase with EIM duringSlac"):
+        # dc100 plug-in: no 5% gate -- the SUT applies the X1 (100 %) initial
+        # duty. The 30 s gates cover SUT boot only (not -3 timers).
+        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+        await ev.probe.call_command(ev._ev_bsp, "set_cp_state",
+                                    {"cp_state": "B"})
+        await ev.wait_for_duty(100.0, timeout_s=PLUG_IN_GATE_S)
+        await ev.wait_for_slac_state("MATCHING", timeout_s=PLUG_IN_GATE_S)
+        # X1 must still hold when the EIM is injected (the TC's dc100 premise).
+        assert ev.duty is not None and ev.duty >= 99.5, \
+            f"duty not X1 (100%) before the duringSlac EIM: {ev.duty}"
+        ev.record_value("initial CP duty cycle (dc100)", round(ev.duty, 1),
+                        "%", expected=100, tolerance=1.5)
+        t_eim = time.monotonic()
+        inject_eim_token()
+        cnf, _ = await ev.slac_parm_until_ready(run_id=RUN_ID)
+        await ev.sounding(run_id=RUN_ID)
+        await ev.atten_char_rsp(run_id=RUN_ID)
+        match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
+        t_match = time.monotonic()
+        await ev.set_key(nmk=match_cnf.nmk)
+        await ev.wait_for_slac_state(
+            "MATCHED", timeout_s=TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S)
+        assert time.monotonic() - t_match <= \
+            TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S
+
+    # Expected behavior f_SECC_AC_TB_VTB_PLCLinkStatus_001: nominal duty within
+    # par_SECC_change_to_Nominal (3.0 s) of the EIM (injection = proxy anchor).
+    nominal_deadline = t_eim + SECC_CHANGE_TO_NOMINAL_S + TRANSMISSION_DELAY_S
+    nominal, t_nominal = await _first_duty_after(
+        ev, t_eim, lambda d: NOMINAL_LO <= d <= NOMINAL_HI,
+        max(0.5, nominal_deadline - time.monotonic()) + 1.0)
+    dt_nominal = t_nominal - t_eim
+    ev.record_value("nominal duty after EIM (par_SECC_change_to_Nominal)",
+                    round(dt_nominal, 3), "s",
+                    target_max=SECC_CHANGE_TO_NOMINAL_S)
+    assert t_nominal <= nominal_deadline, \
+        (f"nominal duty not applied within par_SECC_change_to_Nominal "
+         f"({SECC_CHANGE_TO_NOMINAL_S}s) of the EIM: {dt_nominal:.3f}s")
+    ev.record_value("nominal CP duty cycle after EIM (dc100 duringSlac)",
+                    round(nominal, 1), "%",
+                    target_min=NOMINAL_LO, target_max=NOMINAL_HI)
+
+    # X1(100 %) -> X2(nominal) transition: a 100% period must precede the
+    # first nominal period, with no 5% HLC period in between (dc100 profile).
+    periods = ev.duty_periods()
+    inom = next((i for i, (v, _t0, _t1) in enumerate(periods)
+                 if NOMINAL_LO <= v <= NOMINAL_HI), None)
+    assert inom is not None, "no X2(nominal) duty period observed"
+    assert any(v >= 99.5 for (v, _t0, _t1) in periods[:inom]), \
+        "no X1(100%) period observed before the nominal duty"
+    assert not any(3.0 <= v <= 7.0 for (v, _t0, _t1) in periods[:inom]), \
+        ("a 5% HLC duty period preceded the nominal duty -- not the dc100 "
+         "X1->X2(nominal) transition")
+    logger.info("AC_PLCLinkStatus_009: 100%%->%.1f%% nominal %.3fs after EIM "
+                "duringSlac (dc100)", nominal, dt_nominal)
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_010 -- BCB wake, duty within T_conn_max_comm
+# ---------------------------------------------------------------------------
 async def test_tc_secc_ac_vtb_plc_link_status_010(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_010.
 
@@ -642,14 +724,93 @@ async def test_tc_secc_ac_vtb_plc_link_status_010(conformance_ev, iso_stack):
     transition by the oscillator and the processing of the SDP procedure (SUT is
     ready for Binding process).
     """
-    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
-                                                 wake="bcb")
+    ev = conformance_ev
+    paused_id = await _paused_after_charge(ev, iso_stack)
+
+    # BCB toggle, then the duty confirmation within par_T_conn_max_comm (8 s)
+    # of the toggle (f_..._010: tc_T_conn_max_comm starts at the train end);
+    # the confirmed duty must be in the exact AC valid ranges (3..7 or 10..96).
+    t_train_end = await _sleep_then_bcb_toggle(ev, sleep_s=3.0)
+    duty, t_pwm = await _first_duty_after(
+        ev, t_train_end, lambda d: 3.0 <= d <= 97.0, T_CONN_MAX_COMM_S + 2.0)
+    dt = t_pwm - t_train_end
+    ev.record_value("resume CP duty after BCB toggle (AC)", round(duty, 1),
+                    "%")
+    assert _ac_valid_resume_duty(duty), \
+        (f"resume duty {duty}% not in the f_..._010 AC valid ranges "
+         f"(3..7% or 10..96%)")
+    ev.record_value("duty confirmation after BCB toggle", round(dt, 3), "s",
+                    target_max=T_CONN_MAX_COMM_S)
+    assert dt <= T_CONN_MAX_COMM_S, \
+        f"duty not confirmed within par_T_conn_max_comm: {dt:.3f}s"
+
+    joined = await _sdp_rejoin(ev, paused_id)
     assert joined.get("name") == "SessionSetupRes" and \
         joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
-        (f"BCB-toggle wake did not re-establish the link / SDP rejoin the paused "
-         f"session (expected OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
+        (f"BCB-toggle wake did not SDP-rejoin the paused session "
+         f"(expected OK_OldSessionJoined): {joined}")
 
 
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_011 -- dc100, X1 -> E/F on connection loss
+# ---------------------------------------------------------------------------
+# Table 118's defining premise is a connection loss injected WHILE the SUT
+# drives the X1 (100 %) duty. Re-homed to the dc100 config WITH the manual
+# token provider and NO EIM injection: unauthorized, the dc100 SUT holds X1
+# through matching and MATCHED, so the loss really hits at X1. (The previous
+# revision used the auto-EIM dc100 config, where the SUT was at nominal PWM by
+# MATCHED -- the X1 premise was never reproduced.) If the SUT cannot hold X1
+# to MATCHED without authorization, the premise check below maps to
+# INCONCLUSIVE via the precondition wrapper -- never a vacuous PASS.
+@pytest.mark.everest_core_config("config-test-conformance-ac-dc100.yaml")
+@pytest.mark.everest_config_adaptions(ManualTokenProviderStrategy())
+async def test_tc_secc_ac_vtb_plc_link_status_011(conformance_ev):
+    """TC_SECC_AC_VTB_PLCLinkStatus_011.
+
+    Test objective: Test System executes GoodCase procedure (100 % duty cycle),
+    indicates the key at the local PLC node and then checks that the data link
+    connection is established within 'TT_match_join'. Afterwards Test System
+    initiates a connection loss by setting a new key at the local node. Test
+    System then checks that the SUT performs a CP State X1 to E/F transition.
+    Furthermore Test System checks that the SUT applies CP State E or F for
+    T_step_EF and will switch to CP State X1 or X2 afterwards.
+    """
+    ev = conformance_ev
+    ev.clear_cp_history()
+    with ev.precondition("dc100 GoodCase held at X1 (no EIM)"):
+        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+        await ev.probe.call_command(ev._ev_bsp, "set_cp_state",
+                                    {"cp_state": "B"})
+        await ev.wait_for_duty(100.0, timeout_s=PLUG_IN_GATE_S)
+        ev.record_value("initial CP duty cycle (dc100)",
+                        ev.duty if ev.duty is not None else 0.0, "%",
+                        expected=100, tolerance=1.5)
+        await ev.wait_for_slac_state("MATCHING", timeout_s=PLUG_IN_GATE_S)
+        cnf, _ = await ev.slac_parm_until_ready(run_id=RUN_ID)
+        await ev.sounding(run_id=RUN_ID)
+        await ev.atten_char_rsp(run_id=RUN_ID)
+        match_cnf, _ = await ev.slac_match(run_id=RUN_ID)
+        t_match = time.monotonic()
+        await ev.set_key(nmk=match_cnf.nmk)
+        await ev.wait_for_slac_state(
+            "MATCHED", timeout_s=TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S)
+        assert time.monotonic() - t_match <= \
+            TT_MATCH_JOIN_S + TRANSMISSION_DELAY_S
+        # Table 118 premise: the loss must hit at X1 (100 % duty).
+        assert ev.duty is not None and ev.duty >= 99.5, \
+            (f"SUT not at X1 (100%) at connection-loss time (duty {ev.duty}) "
+             f"-- the dc100 X1->E/F premise is not established")
+    ev.record_value("CP duty at connection loss (X1 premise)",
+                    round(ev.duty, 1), "%", expected=100, tolerance=1.5)
+
+    # X1 -> E/F directly (f_..._011: no X2->X1 intermediate step).
+    await _connection_loss_ef_cycle(ev, match_cnf.nmk,
+                                    x2_to_x1_step=False, label=" (AC dc100)")
+
+
+# ---------------------------------------------------------------------------
+# TC_SECC_AC_VTB_PLCLinkStatus_012 -- early BCB wake vs par_SECC_T_step_X1
+# ---------------------------------------------------------------------------
 async def test_tc_secc_ac_vtb_plc_link_status_012(conformance_ev, iso_stack):
     """TC_SECC_AC_VTB_PLCLinkStatus_012.
 
@@ -662,14 +823,40 @@ async def test_tc_secc_ac_vtb_plc_link_status_012(conformance_ev, iso_stack):
     phase. Furthermore Test System checks the wake-up process (BCB toggle
     detection) and the B1/B2 transition by the oscillator. As a result of
     'PICS_CMN_CMN_WakeUp' < 'par_SECC_T_step_X1', SUT shall signal B1/B2
-    transition earlier than 'par_SECC_T_step_X1' within B1.
+    transition not earlier than 'par_SECC_T_step_X1' within B1.
     """
-    # Wake early (short sleep_s) so PICS_CMN_CMN_WakeUp < par_SECC_T_step_X1 (3.0 s).
-    # The precise B1/B2-vs-par_SECC_T_step_X1 oscillator timing is not instrumented
-    # on this rig; the observable V2G-layer resume is asserted.
-    joined, paused_id = await _pause_then_resume(conformance_ev, iso_stack,
-                                                 wake="bcb", sleep_s=1.0)
+    ev = conformance_ev
+    paused_id = await _paused_after_charge(ev, iso_stack)
+
+    # Wake early (short dwell) so PICS_CMN_CMN_WakeUp < par_SECC_T_step_X1.
+    t_train_end = await _sleep_then_bcb_toggle(ev, sleep_s=1.0)
+
+    # f_..._012: the B1/B2 transition (re-armed oscillator duty) must appear
+    # NOT EARLIER than par_SECC_T_step_X1 (3.0 s) after the wake -- the ATS
+    # fails if a_SECC_DCDetection fires while tc_T_step_X1 runs -- and within
+    # par_T_conn_max_comm at the latest. Anchor: end of the BCB pulse train.
+    # CAVEAT: duty timestamps are MQTT arrivals; observation latency can only
+    # LENGTHEN the measured interval, so a marginal too-early violation just
+    # under 3.0 s can be masked (observation gap, disclosed).
+    duty, t_pwm = await _first_duty_after(
+        ev, t_train_end, lambda d: 3.0 <= d <= 97.0, T_CONN_MAX_COMM_S + 2.0)
+    dt = t_pwm - t_train_end
+    ev.record_value("B1/B2 duty vs par_SECC_T_step_X1 after early BCB toggle",
+                    round(dt, 3), "s",
+                    target_min=SECC_T_STEP_X1_S, target_max=T_CONN_MAX_COMM_S)
+    assert dt >= SECC_T_STEP_X1_S, \
+        (f"SUT signaled the B1/B2 transition EARLIER than par_SECC_T_step_X1: "
+         f"{dt:.3f}s < {SECC_T_STEP_X1_S}s after the BCB toggle")
+    assert dt <= T_CONN_MAX_COMM_S, \
+        f"B1/B2 duty not signaled within par_T_conn_max_comm: {dt:.3f}s"
+    ev.record_value("resume CP duty after early BCB toggle (AC)",
+                    round(duty, 1), "%")
+    assert _ac_valid_resume_duty(duty), \
+        (f"resume duty {duty}% not in the f_..._012 AC valid ranges "
+         f"(3..7% or 10..96%)")
+
+    joined = await _sdp_rejoin(ev, paused_id)
     assert joined.get("name") == "SessionSetupRes" and \
         joined["msg"]["ResponseCode"] == "OK_OldSessionJoined", \
-        (f"early BCB-toggle wake did not rejoin the paused session (expected "
-         f"OK_OldSessionJoined): {joined} {_NO_PLUS12V_NOTE}")
+        (f"early BCB-toggle wake did not rejoin the paused session "
+         f"(expected OK_OldSessionJoined): {joined}")

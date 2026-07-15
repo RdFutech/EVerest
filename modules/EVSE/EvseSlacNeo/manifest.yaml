@@ -117,7 +117,7 @@ provides:
         description: Maximum number of simultaneous CM_SLAC_PARM sessions the EVSE keeps active.
         type: integer
         minimum: 1
-        default: 4
+        default: 5
       startup_delay_ms:
         description: >-
           Delay initialization of SLAC I/O by the given amount.

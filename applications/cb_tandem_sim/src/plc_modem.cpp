@@ -109,8 +109,20 @@ bool plc_modem::unregister_events(everest::lib::io::event::fd_event_handler& han
     return result;
 }
 
+void plc_modem::set_cp_connected(bool connected) {
+    if (connected != m_cp_connected) {
+        std::cout << "[PLC] control pilot " << (connected ? "connected (B/C/D): coupling closed"
+                                                          : "disconnected (A/E/F): coupling open")
+                  << std::endl;
+        m_cp_connected = connected;
+    }
+}
+
 void plc_modem::handle_from_evse(buffer_t const& data) {
     // EVSE side modem: intercept CM_SET_KEY.REQ and the vendor MMEs, forward everything else.
+    // The host<->modem management (SET_KEY, GET_VERSION/OP_ATTR/LINK_STATUS) is answered locally
+    // REGARDLESS of the CP coupling -- the modem chip is always attached to its host, so the SECC's
+    // startup chip detection must succeed even before plug-in.
     if (is_homeplug_frame(data)) {
         if (try_handle_set_key_req(data, m_tap_evse, evse_modem_mac, m_config.tap_evse.c_str(), &m_evse_host_mac,
                                    m_evse_side)) {
@@ -119,6 +131,12 @@ void plc_modem::handle_from_evse(buffer_t const& data) {
         if (try_handle_vendor_mme(data, m_tap_evse, evse_modem_mac, m_config.tap_evse.c_str())) {
             return;
         }
+    }
+    // Only the modem<->modem PLC coupling is gated: while the CP is unplugged/in error, nothing
+    // reaches the EV side (e.g. a late CM_*.CNF after a CP-A abort is not observed -- CmSlacParm_007,
+    // CmValidate_013), just as a real EVSE loses the PLC link when the pilot drops.
+    if (not m_cp_connected) {
+        return;
     }
     m_tap_ev.tx(data);
 }

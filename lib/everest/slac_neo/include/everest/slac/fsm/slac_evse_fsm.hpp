@@ -502,56 +502,116 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         }
     };
 
-    // ISO 15118-3 CM_VALIDATE BCB-toggle validation. The EV proves it sits on the same Control-Pilot
-    // wire by toggling its CP (B->C->B) a number of times; the EVSE counts the resulting B/C edges and
-    // reports the count back. EvseManager feeds the running edge count into ctx->bc_transition_count via
-    // the slac count_bc command. The handshake is two request/response exchanges:
-    //   1st REQ  -> CNF result=READY, toggle_num=0   (arm: snapshot the current edge count as baseline)
-    //   EV toggles its CP during TT_EVSE_vald_toggle
-    //   2nd REQ  -> CNF result=SUCCESS, toggle_num = edges counted since the baseline
-    struct send_validate_cnf {
+    // ISO 15118-3 9.4 CM_VALIDATE BCB-toggle validation. The EV proves it sits on the same Control-Pilot
+    // wire by switching its CP B->C->B (a "toggle") a number of times. The exchange has two steps,
+    // distinguished by the REQ's pilotTimer field:
+    //   step 1 (pilotTimer == 0): the EVSE answers CM_VALIDATE.CNF result=READY(0x01), toggle_num=0, and
+    //     arms the observation. If the EV sends no step 2, the EVSE autonomously repeats the step-1 CNF
+    //     every TT_match_sequence, limited to C_EV_match_retry repetitions, then FAILS silently.
+    //   step 2 (pilotTimer != 0): the EV sends the REQ carrying TP_EV_vald_toggle (pilotTimer, 100 ms
+    //     units) and then performs its BCB toggles during that window. Per ISO 15118-3 the EVSE waits out
+    //     the window and only THEN answers result=SUCCESS(0x02) with toggle_num = number of toggles seen.
+    // EvseManager counts one B->C edge per BCB toggle into ctx->bc_transition_count via the slac
+    // count_bc command, so the delta over the window is the toggle count. A step-2 REQ from the owner carrying a non-READY result is
+    // the EV's decision to terminate/skip -> no CNF. A step-1 REQ from a different EV while a validation is
+    // in progress is answered NOT_READY(0x00) (processing blocked, [V2G3-M09-13] / CmValidate_009).
+    struct handle_validate_req {
         template <class Fsm, class SrcT, class TarT>
         void operator()(message const& e, Fsm& fsm, SrcT&, TarT&) {
-            auto& ctx = *fsm.ctx;
-            messages::cm_validate_cnf reply{};
-            reply.signal_type = defs::CM_VALIDATE_REQ_SIGNAL_TYPE;
-
             const auto* src_mac = e.payload.get_src_mac();
             const auto req = e.payload.payload_as<messages::cm_validate_req>();
+
+            // Invalid/unsupported signalType: ignore it and leave any in-progress step-1 repetition
+            // running (ISO 15118-5 CmValidate_004 sends signalType 0xFF between step-1 CNFs).
             if (not req.has_value() or req->signal_type != defs::CM_VALIDATE_REQ_SIGNAL_TYPE) {
-                // Unknown/unsupported signal type: cannot validate.
-                reply.toggle_num = 0;
-                reply.result = defs::CM_VALIDATE_REQ_RESULT_FAILURE;
-                fsm.validate_in_progress = false;
-            } else if (not fsm.validate_in_progress) {
-                // First exchange: arm counting and tell the EV we are ready to observe its toggles.
-                fsm.validate_baseline_bc = ctx.bc_transition_count.load();
-                fsm.validate_in_progress = true;
+                return;
+            }
+
+            if (req->timer == 0x00) {
+                // Step 1. A different EV mid-validation is blocked (0x00).
+                if (fsm.validate_armed and src_mac != nullptr and
+                    not wire_pointer_equal(src_mac, fsm.validate_owner_mac)) {
+                    if (src_mac != nullptr) {
+                        fsm.send_validate_cnf_reply(byte_array_from_wire<MacAddress>(src_mac),
+                                                    defs::CM_VALIDATE_REQ_RESULT_NOT_READY, 0);
+                    }
+                    return;
+                }
+                // (Re-)arm: answer READY and (re)start the step-1 repetition interval. A repeated step-1
+                // REQ resets the retry counter (CmValidate_002).
                 if (src_mac != nullptr) {
                     fsm.validate_owner_mac = byte_array_from_wire<MacAddress>(src_mac);
                 }
-                reply.toggle_num = 0;
-                reply.result = defs::CM_VALIDATE_REQ_RESULT_READY;
-            } else if (src_mac != nullptr and not wire_pointer_equal(src_mac, fsm.validate_owner_mac)) {
-                // A second, concurrent instance requests validation while the first is still
-                // in progress: it is blocked (ISO 15118-5 CmValidate_009). Leave the first
-                // instance's validation state untouched.
-                reply.toggle_num = 0;
-                reply.result = defs::CM_VALIDATE_REQ_RESULT_NOT_READY;
-            } else {
-                // Second exchange: report the number of B/C edges observed since the first exchange.
-                const int edges = ctx.bc_transition_count.load() - fsm.validate_baseline_bc;
-                const int clamped = std::max(0, std::min(edges, 255));
-                reply.toggle_num = static_cast<std::uint8_t>(clamped);
-                reply.result = defs::CM_VALIDATE_REQ_RESULT_SUCCESS;
-                fsm.validate_in_progress = false;
-                ctx.log_info("CM_VALIDATE: detected " + std::to_string(clamped) +
-                             " B/C edge(s) during toggle window");
+                fsm.validate_armed = true;
+                fsm.validate_step2_pending = false;
+                fsm.validate_step1_retries = 0;
+                // Snapshot the edge counter now, at step 1: no BCB toggle has happened yet (the EV
+                // toggles only during the step-2 window), so any edges counted from here to the end of
+                // that window are exactly the toggles. Snapshotting at step 2 instead would race the
+                // CP path (MQTT) against the slower SLAC-frame path and miss the first toggle's edges.
+                fsm.validate_baseline_bc = fsm.ctx->bc_transition_count.load();
+                fsm.validate_timer.setDurationMilliSeconds(defs::TT_MATCH_SEQUENCE_MS);
+                fsm.validate_timer.reset();
+                fsm.send_validate_cnf_reply(fsm.validate_owner_mac, defs::CM_VALIDATE_REQ_RESULT_READY, 0);
+                return;
             }
 
-            if (not ctx.send_slac_message(e.payload.get_src_mac(), reply)) {
-                ctx.log_warn("Failed to send CM_VALIDATE.CNF");
+            // Step 2 (pilotTimer != 0): only the owner of the armed validation may proceed.
+            if (not fsm.validate_armed or src_mac == nullptr or
+                not wire_pointer_equal(src_mac, fsm.validate_owner_mac)) {
+                return;
             }
+            // A non-READY result is the EV's decision to terminate/skip: no CNF, end the validation
+            // (CmValidate_005/006/007/008).
+            if (req->result != defs::CM_VALIDATE_REQ_RESULT_READY) {
+                fsm.validate_armed = false;
+                fsm.validate_step2_pending = false;
+                return;
+            }
+            // Start the toggle-observation window: wait out TP_EV_vald_toggle (pilotTimer in 100 ms
+            // units) before counting. The baseline was snapshotted at step 1 (before any toggle); the
+            // CNF is sent by validate_tick when the window elapses.
+            fsm.validate_step2_pending = true;
+            fsm.validate_timer.setDurationMilliSeconds((static_cast<long long>(req->timer) + 1) * 100);
+            fsm.validate_timer.reset();
+        }
+    };
+
+    // Serviced on every `update` tick while a validation is armed (guard validate_needs_service): either
+    // close the step-2 toggle window with a SUCCESS CNF, or repeat/expire the step-1 CNF.
+    struct validate_tick {
+        template <class Fsm, class Evt, class SrcT, class TarT>
+        void operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            if (fsm.validate_step2_pending) {
+                // EvseManager counts one B->C edge per BCB toggle, so the delta since the baseline IS
+                // the number of toggles the EV performed during the observation window.
+                const int toggles_seen = fsm.ctx->bc_transition_count.load() - fsm.validate_baseline_bc;
+                const int toggles = std::max(0, std::min(toggles_seen, 255));
+                fsm.send_validate_cnf_reply(fsm.validate_owner_mac,
+                                            defs::CM_VALIDATE_REQ_RESULT_SUCCESS,
+                                            static_cast<std::uint8_t>(toggles));
+                fsm.validate_armed = false;
+                fsm.validate_step2_pending = false;
+                fsm.ctx->log_info("CM_VALIDATE: detected " + std::to_string(toggles) +
+                                  " BCB toggle(s) during the toggle window");
+            } else if (fsm.validate_armed) {
+                if (fsm.validate_step1_retries < slac::defs::C_EV_MATCH_RETRY) {
+                    fsm.validate_step1_retries++;
+                    fsm.send_validate_cnf_reply(fsm.validate_owner_mac,
+                                                defs::CM_VALIDATE_REQ_RESULT_READY, 0);
+                    fsm.validate_timer.reset();
+                } else {
+                    // Retry limit reached with no step 2: the validation (matching) has FAILED; stop
+                    // answering (CmValidate_003/004).
+                    fsm.validate_armed = false;
+                }
+            }
+        }
+    };
+    struct validate_needs_service {
+        template <class Fsm, class Evt, class SrcT, class TarT>
+        bool operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            return (fsm.validate_armed or fsm.validate_step2_pending) and fsm.validate_timer.timeout();
         }
     };
 
@@ -649,7 +709,8 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         Row   < Init   , update  , Init    , reset_matching_subfsm  , reset_matching    >,
         //    +--------+---------+---------+------------------------+-------------------+
         Row   < Listen , message , Listen  , add_session            , is_slac_param_req >,
-        Row   < Listen , message , Listen  , send_validate_cnf      , is_validate_req   >,
+        Row   < Listen , message , Listen  , handle_validate_req    , is_validate_req   >,
+        Row   < Listen , update  , Listen  , validate_tick          , validate_needs_service >,
         //    +--------+---------+---------+------------------------+-------------------+
         Row   < Pipe   , message , none    , pipe_event             , not_validate_req  >,
         Row   < Pipe   , update  , none    , pipe_event             , none              >
@@ -667,7 +728,9 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         to.setDuration(std::chrono::milliseconds(ctx->slac_config.slac_init_timeout_ms));
         to.reset();
         failed_matching_reset_once = false;
-        validate_in_progress = false;
+        validate_armed = false;
+        validate_step2_pending = false;
+        validate_step1_retries = 0;
         validate_owner_mac = MacAddress{};
         ctx->status.match_state = SlacState::Matching;
         ctx->signal_state("MATCHING");
@@ -680,17 +743,27 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         ctx->status.session_count = 0;
     }
 
+    void send_validate_cnf_reply(MacAddress const& mac, std::uint8_t result, std::uint8_t toggle_num) {
+        messages::cm_validate_cnf reply{};
+        reply.signal_type = defs::CM_VALIDATE_REQ_SIGNAL_TYPE;
+        reply.toggle_num = toggle_num;
+        reply.result = result;
+        if (not ctx->send_slac_message(mac, reply)) {
+            ctx->log_warn("Failed to send CM_VALIDATE.CNF");
+        }
+    }
+
     std::vector<Session> sessions;
     fsm::evse::Context* ctx;
     timer to;
     bool failed_matching_reset_once{false};
-    // CM_VALIDATE BCB-toggle handshake state (see send_validate_cnf).
-    bool validate_in_progress{false};
-    int validate_baseline_bc{0};
-    // The EV MAC that armed the in-progress validation. A CM_VALIDATE.REQ from a
-    // different instance while this one is validating is answered NOT_READY (0x00,
-    // processing blocked by the first instance -- ISO 15118-5 CmValidate_009).
-    MacAddress validate_owner_mac{};
+    // CM_VALIDATE (ISO 15118-3 9.4) BCB-toggle validation state (see handle_validate_req / validate_tick).
+    bool validate_armed{false};         // step-1 seen; awaiting step-2 or repeating the step-1 CNF
+    bool validate_step2_pending{false}; // step-2 seen; waiting out the toggle-observation window
+    int validate_step1_retries{0};      // autonomous step-1 CNF repetitions so far (<= C_EV_match_retry)
+    int validate_baseline_bc{0};        // bc_transition_count at the start of the toggle window
+    MacAddress validate_owner_mac{};    // EV that owns the in-progress validation
+    timer validate_timer;               // step-1 repetition interval / step-2 toggle-observation window
 
     static int clamp_max_matching_sessions(int max_matching_sessions) {
         return std::max(1, max_matching_sessions);

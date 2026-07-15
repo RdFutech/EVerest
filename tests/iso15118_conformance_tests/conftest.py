@@ -337,11 +337,13 @@ class SlacImplementationStrategy(EverestConfigAdjustmentStrategy):
         # override too -- dropping it made Neo answer CM_SLAC_PARM.REQ inside its
         # still-open 40 s window and fail 004/005/006 that EvseSlac passes.
         if self.slac_impl == "EvseSlacNeo":
-            # PLCLinkStatus_004 runs five parallel SLAC sessions on the one wire.
-            # EvseSlacNeo caps concurrent CM_SLAC_PARM sessions at max_matching_
-            # sessions (default 4), so it dropped the 5th and failed the TC; raise
-            # it to cover the five-instance case (EvseSlac has no such cap).
-            main["max_matching_sessions"] = 5
+            # NOTE: no max_matching_sessions override. ISO 15118-3
+            # [V2G3-M09-01] requires the EVSE to handle at least
+            # C_EVSE_match_parallel = 5 matching processes in parallel
+            # (Table A.1); the conformance suite must test the module's
+            # SHIPPED default. If PLCLinkStatus_004 fails with the default
+            # (4), that is a genuine -3 non-conformance of the default
+            # configuration — fix the module default, not the test config.
             # EvseSlacNeo implements CM_AMP_MAP (ISO 15118-3 A.9.6). Enable the
             # SECC-initiated transmit-power-limitation exchange so the CmAmpMap
             # initiator TCs (002/003/004) observe the CM_AMP_MAP.REQ; the built-in

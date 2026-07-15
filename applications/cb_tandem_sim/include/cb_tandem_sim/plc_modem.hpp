@@ -54,6 +54,12 @@ public:
     // 0..255 dB; a change is logged. Safe to call from the MQTT callback (single event loop).
     void set_attenuation_db(int db);
 
+    // Model the physical PLC coupling: the modems are only connected while the EV control pilot is
+    // in a plugged state (B/C/D). When the CP is A (unplugged) or E/F (error), the coupling is open
+    // and no HomePlug frames cross the wire in either direction -- exactly as on real hardware, where
+    // dropping the CP tears the SLAC link down instantly. Fed from the bsp_bridge, which owns the CP.
+    void set_cp_connected(bool connected);
+
 private:
     using buffer_t = std::vector<std::uint8_t>;
 
@@ -108,6 +114,10 @@ private:
     // Programmed NMK per side; the simulated PLC link comes up when they match.
     modem_side m_evse_side;
     modem_side m_ev_side;
+
+    // True while the EV CP is in a plugged state (B/C/D): the PLC coupling is closed and frames are
+    // forwarded. False when unplugged (A) or in CP error (E/F): the coupling is open, frames dropped.
+    bool m_cp_connected{false};
 
     // LINK_STATUS is polled every ~100ms; only log when the answer changes.
     mutable int m_last_logged_link_status{-1};

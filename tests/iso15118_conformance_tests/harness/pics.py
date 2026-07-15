@@ -19,33 +19,85 @@ import pytest
 
 
 # ---------------------------------------------------------------------------
-# SUT PICS/PIXIT declaration (§7.3 Tables; values pinned to this SUT)
+# SUT PICS/PIXIT declaration (§7.3 Tables; values pinned PER SLAC VARIANT)
 # ---------------------------------------------------------------------------
-# Each entry cites the PICS/PIXIT identifier from the catalog's §7.3 table. The
-# value is what THIS SUT declares (not the standard default). The `requires()`
-# helper below gates conditional TCs against these entries.
-SUT_PICS = {
-    # PICS_CMN_CMN_ChargingMode: charging mode of the SUT. This SUT_PICS record
-    # describes the DC config (config-test-conformance-dc.yaml); the OLD AC test
-    # stubs in test_secc_cm_slac_parm.py / test_secc_plc_link_status.py stay
-    # gated N/A against this "DC" value. The dedicated AC test files (added with
-    # the AC groundwork) instead run against config-test-conformance-ac.yaml via
-    # their own pytest.mark.everest_core_config(...) marker and do NOT consult
-    # this charging_mode gate.
+# The suite parametrizes the SUT over two SLAC module implementations
+# (conftest.py SLAC_IMPLS) whose declared capabilities DIFFER. ISO 15118-5
+# selects test cases per declared PICS/PIXIT configuration (Annex B control
+# part, Tables 12-15), so the declaration must be per-variant — a single
+# static record cannot honestly describe both.
+#
+# Common entries (identical for both variants):
+_COMMON_PICS = {
+    # PICS_CMN_CMN_ChargingMode: describes the DC config
+    # (config-test-conformance-dc.yaml). The dedicated AC test files run
+    # against config-test-conformance-ac.yaml via their own
+    # pytest.mark.everest_core_config marker and do not consult this gate.
     "charging_mode": "DC",
-    # PIXIT_SECC_CMN_CmValidate: SUT CM_VALIDATE handling. EvseSlac does NOT
-    # implement CM_VALIDATE, so the value is "none_" (vs. "cmValidate").
-    "cm_validate": "none_",
-    # PIXIT_CMN_CMN_CmAmpMap: SUT supports the optional CM_AMP_MAP exchange.
-    # EvseSlac does not implement CM_AMP_MAP -> False.
-    "cm_amp_map": False,
-    # par_SECC_waitForPlugin (Annex A): the "sleep until plugin" wait mode is
-    # not supported by this SUT/rig, so wait-for-plugin TCs are N/A.
-    "wait_for_plugin": False,
-    # PICS_CMN_CMN_IdentificationMode: identification/authorization mode. This
-    # SUT uses external identification (eIM), not Plug-and-Charge (pnC).
+    # PICS_CMN_CMN_IdentificationMode: external identification (eIM).
     "identification_mode": "eIM",
+    # PIXIT_SECC_AC_ConnectionLossHandling (ISO 15118-3 [V2G3-M07-05..12]):
+    # both variants implement Option A (X1 -> E/F -> restart), not Option B.
+    "connection_loss_handling": "optionA",
+    # PICS_CMN_CMN_WakeUp / self-initiated wake timer: neither variant
+    # implements an SUT-initiated wake after pause (the EV must wake it), so
+    # the "SUT resumes by initiating ..." TCs (AC_PLCLinkStatus_003,
+    # DC_PLCLinkStatus_002) are deselected per Annex B
+    # (PIXIT_CMN_CMN_WakeUp < PICS_CMN_CMN_WakeUp does not hold).
+    "self_initiated_wakeup": False,
 }
+
+SUT_PICS_BY_VARIANT = {
+    # Legacy libslac module: no BCB-toggle validation, no CM_AMP_MAP.
+    "EvseSlac": dict(
+        _COMMON_PICS,
+        # PIXIT_SECC_CMN_CmValidate := none_ -> Annex B selects ONLY
+        # CmValidate_010 and the odd (no-validation) CmSlacMatch TCs.
+        cm_validate="none_",
+        # PIXIT_CMN_CMN_CmAmpMap := false -> all §8.3.6 TCs deselected.
+        cm_amp_map=False,
+        initiate_cm_amp_map=False,
+    ),
+    # EvseSlacNeo: real BCB-toggle validation and CM_AMP_MAP support.
+    "EvseSlacNeo": dict(
+        _COMMON_PICS,
+        # PIXIT_SECC_CMN_CmValidate := cmValidate -> CmValidate_001..009/013
+        # and the even (with-validation) CmSlacMatch TCs are selected;
+        # CmValidate_010 (none_-only) is deselected.
+        cm_validate="cmValidate",
+        # PIXIT_SECC_CMN_ArchitectureValidationNotRequired := false ->
+        # CmValidate_011/012 stay deselected (Annex B requires true).
+        architecture_validation_not_required=False,
+        # PIXIT_CMN_CMN_CmAmpMap := true; the SUT also initiates the exchange
+        # (conftest sets initiate_amp_map: true). NOTE: §8.3.6 splits the TCs
+        # over PICS_CMN_CMN_InitiateCmAmpMap = true/false and the -5 text is
+        # internally inconsistent for 007/008 (tables vs Annex B); this SUT
+        # both initiates and responds, so the suite runs all eight and
+        # documents the ambiguity rather than deselecting either half.
+        cm_amp_map=True,
+        initiate_cm_amp_map=True,
+    ),
+}
+
+# Back-compat single record (EvseSlac view). Prefer pics_for(slac_impl).
+SUT_PICS = SUT_PICS_BY_VARIANT["EvseSlac"]
+
+
+def pics_for(slac_impl: str) -> dict:
+    """The PICS/PIXIT record declared for the given SLAC variant."""
+    return SUT_PICS_BY_VARIANT[slac_impl]
+
+
+def skip_unless_pics(slac_impl: str, key: str, needed, annex_b: str = ""):
+    """Runtime Annex B gate: N/A-skip unless the variant's declared
+    PICS/PIXIT entry equals ``needed``. ``annex_b`` cites the selection
+    expression from the -5 control part for the report."""
+    actual = pics_for(slac_impl).get(key)
+    if actual != needed:
+        expr = f" [Annex B: {annex_b}]" if annex_b else ""
+        pytest.skip(
+            f"NOT APPLICABLE: requires {key}={needed!r} "
+            f"(SUT variant {slac_impl}: {actual!r}){expr}")
 
 
 # ---------------------------------------------------------------------------
@@ -81,8 +133,18 @@ class Timers:
 # The SLAC-init timeout the SUT is actually configured with. MUST match
 # `slac_init_timeout_ms` in config/config-test-conformance-dc.yaml. ISO 15118-3
 # requires >= TT_EVSE_SLAC_init_min (20 s); we use exactly the minimum so the
-# CmSlacParm_004/005/006 TCs that dwell past this timer stay short.
+# CmSlacParm_004/005/006 TCs that dwell past this timer stay short. (This is
+# on the strict side: the ATS dwells past par_TT_EVSE_SLAC_init_max = 50 s; a
+# SUT declaring/configuring a longer timer would need the full dwell.)
 SUT_TT_EVSE_SLAC_INIT_MS = 20000
+
+# par_SECC_attenuationDeviation (PIXIT, dB): the minimum increase of the mean
+# attenuation the SUT must resolve in AttenChar_020. The -5 verdict is
+# ONE-SIDED: fail iff (mean2 - mean1) < this value (Annex E.1.2); there is no
+# upper bound. The SIL rig raises the sim attenuation base by 10 dB, so a
+# declared resolution of 5 dB gives honest headroom without inventing an
+# upper limit the standard does not have.
+SECC_ATTENUATION_DEVIATION_DB = 5
 
 
 # ---------------------------------------------------------------------------

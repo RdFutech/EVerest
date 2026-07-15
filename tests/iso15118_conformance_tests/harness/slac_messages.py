@@ -61,20 +61,39 @@ class Defs:
     C_EV_START_ATTEN_CHAR_INDS = 3
     C_EV_MATCH_RETRY = 2
     C_EV_MATCH_MNBC = 10
+    # [V2G3-M09-01]: the EVSE shall handle at least this many parallel
+    # matching processes (ISO 15118-3 Table A.1).
+    C_EVSE_MATCH_PARALLEL = 5
+    # BCB-toggle validation (ISO 15118-3 Table A.1 / ISO 15118-5 Annex E):
+    # C_EV_vald_nb_toggles is 1..3 in -3; the -5 ATS uses 2 (the E.1.3 sanity
+    # check `C_vald_nb_toggles * TP_EV_vald_state_duration * 3.0 <
+    # TP_EV_vald_toggle` only holds for 2 with the Annex A timer values).
+    C_VALD_NB_TOGGLES = 2
 
     # timers (ms)
-    TP_EV_BATCH_MSG_INTERVAL_MS = 40
+    # par_TP_EV_batch_msg_interval := 0.03 (ISO 15118-5 Annex A; -3 range
+    # 20..50 ms). The ATS stimulus value, used by sounding().
+    TP_EV_BATCH_MSG_INTERVAL_MS = 30
     TT_EV_ATTEN_RESULTS_MS = 1200
     TT_EVSE_MATCH_MNBC_MS = 600
     TT_MATCH_SEQUENCE_MS = 400
     TT_MATCH_RESPONSE_MS = 200
     TT_EVSE_MATCH_SESSION_MS = 10000
-    TT_EVSE_SLAC_INIT_MS = 40000
     TT_MATCH_JOIN_MS = 12000
+    TT_MATCHING_REPETITION_MS = 10000
     T_STEP_EF_MS = 4000
+    # par_CMN_Transmission_Delay := 0.25 s: the ONLY latency allowance the
+    # -5 ATS folds on top of the -3 timers. Tests must not add more slack on
+    # acceptance windows than this.
+    TRANSMISSION_DELAY_MS = 250
+    # BCB-toggle validation timers (-3 Table A.1 / -5 Annex A)
+    TP_EV_VALD_STATE_DURATION_MS = 300   # par_TP_EV_vald_state_duration
+    TP_EV_VALD_TOGGLE_MS = 2000          # par_TP_EV_vald_toggle
+    TT_EVSE_VALD_TOGGLE_MS = 3500        # TT_EVSE_vald_toggle
 
     # base MMTYPEs (category STA<->STA, 0x6xxx)
     MMTYPE_CM_SET_KEY = 0x6008
+    MMTYPE_CM_NW_STATS = 0x6048
     MMTYPE_CM_SLAC_PARAM = 0x6064
     MMTYPE_CM_START_ATTEN_CHAR = 0x6068
     MMTYPE_CM_ATTEN_CHAR = 0x606C
@@ -82,6 +101,15 @@ class Defs:
     MMTYPE_CM_VALIDATE = 0x6078
     MMTYPE_CM_SLAC_MATCH = 0x607C
     MMTYPE_CM_ATTEN_PROFILE = 0x6084
+    MMTYPE_CM_AMP_MAP = 0x601C
+
+    # First MMTYPE of the HPGP vendor-specific category. Vendor MMEs (e.g.
+    # Qualcomm OP_ATTR / LINK_STATUS telemetry) are NOT part of the ISO
+    # 15118-3 A.9 message set: the -5 SLAC codec does not deliver them to
+    # pt_SLAC_Port and the ATS additionally consumes link notifications via
+    # the a_SECC_processPLCLinkNotifications_001 altstep. The strict-window
+    # watch therefore always ignores them.
+    MMTYPE_VENDOR_MIN = 0xA000
 
     # mode bits
     MMTYPE_MODE_REQ = 0x0000
@@ -94,8 +122,12 @@ class Defs:
     COMMON_SECURITY_TYPE = 0x00
 
     CM_VALIDATE_REQ_SIGNAL_TYPE = 0x00
+    # CM_VALIDATE result codes (ISO 15118-3 Table A.5)
+    CM_VALIDATE_RESULT_NOT_READY = 0x00
     CM_VALIDATE_REQ_RESULT_READY = 0x01
+    CM_VALIDATE_RESULT_SUCCESS = 0x02
     CM_VALIDATE_REQ_RESULT_FAILURE = 0x03
+    CM_VALIDATE_RESULT_NOT_REQUIRED = 0x04
 
     CM_SLAC_MATCH_REQ_MVF_LENGTH = 0x3E
     CM_SLAC_MATCH_CNF_MVF_LENGTH = 0x56
@@ -115,6 +147,30 @@ class Defs:
 
 def mmtype(base: int, mode: int) -> int:
     return base | mode
+
+
+# The ISO 15118-3 A.9 SLAC message set (base MMTYPEs). This is what the -5
+# SLAC codec delivers to pt_SLAC_Port, i.e. the scope of the ATS catch-all
+# `[] pt_SLAC_Port.receive { setverdict(fail/inconc, "Invalid message type or
+# content was received."); }`. Frames outside this set (vendor MMEs, other
+# HPGP management traffic) are never failed on.
+A9_BASE_MMTYPES = frozenset({
+    Defs.MMTYPE_CM_SET_KEY,
+    Defs.MMTYPE_CM_NW_STATS,
+    Defs.MMTYPE_CM_SLAC_PARAM,
+    Defs.MMTYPE_CM_START_ATTEN_CHAR,
+    Defs.MMTYPE_CM_ATTEN_CHAR,
+    Defs.MMTYPE_CM_MNBC_SOUND,
+    Defs.MMTYPE_CM_VALIDATE,
+    Defs.MMTYPE_CM_SLAC_MATCH,
+    Defs.MMTYPE_CM_ATTEN_PROFILE,
+    Defs.MMTYPE_CM_AMP_MAP,
+})
+
+
+def base_mmtype(mm_type: int) -> int:
+    """Strip the REQ/CNF/IND/RSP mode bits off a full mmtype."""
+    return mm_type & ~Defs.MMTYPE_MODE_MASK
 
 
 # ---------------------------------------------------------------------------
