@@ -164,6 +164,10 @@ struct link_status_req
 {
     template <class Fsm, class Evt, class SrcT, class TarT>
     void operator()(Evt const&, Fsm& fsm, SrcT&, TarT& tar) {
+        // Re-arm the poll timer only when we actually poll, so the link-status
+        // poll cadence is not disturbed by unrelated self-transitions (see
+        // CheckLink::on_entry).
+        tar.to.reset();
         tar.link_status_req(fsm);
     }
 };
@@ -210,8 +214,14 @@ struct timeout_state : public state<> {
 struct CheckLink     : public state<> {
     template <class Event, class Fsm>
     void on_entry(Event const&, Fsm& fsm) {
+        // Only (re)arm the poll duration here -- do NOT reset the timer's
+        // reference. The poll timer is reset when a LINK_STATUS.REQ is actually
+        // sent (see the link_status_req action). Otherwise every self-transition
+        // that re-enters this substate for another reason (notably the Neo-only
+        // CM_AMP_MAP retransmit/responder in the matched state) would restart the
+        // countdown and starve the link-status poll, so a connection loss would
+        // not be detected within TP_match_leave (ISO 15118-5 PLCLinkStatus_005).
         to.setDuration(std::chrono::milliseconds(fsm.link_check_to_ms));
-        to.reset();
     }
 
     timer to;
@@ -1189,10 +1199,16 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         //    +----------+---------+----------+-----------------+--------------------+
         //    | Source   | Event   | Target   | Action          | Guard              |
         //    +----------+---------+----------+-----------------+--------------------+
-        Row   < Init     , none    , Other    , none            , none               >,
-        Row   < Init     , none    , Lumissil , link_status_req , is_lumissil        >,
-        Row   < Init     , none    , Qualcomm , link_status_req , is_qualcomm        >,
-        Row   < Init     , none    , NoDetect , none            , link_detection_off >,
+        // Route into the matched substate deterministically: with link detection on
+        // enter the vendor-specific LINK_STATUS-polling substate (Qualcomm/Lumissil),
+        // otherwise the passive NoDetect substate. The guards are mutually exclusive
+        // so there is no anonymous-transition ambiguity -- an earlier unconditional
+        // Init->Other row shadowed the polling routing, so a matched-state connection
+        // loss was never detected and the SECC never left the logical network
+        // (ISO 15118-5 PLCLinkStatus_005 / f_SECC_getPLCLinkTermination).
+        Row   < Init     , none    , Lumissil , link_status_req , And_<detect_link, is_lumissil> >,
+        Row   < Init     , none    , Qualcomm , link_status_req , And_<detect_link, is_qualcomm> >,
+        Row   < Init     , none    , NoDetect , none            , link_detection_off             >,
         //    +----------+---------+----------+-----------------+--------------------+
         Row   < Lumissil , update  , Lumissil , link_status_req    , timeout               >,
         Row   < Lumissil , update  , Lumissil , retransmit_amp_map , amp_map_retransmit_due >,
@@ -1552,7 +1568,13 @@ struct SlacFSM_def : state_machine_def<SlacFSM_def> {
         Row < WaitForLink_Match , message   , Matched     , none            , none              >,
         //  +-------------------+-----------+-------------+-----------------+-------------------+
         Row < Matched           , reset     , Reset       , none            , none              >,
-        Row < Matched_Fail      , message   , Failed      , on_matched_fail , none              >,
+        // A connection loss detected while matched (negative LINK_STATUS) must make the
+        // SECC leave the logical network within TP_match_leave: go to Reset, which
+        // regenerates the session NMK and re-keys the modem (regenerate_key_on_reset),
+        // so the SUT's node drops out of the AVLN -- matching EvseSlac, which re-keys on
+        // ResetState entry (ISO 15118-3 D-LINK termination; ISO 15118-5 PLCLinkStatus_005).
+        // on_matched_fail still logs the loss and signals the error routine.
+        Row < Matched_Fail      , message   , Reset       , on_matched_fail , none              >,
         //  +-------------------+-----------+-------------+-----------------+-------------------+
         Row < Failed            , reset     , Reset       , none            , none              >
         //  +-------------------+-----------+-------------+-----------------+-------------------+
