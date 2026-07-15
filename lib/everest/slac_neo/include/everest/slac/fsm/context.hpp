@@ -14,6 +14,7 @@
 #include <everest/slac/slac.hpp>
 #include <everest/slac/slac_types.hpp>
 #include <everest/slac/telemetry.hpp>
+#include <everest/slac/timer.hpp>
 
 namespace everest::lib::slac::fsm::evse {
 
@@ -239,6 +240,13 @@ struct Context {
     // the number of BCB toggles the EV performed. Written from the framework/command thread and read
     // from the FSM thread, hence atomic.
     std::atomic<int> bc_transition_count{0};
+
+    // Set once the CM_VALIDATE process has produced its step-2 SUCCESS: the matching session must
+    // then receive the CM_SLAC_MATCH.REQ within TT_match_sequence (ISO 15118-5 CmSlacMatch_003/004
+    // cmValidate variant), which is much shorter than the overall TT_EVSE_match_session used when no
+    // validation is performed. validation_match_window bounds that post-validation match window.
+    bool validation_done{false};
+    everest::lib::slac::timer validation_match_window;
 
     SlacTelemetry status;
 

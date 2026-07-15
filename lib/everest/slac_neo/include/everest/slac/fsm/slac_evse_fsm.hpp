@@ -367,6 +367,16 @@ struct Session_def     : public state_machine_def<Session_def> {
     bool enough_sounds(message const&) {
         return session_data.captured_sounds >= slac::defs::CM_SLAC_PARM_CNF_NUM_SOUNDS;
     }
+    // After a CM_VALIDATE process, the CM_SLAC_MATCH.REQ must arrive within TT_match_sequence (much
+    // shorter than the overall TT_EVSE_match_session that bounds WaitSlacMatch otherwise). When that
+    // shorter window elapses the matching has FAILED (ISO 15118-5 CmSlacMatch_003/004 cmValidate
+    // variant); a late CM_SLAC_MATCH.REQ must then get no CM_SLAC_MATCH.CNF.
+    struct validation_window_expired {
+        template <class Fsm, class Evt, class SrcT, class TarT>
+        bool operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            return fsm.ctx->validation_done and fsm.ctx->validation_match_window.timeout();
+        }
+    };
     struct retry_limit {
         template <class Fsm, class Evt, class SrcT, class TarT>
         bool operator()(Evt const&, Fsm& fsm, SrcT&, TarT& ) {
@@ -376,6 +386,19 @@ struct Session_def     : public state_machine_def<Session_def> {
             // retransmits at num_retries 1 and 2 then fails; a strict '>' sent a
             // third retransmission and failed AttenuationCharacterization_004..011.
             return fsm.session_data.num_retries >= slac::defs::C_EV_MATCH_RETRY;
+        }
+    };
+    // Accept CM_START_ATTEN_CHAR.IND only while WaitStartAtten is still within
+    // TT_match_sequence. The plain timeout->Failed transition only fires on the
+    // periodic update event, so a CM_START_ATTEN_CHAR.IND arriving after the
+    // deadline but before the next update tick would otherwise race past it and
+    // wrongly start sounding. Checking state_timeout() here as well drops such a
+    // late frame; the next update then fails the session and no CM_ATTEN_CHAR.IND
+    // is produced (ISO 15118-5 AttenuationCharacterization_012).
+    struct start_atten_in_time {
+        template <class Fsm, class SrcT, class TarT>
+        bool operator()(message const& e, Fsm& fsm, SrcT& src, TarT&) {
+            return not src.state_timeout() and fsm.is_start_atten_char(e);
         }
     };
 
@@ -438,7 +461,7 @@ struct Session_def     : public state_machine_def<Session_def> {
         //    | Source           | Event   | Target           | Action        | Guard                    |
         //    +------------------+---------+------------------+---------------+--------------------------+
         Row   < WaitStartAtten   , update  , Failed           , none          , timeout                  >,
-        g_row < WaitStartAtten   , message , Sounding         /* none */      , &p::is_start_atten_char  >,
+        Row   < WaitStartAtten   , message , Sounding         , none          , start_atten_in_time      >,
         Row   < Sounding         , update  , FinalizeSounding , none          , timeout                  >,
         g_row < Sounding         , message , FinalizeSounding /* none */      , &p::enough_sounds        >,
         Row   < FinalizeSounding , update  , WaitAttenRsp     , finalize_snd  , timeout                  >,
@@ -446,6 +469,7 @@ struct Session_def     : public state_machine_def<Session_def> {
         Row   < WaitAttenRsp     , update  , Failed           , none          , retry_timeout            >,
         g_row < WaitAttenRsp     , message , WaitSlacMatch    /* none */      , &p::is_atten_char_rsp    >,
         Row   < WaitSlacMatch    , update  , Failed           , none          , timeout                  >,
+        Row   < WaitSlacMatch    , update  , Failed           , none          , validation_window_expired>,
         row   < WaitSlacMatch    , message , MatchComplete    , &p::match_cnf , &p::is_slac_match_req    >
         //    +------------------+---------+------------------+---------------+--------------------------+
         >{};
@@ -594,6 +618,11 @@ struct Matching_def    : public state_machine_def<Matching_def> {
                 fsm.validate_step2_pending = false;
                 fsm.ctx->log_info("CM_VALIDATE: detected " + std::to_string(toggles) +
                                   " BCB toggle(s) during the toggle window");
+                // Validation done: the CM_SLAC_MATCH.REQ must now arrive within TT_match_sequence
+                // (ISO 15118-5 CmSlacMatch_003/004 cmValidate variant), not the full match session.
+                fsm.ctx->validation_done = true;
+                fsm.ctx->validation_match_window.setDurationMilliSeconds(defs::TT_MATCH_SEQUENCE_MS);
+                fsm.ctx->validation_match_window.reset();
             } else if (fsm.validate_armed) {
                 if (fsm.validate_step1_retries < slac::defs::C_EV_MATCH_RETRY) {
                     fsm.validate_step1_retries++;
@@ -732,6 +761,7 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         validate_step2_pending = false;
         validate_step1_retries = 0;
         validate_owner_mac = MacAddress{};
+        ctx->validation_done = false;
         ctx->status.match_state = SlacState::Matching;
         ctx->signal_state("MATCHING");
         ctx->status.d3_state = D3State::Matching;
@@ -1109,6 +1139,48 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         }
     };
 
+    // SECC-initiated CM_AMP_MAP.REQ (ISO 15118-3 A.9.6, PICS InitiateCmAmpMap): after sending the
+    // first REQ (on_entry) the SECC retransmits it every TT_match_response until a CM_AMP_MAP.CNF with
+    // result=0x00 arrives, limited to C_EV_match_retry retransmissions (CmAmpMap_003/004).
+    struct amp_map_retransmit_due {
+        template <class Fsm, class Evt, class SrcT, class TarT>
+        bool operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            return fsm.amp_map_awaiting_cnf and fsm.amp_map_timer.timeout();
+        }
+    };
+    struct retransmit_amp_map {
+        template <class Fsm, class Evt, class SrcT, class TarT>
+        void operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            if (fsm.amp_map_retries < slac::defs::C_EV_MATCH_RETRY) {
+                fsm.amp_map_retries++;
+                fsm.ctx->send_amp_map_req(fsm.ctx->status.ev_mac, fsm.ctx->slac_config.amp_map_len,
+                                          fsm.ctx->slac_config.amp_map_data);
+                fsm.amp_map_timer.reset();
+            } else {
+                fsm.amp_map_awaiting_cnf = false; // retry limit reached, stop
+            }
+        }
+    };
+    // A CM_AMP_MAP.CNF with result=0x00 confirms the exchange and stops retransmission; any other
+    // result is ignored ([V2G3-A09-114], CmAmpMap_004 keeps retransmitting on an invalid CNF).
+    struct is_amp_map_cnf_ok {
+        template <class Fsm, class SrcT, class TarT>
+        bool operator()(message const& e, Fsm& fsm, SrcT&, TarT&) {
+            if (not fsm.amp_map_awaiting_cnf or
+                e.payload.get_mmtype() != (defs::MMTYPE_CM_AMP_MAP | defs::MMTYPE_MODE_CNF)) {
+                return false;
+            }
+            auto const cnf = e.payload.payload_as<messages::cm_amp_map_cnf>();
+            return cnf.has_value() and cnf->result == defs::CM_AMP_MAP_CNF_RESULT_SUCCESS;
+        }
+    };
+    struct amp_map_cnf_ack {
+        template <class Fsm, class SrcT, class TarT>
+        void operator()(message const&, Fsm& fsm, SrcT&, TarT&) {
+            fsm.amp_map_awaiting_cnf = false;
+        }
+    };
+
     // Transitions
     using initial_state = Init;
     using p = ResetChip_def;
@@ -1122,22 +1194,28 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         Row   < Init     , none    , Qualcomm , link_status_req , is_qualcomm        >,
         Row   < Init     , none    , NoDetect , none            , link_detection_off >,
         //    +----------+---------+----------+-----------------+--------------------+
-        Row   < Lumissil , update  , Lumissil , link_status_req , timeout            >,
-        Row   < Lumissil , message , Failed   , none            , link_status_neg    >,
-        Row   < Lumissil , message , Lumissil , send_amp_map_cnf, is_amp_map_req      >,
+        Row   < Lumissil , update  , Lumissil , link_status_req    , timeout               >,
+        Row   < Lumissil , update  , Lumissil , retransmit_amp_map , amp_map_retransmit_due >,
+        Row   < Lumissil , message , Failed   , none               , link_status_neg       >,
+        Row   < Lumissil , message , Lumissil , send_amp_map_cnf   , is_amp_map_req         >,
+        Row   < Lumissil , message , Lumissil , amp_map_cnf_ack    , is_amp_map_cnf_ok      >,
         //    +----------+---------+----------+-----------------+--------------------+
-        Row   < Qualcomm , update  , Qualcomm , link_status_req , timeout            >,
-        Row   < Qualcomm , message , Failed   , none            , link_status_neg    >,
-        Row   < Qualcomm , message , Qualcomm , send_amp_map_cnf, is_amp_map_req      >,
+        Row   < Qualcomm , update  , Qualcomm , link_status_req    , timeout               >,
+        Row   < Qualcomm , update  , Qualcomm , retransmit_amp_map , amp_map_retransmit_due >,
+        Row   < Qualcomm , message , Failed   , none               , link_status_neg       >,
+        Row   < Qualcomm , message , Qualcomm , send_amp_map_cnf   , is_amp_map_req         >,
+        Row   < Qualcomm , message , Qualcomm , amp_map_cnf_ack    , is_amp_map_cnf_ok      >,
         //    +----------+---------+----------+-----------------+--------------------+
         // Respond to an incoming CM_AMP_MAP.REQ without leaving the matched state
         // (ISO 15118-5 CmAmpMap responder, TC 001/006/007). The invalid am_len==0
         // case is filtered by is_amp_map_req so no CNF is emitted (TC 005). Covered
         // for the link-detection-off (NoDetect) and pre-detection (Other/Init)
         // substates too so the responder works regardless of the matched substate.
-        Row   < NoDetect , message , NoDetect , send_amp_map_cnf, is_amp_map_req      >,
-        Row   < Other    , message , Other    , send_amp_map_cnf, is_amp_map_req      >,
-        Row   < Init     , message , Init     , send_amp_map_cnf, is_amp_map_req      >
+        Row   < NoDetect , message , NoDetect , send_amp_map_cnf   , is_amp_map_req         >,
+        Row   < NoDetect , update  , NoDetect , retransmit_amp_map , amp_map_retransmit_due >,
+        Row   < NoDetect , message , NoDetect , amp_map_cnf_ack    , is_amp_map_cnf_ok      >,
+        Row   < Other    , message , Other    , send_amp_map_cnf   , is_amp_map_req         >,
+        Row   < Init     , message , Init     , send_amp_map_cnf   , is_amp_map_req         >
         //    +----------+---------+----------+-----------------+--------------------+
         >{};
 
@@ -1159,11 +1237,18 @@ struct Matched_def     : public state_machine_def<Matched_def> {
         // ISO 15118-3 A.9.6 transmit-power limitation: once the AVLN is up, send
         // the operator-configured amplitude map to the peer (CmAmpMap_002..004).
         // Disabled by default; the map is provided via the amp_map_file config.
+        amp_map_awaiting_cnf = false;
+        amp_map_retries = 0;
         if (ctx->slac_config.initiate_amp_map and ctx->slac_config.amp_map_len > 0) {
             if (not ctx->send_amp_map_req(ctx->status.ev_mac, ctx->slac_config.amp_map_len,
                                           ctx->slac_config.amp_map_data)) {
                 ctx->log_warn("Failed to send CM_AMP_MAP.REQ");
             }
+            // Await the CM_AMP_MAP.CNF; retransmit every TT_match_response until it arrives, limited
+            // to C_EV_match_retry retransmissions (serviced by retransmit_amp_map on the update tick).
+            amp_map_awaiting_cnf = true;
+            amp_map_timer.setDurationMilliSeconds(defs::TT_MATCH_RESPONSE_MS);
+            amp_map_timer.reset();
         }
     }
 
@@ -1178,6 +1263,10 @@ struct Matched_def     : public state_machine_def<Matched_def> {
 
     fsm::evse::Context* ctx;
     int link_check_to_ms{0};
+    // SECC-initiated CM_AMP_MAP retransmission state (see the amp_map_* guards/actions above).
+    bool amp_map_awaiting_cnf{false};
+    int amp_map_retries{0};
+    timer amp_map_timer;
 };
 struct WaitForLink_def : public state_machine_def<WaitForLink_def> {
     // States
