@@ -36,8 +36,10 @@ from .slac_messages import (
     CmAttenCharInd, CmAttenCharRsp,
     CmSlacMatchReq, CmSlacMatchCnf,
     CmValidateReq, CmValidateCnf,
+    CmNwStatsReq, CmNwStatsCnf,
     build_frame, derive_nid_from_nmk,
 )
+from . import pics
 
 logger = logging.getLogger(__name__)
 
@@ -451,6 +453,45 @@ class ConformanceTestEv:
         # Backward-compatible thin wrapper over wait_for_duty (used by plug_in).
         return await self.wait_for_duty(target, tol=tol, timeout_s=timeout_s)
 
+    # -- continuous CP monitoring (ATS HAL_61851_Listener analog) ----------
+    def cp_activity(self, t_from, t_to=None):
+        """Snapshot of cp_history entries with t_from <= t <= t_to (now if
+        None). The EV-side board support (cb_tandem_sim and real hardware
+        alike) samples the CP continuously (~1 ms) and publishes a
+        measurement/event on EVERY change, so the timestamped history is a
+        complete record of the window — scanning it post-hoc is equivalent
+        to the ATS's live IEC 61851 listener."""
+        t_to = time.monotonic() if t_to is None else t_to
+        with self._lock:
+            return [e for e in self.cp_history if t_from <= e[0] <= t_to]
+
+    def assert_cp_supply_held(self, t_from, t_to=None, phase="sleep phase"):
+        """'The SUT shall not turn off the +12 V supply during the sleeping
+        phase': a supply drop surfaces on the EV side as a CP state change —
+        E (0 V; observable as a duty-0 measurement), F (-12 V; bsp_event
+        "F"), or A. No such entry in the window == the +12 V supply stayed
+        up, exactly how a real EV-side test board detects it."""
+        bad = [(round(e[0] - t_from, 3), e[1], e[2])
+               for e in self.cp_activity(t_from, t_to)
+               if (e[1] == "event" and e[2] in ("E", "F", "A"))
+               or (e[1] == "duty" and e[2] is not None and abs(e[2]) < 0.5)]
+        assert not bad, \
+            (f"+12 V supply not held during the {phase}: EV-side CP reported "
+             f"a drop-consistent state change {bad} (offsets in s)")
+
+    def assert_cp_duty_within(self, t_from, valid, t_to=None, phase=""):
+        """Continuous per-phase CP validity (the ATS runs a persistent
+        IEC 61851 listener with per-phase valid duty ranges; any invalid duty
+        at any instant fails). ``valid`` is a predicate over the duty (%).
+        Scans every duty measurement in the window — see cp_activity for why
+        this equals a live listener on this rig."""
+        bad = [(round(e[0] - t_from, 3), e[2])
+               for e in self.cp_activity(t_from, t_to)
+               if e[1] == "duty" and e[2] is not None and not valid(e[2])]
+        assert not bad, \
+            (f"invalid CP duty during {phase or 'the observation window'}: "
+             f"{bad} (offset s, duty %)")
+
     # -- low level frame TX ------------------------------------------------
     def _dst(self):
         return self.link.evse_mac if self.link.evse_mac else Defs.BROADCAST_MAC
@@ -466,9 +507,29 @@ class ConformanceTestEv:
         self.link.send(frame)
 
     async def _expect(self, mm_type, timeout_s, predicate=None, dst_mac=None,
-                      strict=False, ignore=()):
+                      strict=False, ignore=(), on_ignored=None,
+                      restart_on_ignored=False):
         return await asyncio.to_thread(self.link.expect, mm_type, timeout_s,
-                                       predicate, dst_mac, strict, ignore)
+                                       predicate, dst_mac, strict, ignore,
+                                       on_ignored, restart_on_ignored)
+
+    def _late_atten_char_ind_answer(self, run_id, session=None):
+        """The ATS's explicit repeat branch for a late CM_ATTEN_CHAR.IND
+        retransmission while awaiting a CNF (CmSlacMatch/CmValidate Annex E
+        functions): answer it with a fresh CM_ATTEN_CHAR.RSP (Acvarfield with
+        the tester MAC + current runID) — the caller also restarts the
+        TT_match_response window (tc_TT_match_response.stop/.start before
+        `repeat`). Returns a callback for expect(on_ignored=...)."""
+        src = self._src_mac(session)
+
+        def _answer(frame):
+            logger.info("late CM_ATTEN_CHAR.IND retransmission -> fresh RSP "
+                        "(ATS repeat branch)")
+            rsp = CmAttenCharRsp(run_id=run_id, source_address=src,
+                                 result=Defs.CM_ATTEN_CHAR_RSP_RESULT)
+            self._send(rsp, session=session)
+
+        return _answer
 
     # -- pre-conditions / behaviours --------------------------------------
     async def plug_in(self, cp_state: str = "B", duty_timeout_s: float = 30.0,
@@ -741,9 +802,10 @@ class ConformanceTestEv:
         Sends CM_SLAC_MATCH.REQ and (with ``wait``) awaits a CNF matching the
         full Annex F template within TT_match_response + transmission delay,
         retransmitting up to C_EV_match_retry times; exhaustion raises
-        TimeoutError ("matching FAILED"). The strict window tolerates late
-        CM_ATTEN_CHAR.IND retransmissions, mirroring the explicit ignore
-        branch of the Annex E functions. Returns (CmSlacMatchCnf, latency_s).
+        TimeoutError ("matching FAILED"). A late CM_ATTEN_CHAR.IND
+        retransmission is ANSWERED with a fresh RSP and the response window
+        restarts, exactly like the Annex E functions' explicit repeat branch.
+        Returns (CmSlacMatchCnf, latency_s).
 
         Pass ``session`` (a VirtualEvSession) to match from a spoofed EV MAC."""
         src_mac = self._src_mac(session)
@@ -770,7 +832,10 @@ class ConformanceTestEv:
                         f.decode(), run_id, pev_mac, evse_mac),
                     dst_mac=src_mac if session is not None else None,
                     strict=strict,
-                    ignore=(Defs.MMTYPE_CM_ATTEN_CHAR,))
+                    ignore=(Defs.MMTYPE_CM_ATTEN_CHAR,),
+                    on_ignored=self._late_atten_char_ind_answer(run_id,
+                                                                session),
+                    restart_on_ignored=True)
             except TimeoutError as exc:
                 last_exc = exc
                 continue
@@ -806,18 +871,105 @@ class ConformanceTestEv:
         self.record_measurement("CM_SET_KEY.CNF response time", rx - t0)
         return frame.decode()
 
+    # -- logical-network observation at the Test System's PLC node ----------
+    async def nw_stats(self, timeout_s=None, strict=False):
+        """CM_NW_STATS.REQ to the Test System's OWN PLC node
+        (par_testSystem_plc_node_mac) -> CmNwStatsCnf within
+        par_TT_link_status_response (5 s).
+
+        The -5 observable for logical-network membership at the tester's node
+        (f_SECC_CMN_TB_VTB_PLCLinkStatus_008 / Annex F F.1.9): the CNF lists
+        the OTHER stations sharing the node's AVLN — non-empty (template _001)
+        while the SUT's node is joined, empty (template _002) once it has
+        left. Wire-level; works identically with real PLC chips. ``strict``
+        applies the _008 alt-block catch-all to the wait window."""
+        window = (Defs.TT_LINK_STATUS_RESPONSE_MS / 1000.0
+                  if timeout_s is None else timeout_s)
+        req = CmNwStatsReq()
+        self.link.send(build_frame(pics.TEST_SYSTEM_PLC_NODE_MAC, self.mac,
+                                   req.MMTYPE, req.pack()))
+        frame, _rx = await self._expect(CmNwStatsCnf.MMTYPE, window,
+                                        strict=strict)
+        return frame.decode()
+
+    async def wait_until_in_network(self, observe_s, poll_s=0.1):
+        """Poll the tester-node membership until the SUT's node appears
+        (f_SECC_getPLCLinkEstablishment analog: the tester's node sees the
+        data link up). Returns the elapsed seconds; the caller asserts it
+        against the standard's bound (e.g. TT_match_join). Raises
+        TimeoutError after ``observe_s``."""
+        t0 = time.monotonic()
+        deadline = t0 + observe_s
+        while time.monotonic() < deadline:
+            cnf = await self.nw_stats()
+            if cnf.num_stas > 0:
+                return time.monotonic() - t0
+            await asyncio.sleep(poll_s)
+        raise TimeoutError(
+            f"tester-node logical network still empty after {observe_s}s "
+            f"(CM_NW_STATS numStas == 0): data link never established")
+
+    async def wait_until_left_network(self, observe_s=10.0, poll_s=0.1):
+        """Poll the tester-node membership until the SUT's node is gone
+        (f_SECC_getPLCLinkTermination analog). Returns the elapsed seconds;
+        the caller asserts it against the standard's bound (TP_match_leave +
+        transmission delay). The observation window is longer than the bound
+        only so a too-slow leave is reported with its real number."""
+        t0 = time.monotonic()
+        deadline = t0 + observe_s
+        while time.monotonic() < deadline:
+            cnf = await self.nw_stats()
+            if cnf.num_stas == 0:
+                return time.monotonic() - t0
+            await asyncio.sleep(poll_s)
+        raise TimeoutError(
+            f"the SUT's node is still in the tester-node logical network "
+            f"after {observe_s}s (CM_NW_STATS numStas > 0)")
+
+    async def check_leaving_logical_network(self, ignore=()):
+        """f_SECC_CMN_TB_VTB_PLCLinkStatus_008 (= the standard's
+        f_SECC_checkLeavingLogicalNetwork sequence), to the word:
+
+        1. SLAC silence for par_TP_match_leave (the function's first alt
+           carries the ATS catch-all — any A.9-set frame fails);
+        2. ONE CM_NW_STATS.REQ to the Test System's own PLC node, CNF within
+           par_TT_link_status_response (strict window, same catch-all);
+        3. the CNF must be the empty template _002 ("The SUTs node has left
+           the current logical network"); a station list (_001) fails
+           ("The SUTs node was detected in the current logical network")."""
+        await asyncio.to_thread(
+            self.link.expect_silence,
+            pics.Timers.TP_MATCH_LEAVE_MS / 1000.0, None, ignore)
+        cnf = await self.nw_stats(strict=True)
+        assert cnf.num_stas == 0 and not cnf.stations, \
+            ("The SUTs node was detected in the current logical network "
+             f"(CM_NW_STATS: {cnf!r})")
+
     async def cm_validate(self, signal_type=Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
                           timer=0x00,
                           result=Defs.CM_VALIDATE_REQ_RESULT_READY,
                           wait=True, timeout_s=None, session=None,
-                          retries=None, strict=True, **overrides):
+                          retries=None, strict=True, run_id=None,
+                          re_poll_not_ready=0, **overrides):
         """Send CM_VALIDATE.REQ; with ``wait``, await the CNF within
         TT_match_response + transmission delay, retransmitting up to
         C_EV_match_retry times per the ATS ([V2G3-A09-62]); exhaustion raises
         TimeoutError. Returns (CmValidateCnf, latency_s). Which result code
         the CNF must carry depends on the SUT's PIXIT_SECC_CMN_CmValidate
         declaration (per-variant, see harness/pics.py) — callers assert it.
+
+        A late CM_ATTEN_CHAR.IND retransmission during the wait is ANSWERED
+        with a fresh RSP (carrying ``run_id``; the session's run_id when a
+        session is given) and the window restarts — the Annex E functions'
+        explicit repeat branch.
+
+        ``re_poll_not_ready`` (int): the ATS's f_checkResultFieldStep1
+        repetition — on a CNF with result 0x00 (notReady), sleep 0.5 s and
+        re-send the REQ, up to this many times, before returning the last
+        CNF (the caller still asserts the final result).
         """
+        if run_id is None:
+            run_id = session.run_id if session is not None else DEFAULT_RUN_ID
         req = CmValidateReq(signal_type=signal_type, timer=timer, result=result,
                             **overrides)
         window = ATTEMPT_WINDOW_S if timeout_s is None else timeout_s
@@ -826,25 +978,45 @@ class ConformanceTestEv:
         # validate at once (CmValidate_009) demux the reply by the requester's
         # MAC: the SECC answers each CM_VALIDATE.REQ to its own source MAC.
         dst = session.mac if session is not None else None
-        last_exc = None
-        for _ in range(attempts):
-            t0 = time.monotonic()
-            self._send(req, session=session)
-            if not wait:
-                return None, None
-            try:
-                frame, rx = await self._expect(
-                    CmValidateCnf.MMTYPE, window,
-                    predicate=lambda f: f.decode().signal_type
-                    == Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
-                    dst_mac=dst, strict=strict)
-            except TimeoutError as exc:
-                last_exc = exc
-                continue
-            return frame.decode(), rx - t0
-        raise TimeoutError(
-            f"no CM_VALIDATE.CNF after {attempts} attempts of {window:.2f}s"
-        ) from last_exc
+
+        async def _one_exchange():
+            last_exc = None
+            for _ in range(attempts):
+                t0 = time.monotonic()
+                self._send(req, session=session)
+                if not wait:
+                    return None, None
+                try:
+                    frame, rx = await self._expect(
+                        CmValidateCnf.MMTYPE, window,
+                        predicate=lambda f: f.decode().signal_type
+                        == Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
+                        dst_mac=dst, strict=strict,
+                        ignore=(Defs.MMTYPE_CM_ATTEN_CHAR,),
+                        on_ignored=self._late_atten_char_ind_answer(run_id,
+                                                                    session),
+                        restart_on_ignored=True)
+                except TimeoutError as exc:
+                    last_exc = exc
+                    continue
+                return frame.decode(), rx - t0
+            raise TimeoutError(
+                f"no CM_VALIDATE.CNF after {attempts} attempts of "
+                f"{window:.2f}s") from last_exc
+
+        cnf, latency = await _one_exchange()
+        # f_checkResultFieldStep1: notReady -> sleep(0.5) and repeat.
+        polls = 0
+        while (wait and cnf is not None
+               and cnf.result == Defs.CM_VALIDATE_RESULT_NOT_READY
+               and polls < re_poll_not_ready):
+            polls += 1
+            logger.info("CM_VALIDATE.CNF result notReady (0x00): re-polling "
+                        "(%d/%d) per f_checkResultFieldStep1", polls,
+                        re_poll_not_ready)
+            await asyncio.sleep(0.5)
+            cnf, latency = await _one_exchange()
+        return cnf, latency
 
     async def validation_step2_with_toggles(self, session=None,
                                             n_toggles=Defs.C_VALD_NB_TOGGLES,
@@ -886,11 +1058,15 @@ class ConformanceTestEv:
             await asyncio.sleep(toggle_window - elapsed)
         window = ATTEMPT_WINDOW_S if timeout_s is None else timeout_s
         dst = session.mac if session is not None else None
+        run_id = session.run_id if session is not None else DEFAULT_RUN_ID
         frame, rx = await self._expect(
             CmValidateCnf.MMTYPE, window,
             predicate=lambda f: f.decode().signal_type
             == Defs.CM_VALIDATE_REQ_SIGNAL_TYPE,
-            dst_mac=dst, strict=True)
+            dst_mac=dst, strict=True,
+            ignore=(Defs.MMTYPE_CM_ATTEN_CHAR,),
+            on_ignored=self._late_atten_char_ind_answer(run_id, session),
+            restart_on_ignored=True)
         return frame.decode(), rx - t_req
 
     # -- V2G layer primitives (ISO 15118-4: SDP -> TCP -> SAP -> SessionSetup) --
@@ -1671,6 +1847,10 @@ class VirtualEvSession:
         self._ev = ev
         self.mac = bytes(mac)
         self.run_id = bytes(run_id)
+        # Register with the link's frame router: frames addressed to this
+        # session get their own queue, so parallel sessions' expects never
+        # consume (and drop) each other's frames.
+        ev.link.register_mac(self.mac)
 
     async def slac_parm(self, wait=True, timeout_s=None, **overrides):
         return await self._ev.slac_parm(run_id=self.run_id, wait=wait,

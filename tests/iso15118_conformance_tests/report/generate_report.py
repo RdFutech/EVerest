@@ -69,6 +69,10 @@ def _logo_data_uri() -> str:
 VERDICT_PASS = "PASS"
 VERDICT_FAIL = "FAIL"
 VERDICT_NOT_RUN = "NOT RUN"
+# A precondition that could not be established (the ATS's `inconc` verdict,
+# raised as PreconditionInconclusive with an "INCONCLUSIVE (" message):
+# neither conformant nor non-conformant — counted like NOT RUN, never green.
+VERDICT_INCONCLUSIVE = "INCONCLUSIVE"
 
 
 @dataclass
@@ -161,6 +165,33 @@ _SLAC_GROUPS = {
 }
 
 LONGREPR_MAX_LINES = 40
+
+# Flat-lowercase group name -> canonical spelling, for reconstructing TC ids
+# from test-function names (e.g. plc_link_status -> PLCLinkStatus).
+_GROUPS_BY_FLAT = {g.lower(): g for g in _SLAC_GROUPS}
+
+_NODEID_TC_RE = re.compile(
+    r"^test_tc_([a-z0-9]+)_([a-z0-9]+)_([a-z0-9]+)_(.+)_(\d+)$")
+
+
+def derive_tc_id_from_nodeid(nodeid: str) -> str:
+    """Reconstruct the TC id from the canonical test-function name.
+
+    Fallback for tests skipped at COLLECTION time (per-variant Annex B
+    deselection): the report-metadata fixture never ran for them, so the
+    json-report entry has no tc_id — but the function name is the exact
+    snake-case of the TC id (test_tc_secc_dc_vtb_plc_link_status_003 ->
+    TC_SECC_DC_VTB_PLCLinkStatus_003). Returns "" when the name does not
+    follow the pattern (codec self-tests etc.)."""
+    name = nodeid.rsplit("::", 1)[-1].split("[", 1)[0]
+    m = _NODEID_TC_RE.match(name)
+    if not m:
+        return ""
+    group = _GROUPS_BY_FLAT.get(m.group(4).replace("_", ""))
+    if not group:
+        return ""
+    return (f"TC_{m.group(1).upper()}_{m.group(2).upper()}_"
+            f"{m.group(3).upper()}_{group}_{m.group(5)}")
 
 
 def parse_tc_id(tc_id: str) -> tuple[str, int]:
@@ -325,6 +356,11 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
         meta = test.get("metadata") or {}
         tc_id = meta.get("tc_id")
         if not tc_id:
+            # Collection-time N/A skips never ran the metadata fixture:
+            # reconstruct their TC id from the test-function name so the TC
+            # still appears as a per-TC N/A row.
+            tc_id = derive_tc_id_from_nodeid(test.get("nodeid", ""))
+        if not tc_id:
             # Codec self-tests (and anything without conformance metadata) are
             # summarised, not given per-TC pages.
             codec_tests.append(test)
@@ -361,11 +397,19 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
 
             outcome = test.get("outcome", "failed")
             reason, location, excerpt, truncated = _extract_failure(test)
+            verdict = verdict_for_outcome(outcome)
+            # PreconditionInconclusive surfaces as a pytest error whose
+            # message starts with "INCONCLUSIVE (" — map it to the ATS's
+            # inconc verdict instead of FAIL (behavior asserts keep FAIL).
+            if (outcome in ("failed", "error")
+                    and "INCONCLUSIVE (" in (reason or excerpt or "")):
+                verdict = Verdict(VERDICT_INCONCLUSIVE, "verdict-inconc",
+                                  "precondition not established")
             result = StackResult(
                 stack=target,
                 stack_label=VARIANT_LABELS.get(target, target),
                 outcome=outcome,
-                verdict=verdict_for_outcome(outcome),
+                verdict=verdict,
                 duration_s=_phase_total_duration(test),
                 measurements=list(meta.get("measurements", []) or []),
                 deviation_note=str(meta.get("deviation_note", "") or "").strip(),
@@ -399,7 +443,8 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
 
         totals: dict[str, dict[str, int]] = {}
         for col in cols:
-            counts = {VERDICT_PASS: 0, VERDICT_FAIL: 0, VERDICT_NOT_RUN: 0}
+            counts = {VERDICT_PASS: 0, VERDICT_FAIL: 0,
+                      VERDICT_NOT_RUN: 0, VERDICT_INCONCLUSIVE: 0}
             for tc in fam_tcs:
                 v = tc.verdict_for(col)
                 if v is not None:

@@ -57,6 +57,10 @@ bool is_homeplug_frame(std::vector<std::uint8_t> const& data) {
     return ntohs(eth->ether_type) == slac::defs::ETH_P_HOMEPLUG_GREENPHY;
 }
 
+// CM_NW_STATS (HomePlug GreenPHY network statistics; ISO 15118-5 Annex F CM_NW_STATS_REQ/CNF).
+// Not part of libslac's SLAC message set, so defined here.
+constexpr std::uint16_t mmtype_cm_nw_stats = 0x6048;
+
 } // namespace
 
 plc_modem::plc_modem(plc_modem_config const& config) :
@@ -131,6 +135,9 @@ void plc_modem::handle_from_evse(buffer_t const& data) {
         if (try_handle_vendor_mme(data, m_tap_evse, evse_modem_mac, m_config.tap_evse.c_str())) {
             return;
         }
+        if (try_handle_nw_stats_req(data, m_tap_evse, evse_modem_mac, ev_modem_mac, m_config.tap_evse.c_str())) {
+            return;
+        }
     }
     // Only the modem<->modem PLC coupling is gated: while the CP is unplugged/in error, nothing
     // reaches the EV side (e.g. a late CM_*.CNF after a CP-A abort is not observed -- CmSlacParm_007,
@@ -148,6 +155,9 @@ void plc_modem::handle_from_ev(buffer_t const& data) {
             return;
         }
         if (try_handle_vendor_mme(data, m_tap_ev, ev_modem_mac, m_config.tap_ev.c_str())) {
+            return;
+        }
+        if (try_handle_nw_stats_req(data, m_tap_ev, ev_modem_mac, evse_modem_mac, m_config.tap_ev.c_str())) {
             return;
         }
     }
@@ -249,6 +259,28 @@ bool plc_modem::try_handle_vendor_mme(buffer_t const& data, everest::lib::io::tu
     return false;
 }
 
+bool plc_modem::try_handle_nw_stats_req(buffer_t const& data, everest::lib::io::tun_tap::tap_client& reply_tap,
+                                        mac_t const& modem_mac, mac_t const& peer_modem_mac, const char* side) {
+    slac::messages::HomeplugMessage msg;
+    if (!load_homeplug_message(data, msg)) {
+        return false;
+    }
+    if (msg.get_mmtype() != (mmtype_cm_nw_stats | slac::defs::MMTYPE_MODE_REQ)) {
+        return false;
+    }
+
+    // A station shares this side's logical network iff both modems hold the same NMK AND the
+    // physical coupling is closed (CP in B/C/D) -- with the coupling open the AVLN cannot span the
+    // wire, exactly as on real hardware. The query itself is host<->modem management and is
+    // answered regardless of the coupling (then with an empty list).
+    const bool member = link_up() && m_cp_connected;
+    std::cout << "[PLC/" << side << "] CM_NW_STATS.REQ from " << mac_to_string(msg.get_src_mac())
+              << " -> replying CM_NW_STATS.CNF (" << (member ? "1 station" : "no stations") << ")" << std::endl;
+
+    reply_tap.tx(build_nw_stats_cnf(data, modem_mac, member ? &peer_modem_mac : nullptr));
+    return true;
+}
+
 void plc_modem::maybe_inject_atten_profile(buffer_t const& data) {
     slac::messages::HomeplugMessage msg;
     if (!load_homeplug_message(data, msg)) {
@@ -292,6 +324,42 @@ plc_modem::buffer_t plc_modem::build_set_key_cnf(buffer_t const& req_bytes, mac_
     out.setup_payload(&cnf, sizeof(cnf), slac::defs::MMTYPE_CM_SET_KEY | slac::defs::MMTYPE_MODE_CNF,
                       slac::defs::MMV::AV_1_1);
     // Destination = original sender, source = the fake modem MAC for this side.
+    out.setup_ethernet_header(req.get_src_mac(), src_modem_mac.data());
+
+    const auto* raw = reinterpret_cast<const std::uint8_t*>(out.get_raw_message_ptr());
+    return buffer_t(raw, raw + out.get_raw_msg_len());
+}
+
+plc_modem::buffer_t plc_modem::build_nw_stats_cnf(buffer_t const& req_bytes, mac_t const& src_modem_mac,
+                                                  mac_t const* member) const {
+    slac::messages::HomeplugMessage req;
+    load_homeplug_message(req_bytes, req);
+
+    // ISO 15118-5 Annex F CM_NW_STATS_CNF: numStas(1) + numStas x {macAddress(6), avgPHYDR_tx(1),
+    // avgPHYDR_rx(1)}; the station list is omitted entirely when numStas == 0 (template
+    // md_CMN_CMN_CmNwStatsCnf_002, the "node has left the logical network" answer).
+    struct __attribute__((packed)) nw_stats_cnf_single_sta {
+        std::uint8_t num_stas;
+        std::uint8_t mac[ETH_ALEN];
+        std::uint8_t avg_phydr_tx;
+        std::uint8_t avg_phydr_rx;
+    };
+    nw_stats_cnf_single_sta cnf{};
+    std::size_t payload_len = sizeof(cnf.num_stas);
+    if (member != nullptr) {
+        cnf.num_stas = 1;
+        std::memcpy(cnf.mac, member->data(), ETH_ALEN);
+        // Plausible HPGP PHY rate (~10 Mbit/s); the -5 templates only check presence.
+        cnf.avg_phydr_tx = 10;
+        cnf.avg_phydr_rx = 10;
+        payload_len = sizeof(cnf);
+    }
+
+    slac::messages::HomeplugMessage out;
+    // The -5 ATS sends/matches CM_NW_STATS with the common SLAC header (mmv '01'H + fmi/fmsn),
+    // md_CMN_CMN_SlacMmeCmnHeader_001 -- so AV_1_1, like the other CM_* SLAC messages.
+    out.setup_payload(&cnf, payload_len, mmtype_cm_nw_stats | slac::defs::MMTYPE_MODE_CNF,
+                      slac::defs::MMV::AV_1_1);
     out.setup_ethernet_header(req.get_src_mac(), src_modem_mac.data());
 
     const auto* raw = reinterpret_cast<const std::uint8_t*>(out.get_raw_message_ptr());

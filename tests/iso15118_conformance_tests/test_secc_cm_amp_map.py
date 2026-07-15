@@ -49,7 +49,6 @@ on a virtual wire):
 """
 
 import asyncio
-import struct
 
 import pytest
 
@@ -57,7 +56,9 @@ from everest.testing.core_utils.common import Requirement
 
 from harness import pics
 from harness.pics import Timers
-from harness.slac_messages import Defs, build_frame, mmtype
+from harness.slac_messages import (
+    Defs, build_frame, mmtype, CmAmpMapReq, CmAmpMapCnf,
+)
 from harness.v2g import SECURITY_NO_TRANSPORT, TRANSPORT_TCP
 
 pytestmark = [
@@ -103,14 +104,14 @@ TEMPLATE_AMDATA = b"\x00" * 459
 
 
 def _amp_map_req_frame(ev, amlen, amdata):
-    """Build a CM_AMP_MAP.REQ ethernet frame (AMLEN[2, little-endian] +
-    AMDATA packed 4-bit amplitude values) addressed to the learned SUT MAC,
-    with the -5 MME common header (mmv '01'H + fragmentation part, Annex F
-    md_CMN_CMN_SlacMmeCmnHeader_001)."""
+    """Build a CM_AMP_MAP.REQ ethernet frame (typed CmAmpMapReq: AMLEN[2,
+    little-endian] + AMDATA packed 4-bit amplitude values) addressed to the
+    learned SUT MAC, with the -5 MME common header (mmv '01'H + fragmentation
+    part, Annex F md_CMN_CMN_SlacMmeCmnHeader_001)."""
     dst = ev.link.evse_mac
     assert dst is not None, "EVSE MAC unknown (no SUT frame observed yet)"
-    payload = struct.pack("<H", amlen) + bytes(amdata)
-    return build_frame(dst, ev.mac, CM_AMP_MAP_REQ_MMTYPE, payload)
+    req = CmAmpMapReq(amlen=amlen, amdata=amdata)
+    return build_frame(dst, ev.mac, req.MMTYPE, req.pack())
 
 
 def _template_req_frame(ev):
@@ -122,14 +123,13 @@ def _amp_map_cnf_frame(ev, result):
     """Build a CM_AMP_MAP.CNF (md_CMN_CMN_CmAmpMapCnf_001(result))."""
     dst = ev.link.evse_mac
     assert dst is not None, "EVSE MAC unknown (no SUT frame observed yet)"
-    return build_frame(dst, ev.mac, CM_AMP_MAP_CNF_MMTYPE, bytes([result]))
+    cnf = CmAmpMapCnf(result=result)
+    return build_frame(dst, ev.mac, cnf.MMTYPE, cnf.pack())
 
 
 def _cnf_result(frame):
     """Decode the CM_AMP_MAP.CNF 'result' octet (Table A.9 ResType)."""
-    payload = bytes(frame.payload)
-    assert len(payload) >= 1, "CM_AMP_MAP.CNF payload missing the result octet"
-    return payload[0]
+    return frame.decode().result
 
 
 def _decode_req(frame, validate=False):
@@ -141,12 +141,8 @@ def _decode_req(frame, validate=False):
     minimum-length (60 byte) frame are link padding, not AMDATA, and are
     tolerated as such.
     """
-    payload = bytes(frame.payload)
-    assert len(payload) >= 2, (
-        f"CM_AMP_MAP.REQ payload too short for the AMLEN field: "
-        f"{len(payload)} bytes")
-    (amlen,) = struct.unpack("<H", payload[:2])
-    amdata = payload[2:]
+    req = frame.decode()
+    amlen, amdata = req.amlen, req.amdata
     if validate:
         assert amlen > 0, (
             "SUT CM_AMP_MAP.REQ declares AMLEN=0: an amplitude map with no "
@@ -250,6 +246,7 @@ async def _good_amp_map_exchange(ev):
         f"([V2G3-A09-112])")
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_001(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_001.
 
@@ -274,6 +271,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_001(conformance_ev, slac_impl):
                     expected=CNF_RESULT_SUCCESS)
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_002(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_002.
 
@@ -354,6 +352,7 @@ async def _observe_req_repetitions(ev, answer_result=None):
                             TT_MATCH_RESPONSE_WINDOW_S)
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_003(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_003.
 
@@ -371,6 +370,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_003(conformance_ev, slac_impl):
     await _observe_req_repetitions(ev)
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_004(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_004.
 
@@ -389,6 +389,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_004(conformance_ev, slac_impl):
     await _observe_req_repetitions(ev, answer_result=CNF_RESULT_INVALID)
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_005(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_005.
 
@@ -416,6 +417,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_005(conformance_ev, slac_impl):
                                 TT_MATCH_RESPONSE_WINDOW_S)
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_006(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_006.
 
@@ -444,6 +446,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_006(conformance_ev, slac_impl):
         _check_cnf_success(result, context=f"exchange {exchange}/2")
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_007(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_007.
 
@@ -472,6 +475,7 @@ async def test_tc_secc_cmn_vtb_cm_amp_map_007(conformance_ev, slac_impl):
         _check_cnf_success(result, context=f"CNF {i + 1}/3")
 
 
+@pics.requires_pics("cm_amp_map", True, "PIXIT_CMN_CMN_CmAmpMap")
 async def test_tc_secc_cmn_vtb_cm_amp_map_008(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmAmpMap_008.
 

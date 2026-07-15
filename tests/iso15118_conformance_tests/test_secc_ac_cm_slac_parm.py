@@ -353,82 +353,87 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_002(conformance_ev):
                     expected=5, tolerance=1.5)
     assert first is not None, f"expected 5% initial duty, got {ev.duty}"
 
-    # Send NO CM_SLAC_PARM.REQ at all; observe the SUT-driven fallbacks.
-    # Anchor each TT_EVSE_SLAC_init at the start of the corresponding 5%
-    # duty period (initial resp. the fallback resume).
-    prev_resume_t = first[1]
-    for cycle in (1, 2):
-        # E/F fallback #cycle: only within [TT_EVSE_SLAC_init_min,
-        # TT_EVSE_SLAC_init_max] = [20, 50] s after the 5% duty (re)started.
-        t_ef, t_ef_end = await _observe_step_ef(
-            ev, after_t=prev_resume_t,
-            appear_deadline=prev_resume_t + TT_EVSE_SLAC_INIT_MAX_S
-            + ATS_SLACK_S,
-            name=f"T_step_EF (5% fallback #{cycle})")
-        delay = t_ef - prev_resume_t
-        ev.record_value(
-            f"5%-fallback #{cycle} E/F after 5% start (TT_EVSE_SLAC_init)",
-            round(delay, 2), "s",
-            target_min=TT_EVSE_SLAC_INIT_MIN_S,
-            target_max=TT_EVSE_SLAC_INIT_MAX_S)
-        assert delay >= TT_EVSE_SLAC_INIT_MIN_S, (
-            f"fallback E/F #{cycle} started {delay:.2f}s after the 5% duty, "
-            f"before TT_EVSE_SLAC_init min ({TT_EVSE_SLAC_INIT_MIN_S:.0f}s): "
-            f"premature fallback ([V2G3-A09-11]/[V2G3-M06-07])")
+    # The whole fallback observation is a CP-only phase: the ATS keeps the
+    # SLAC-port catch-all armed throughout (a_SECC_EFDetection alts), so any
+    # A.9-set frame from the SUT while we watch the CP fails the TC. The
+    # background silence monitor mirrors that (raises at block exit).
+    with ev.link.silence_monitor():
+        # Send NO CM_SLAC_PARM.REQ at all; observe the SUT-driven fallbacks.
+        # Anchor each TT_EVSE_SLAC_init at the start of the corresponding 5%
+        # duty period (initial resp. the fallback resume).
+        prev_resume_t = first[1]
+        for cycle in (1, 2):
+            # E/F fallback #cycle: only within [TT_EVSE_SLAC_init_min,
+            # TT_EVSE_SLAC_init_max] = [20, 50] s after the 5% duty (re)started.
+            t_ef, t_ef_end = await _observe_step_ef(
+                ev, after_t=prev_resume_t,
+                appear_deadline=prev_resume_t + TT_EVSE_SLAC_INIT_MAX_S
+                + ATS_SLACK_S,
+                name=f"T_step_EF (5% fallback #{cycle})")
+            delay = t_ef - prev_resume_t
+            ev.record_value(
+                f"5%-fallback #{cycle} E/F after 5% start (TT_EVSE_SLAC_init)",
+                round(delay, 2), "s",
+                target_min=TT_EVSE_SLAC_INIT_MIN_S,
+                target_max=TT_EVSE_SLAC_INIT_MAX_S)
+            assert delay >= TT_EVSE_SLAC_INIT_MIN_S, (
+                f"fallback E/F #{cycle} started {delay:.2f}s after the 5% duty, "
+                f"before TT_EVSE_SLAC_init min ({TT_EVSE_SLAC_INIT_MIN_S:.0f}s): "
+                f"premature fallback ([V2G3-A09-11]/[V2G3-M06-07])")
 
-        # ... then back to the 5% duty, confirmed within par_T_conn_max_comm
-        # of the E/F end (f_SECC_confirmDutyCycle) -- completing fallback
-        # sequence #cycle and resetting TT_EVSE_SLAC_init.
-        _v5, t5, _ = await _wait_duty_period_after(
-            ev, 5.0, t_ef, t_ef_end + T_CONN_MAX_COMM_S + ATS_SLACK_S,
-            tol=1.5, what=f"5% duty resume after fallback #{cycle}")
-        prev_resume_t = t5
+            # ... then back to the 5% duty, confirmed within par_T_conn_max_comm
+            # of the E/F end (f_SECC_confirmDutyCycle) -- completing fallback
+            # sequence #cycle and resetting TT_EVSE_SLAC_init.
+            _v5, t5, _ = await _wait_duty_period_after(
+                ev, 5.0, t_ef, t_ef_end + T_CONN_MAX_COMM_S + ATS_SLACK_S,
+                tol=1.5, what=f"5% duty resume after fallback #{cycle}")
+            prev_resume_t = t5
 
-    # (c) One further TT_EVSE_SLAC_init window after the LAST retry, and only
-    # then the oscillator shutdown. Dwell the SUT's pinned 20 s + 2 s (strict
-    # -side anchoring, see SUT_SLAC_INIT_DWELL_S), then sample the duty across
-    # the following window (the ATS arms valid duty 100..100 there):
-    #   * duty 100 (X1) confirmed within par_T_conn_max_comm;
-    #   * a transitional CP E/F (duty 0) into X1 is tolerated (the ATS keeps
-    #     an a_SECC_EFDetection branch open in that window);
-    #   * ANY ~5% duty still present after the window opens = still
-    #     oscillating / matching restarted = the [V2G3-M06-07] deviation.
-    window_open = prev_resume_t + SUT_SLAC_INIT_DWELL_S
-    await asyncio.sleep(max(0.0, window_open - time.monotonic()))
+        # (c) One further TT_EVSE_SLAC_init window after the LAST retry, and only
+        # then the oscillator shutdown. Dwell the SUT's pinned 20 s + 2 s (strict
+        # -side anchoring, see SUT_SLAC_INIT_DWELL_S), then sample the duty across
+        # the following window (the ATS arms valid duty 100..100 there):
+        #   * duty 100 (X1) confirmed within par_T_conn_max_comm;
+        #   * a transitional CP E/F (duty 0) into X1 is tolerated (the ATS keeps
+        #     an a_SECC_EFDetection branch open in that window);
+        #   * ANY ~5% duty still present after the window opens = still
+        #     oscillating / matching restarted = the [V2G3-M06-07] deviation.
+        window_open = prev_resume_t + SUT_SLAC_INIT_DWELL_S
+        await asyncio.sleep(max(0.0, window_open - time.monotonic()))
 
-    # The 5% duty must also have persisted across the full (pinned)
-    # TT_EVSE_SLAC_init window after the last retry: the ATS keeps the
-    # 5%-only listener armed during its dwell, so an early shutdown or an
-    # early third E/F before the timer expiry is a FAIL as well.
-    resume2_end = next((t1 for (_v, t0, t1) in ev.duty_periods()
-                        if t0 == prev_resume_t), None)
-    if resume2_end is not None:
-        held = resume2_end - prev_resume_t
-        assert held >= TT_EVSE_SLAC_INIT_MIN_S, (
-            f"5% duty left after {held:.2f}s < TT_EVSE_SLAC_init min "
-            f"({TT_EVSE_SLAC_INIT_MIN_S:.0f}s) following the last fallback "
-            f"retry (timer not reset per [V2G3-M06-07])")
+        # The 5% duty must also have persisted across the full (pinned)
+        # TT_EVSE_SLAC_init window after the last retry: the ATS keeps the
+        # 5%-only listener armed during its dwell, so an early shutdown or an
+        # early third E/F before the timer expiry is a FAIL as well.
+        resume2_end = next((t1 for (_v, t0, t1) in ev.duty_periods()
+                            if t0 == prev_resume_t), None)
+        if resume2_end is not None:
+            held = resume2_end - prev_resume_t
+            assert held >= TT_EVSE_SLAC_INIT_MIN_S, (
+                f"5% duty left after {held:.2f}s < TT_EVSE_SLAC_init min "
+                f"({TT_EVSE_SLAC_INIT_MIN_S:.0f}s) following the last fallback "
+                f"retry (timer not reset per [V2G3-M06-07])")
 
-    try:
-        final_duty = await ev.wait_for_duty(
-            100.0, timeout_s=T_CONN_MAX_COMM_S + ATS_SLACK_S)
-    except TimeoutError:
-        final_duty = ev.duty
-    still_oscillating = [
-        (v, t0, t1) for (v, t0, t1) in ev.duty_periods()
-        if abs(v - 5.0) <= 1.5 and (t1 is None or t1 > window_open)]
-    ev.record_value("final CP duty after 2 fallback retries "
-                    "(oscillator shutdown = X1)",
-                    final_duty if final_duty is not None else 0.0, "%",
-                    expected=100, tolerance=1.5)
-    assert (final_duty is not None
-            and abs(final_duty - 100.0) <= 1.5
-            and not still_oscillating), (
-        f"[V2G3-M06-07] deviation: after C_sequ_retry = 2 fallback sequences "
-        f"and one further TT_EVSE_SLAC_init window the SUT shall go to state "
-        f"X1 (oscillator shutdown, duty 100%); observed duty {final_duty} "
-        f"with {len(still_oscillating)} 5%-duty period(s) present after the "
-        f"window opened (still oscillating / matching restarted)")
+        try:
+            final_duty = await ev.wait_for_duty(
+                100.0, timeout_s=T_CONN_MAX_COMM_S + ATS_SLACK_S)
+        except TimeoutError:
+            final_duty = ev.duty
+        still_oscillating = [
+            (v, t0, t1) for (v, t0, t1) in ev.duty_periods()
+            if abs(v - 5.0) <= 1.5 and (t1 is None or t1 > window_open)]
+        ev.record_value("final CP duty after 2 fallback retries "
+                        "(oscillator shutdown = X1)",
+                        final_duty if final_duty is not None else 0.0, "%",
+                        expected=100, tolerance=1.5)
+        assert (final_duty is not None
+                and abs(final_duty - 100.0) <= 1.5
+                and not still_oscillating), (
+            f"[V2G3-M06-07] deviation: after C_sequ_retry = 2 fallback sequences "
+            f"and one further TT_EVSE_SLAC_init window the SUT shall go to state "
+            f"X1 (oscillator shutdown, duty 100%); observed duty {final_duty} "
+            f"with {len(still_oscillating)} 5%-duty period(s) present after the "
+            f"window opened (still oscillating / matching restarted)")
 
 
 # ---------------------------------------------------------------------------

@@ -14,9 +14,11 @@
   --pass: #2e7d32;
   --fail: #c62828;
   --notrun: #757575;
+  --inconc: #b26a00;
   --pass-bg: #e8f3e9;
   --fail-bg: #fbe9e9;
   --notrun-bg: #eeeeee;
+  --inconc-bg: #fdf3e3;
   --code-bg: #f6f6f6;
 }
 
@@ -178,6 +180,7 @@ table.matrix .group-row th {
 .verdict-pass { color: #fff; background: var(--pass); }
 .verdict-fail { color: #fff; background: var(--fail); }
 .verdict-notrun { color: #fff; background: var(--notrun); }
+.verdict-inconc { color: #fff; background: var(--inconc); }
 
 td.cell-pass { background: var(--pass-bg); }
 td.cell-fail { background: var(--fail-bg); }

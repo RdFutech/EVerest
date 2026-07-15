@@ -212,3 +212,88 @@ def test_derive_nid_from_nmk():
     assert nid == derive_nid_from_nmk(nmk)
     # Security-level nibble (top 4 bits of last byte) is SIMPLE_CONNECT (0).
     assert (nid[6] >> 4) == Defs.NID_SECURITY_LEVEL_SIMPLE_CONNECT
+
+
+# ---------------------------------------------------------------------------
+# Standard-derived assertions (ISO 15118-3 A.9 / -5 Annex A/F), independent
+# of slac.hpp. The struct-size table above mirrors the C headers (useful, but
+# circular by construction — review finding H-7); the values below are
+# transcribed from the PDFs, so a header and the codec drifting together
+# away from the standard is caught here.
+# ---------------------------------------------------------------------------
+def test_a9_mmtype_set_matches_iso15118_3():
+    """The A.9 message set (base MMTYPEs) per ISO 15118-3 Table A.9 / the -5
+    DataStructure_SLAC MMTYPE enumeration — the exact scope of the ATS
+    pt_SLAC_Port catch-all."""
+    assert sm.A9_BASE_MMTYPES == {
+        0x6008,  # CM_SET_KEY
+        0x601C,  # CM_AMP_MAP
+        0x6048,  # CM_NW_STATS
+        0x6064,  # CM_SLAC_PARM
+        0x6068,  # CM_START_ATTEN_CHAR
+        0x606C,  # CM_ATTEN_CHAR
+        0x6074,  # CM_MNBC_SOUND
+        0x6078,  # CM_VALIDATE
+        0x607C,  # CM_SLAC_MATCH
+        0x6084,  # CM_ATTEN_PROFILE
+    }
+
+
+def test_mvf_lengths_and_match_sizes_match_standard():
+    """MVFLength values from ISO 15118-3 Table A.9 ('3E'H REQ / '56'H CNF)
+    and the resulting payload sizes (4 header bytes + MVF)."""
+    assert Defs.CM_SLAC_MATCH_REQ_MVF_LENGTH == 0x3E
+    assert Defs.CM_SLAC_MATCH_CNF_MVF_LENGTH == 0x56
+    assert CmSlacMatchReq.size() == 4 + 0x3E
+    assert CmSlacMatchCnf.size() == 4 + 0x56
+
+
+def test_ats_stimulus_constants_match_annex_a():
+    """-5 Annex A modulepars / -3 Table A.1 constants the Test System's own
+    stimulus timing is built from."""
+    assert Defs.TP_EV_BATCH_MSG_INTERVAL_MS == 30      # 0.03 s (Annex A)
+    assert Defs.TRANSMISSION_DELAY_MS == 250           # par_CMN_Transmission_Delay
+    assert Defs.TT_LINK_STATUS_RESPONSE_MS == 5000     # par_TT_link_status_response
+    assert Defs.C_EV_START_ATTEN_CHAR_INDS == 3        # C_EV_start_atten_char_inds
+    assert Defs.C_EV_MATCH_RETRY == 2                  # C_EV_match_retry
+    assert Defs.CM_SLAC_PARM_CNF_NUM_SOUNDS == 10      # C_EV_match_MNBC
+    assert Defs.C_EVSE_MATCH_PARALLEL == 5             # [V2G3-M09-01]
+    assert Defs.TP_EV_VALD_STATE_DURATION_MS == 300    # par_TP_EV_vald_state_duration
+    assert Defs.TP_EV_VALD_TOGGLE_MS == 2000           # par_TP_EV_vald_toggle
+    assert Defs.TT_EVSE_MATCH_SESSION_MS == 10000      # TT_EVSE_match_session
+    assert Defs.TT_MATCH_RESPONSE_MS == 200            # TT_match_response
+
+
+def test_cm_nw_stats_codec_matches_annex_f():
+    """-5 Annex F CM_NW_STATS records: empty REQ; CNF = NumStas(1) +
+    NumStas x {mac(6), avgPHYDR_tx(1), avgPHYDR_rx(1)}, list omitted when
+    NumStas == 0 (template md_CMN_CMN_CmNwStatsCnf_002)."""
+    assert sm.CmNwStatsReq.MMTYPE == 0x6048
+    assert sm.CmNwStatsCnf.MMTYPE == 0x6049
+    assert sm.CmNwStatsReq().pack() == b""
+    sta_mac = bytes.fromhex("00b052000001")
+    packed = sm.CmNwStatsCnf(stations=[(sta_mac, 10, 11)]).pack()
+    assert packed == b"\x01" + sta_mac + b"\x0a\x0b"
+    # Link-layer padding after the declared list is tolerated on unpack.
+    rt = sm.CmNwStatsCnf.unpack(packed + b"\x00" * 20)
+    assert rt.num_stas == 1
+    assert rt.stations == [(sta_mac, 10, 11)]
+    empty = sm.CmNwStatsCnf.unpack(b"\x00" + b"\x00" * 40)
+    assert empty.num_stas == 0 and not empty.stations
+    assert sm.MESSAGE_BY_MMTYPE[sm.CmNwStatsCnf.MMTYPE] is sm.CmNwStatsCnf
+
+
+def test_cm_amp_map_codec_matches_annex_f():
+    """CM_AMP_MAP records (Table A.9 / Annex F): REQ = AMLEN(2, LE, entry
+    count) + AMDATA(ceil(amlen/2) octets); template Req_001 carries
+    amlen '0395'H = 917 entries in 459 octets. CNF = one result octet."""
+    req = sm.CmAmpMapReq(amlen=0x0395, amdata=b"\x00" * 459)
+    packed = req.pack()
+    assert packed[:2] == b"\x95\x03"
+    assert len(packed) == 2 + 459
+    rt = sm.CmAmpMapReq.unpack(packed)
+    assert rt.amlen == 917 and len(rt.amdata) == 459
+    # amlen defaults to two entries per AMDATA octet.
+    assert sm.CmAmpMapReq(amdata=b"\x00" * 459).amlen == 918
+    assert sm.CmAmpMapCnf(result=0x00).pack() == b"\x00"
+    assert sm.MESSAGE_BY_MMTYPE[sm.CmAmpMapReq.MMTYPE] is sm.CmAmpMapReq

@@ -88,6 +88,20 @@ def pics_for(slac_impl: str) -> dict:
     return SUT_PICS_BY_VARIANT[slac_impl]
 
 
+def requires_pics(key: str, needed, annex_b: str = ""):
+    """Collection-time Annex B gate (marker form of skip_unless_pics).
+
+    Attach to a TC whose §8.3/Annex B selection depends on a PICS/PIXIT
+    entry; conftest's pytest_collection_modifyitems turns it into a
+    collection-time skip for every SLAC variant whose declared record does
+    not match — fixture setup (the ~20 s EVerest boot) never runs for N/A
+    variants. Keep the in-body skip_unless_pics call as the authoritative
+    runtime gate (belt and braces; it also produces the same message if the
+    marker is ever dropped). Stack several decorators for multi-condition
+    selections (e.g. CmValidate_011/012)."""
+    return pytest.mark.requires_pics(key, needed, annex_b)
+
+
 def skip_unless_pics(slac_impl: str, key: str, needed, annex_b: str = ""):
     """Runtime Annex B gate: N/A-skip unless the variant's declared
     PICS/PIXIT entry equals ``needed``. ``annex_b`` cites the selection
@@ -145,6 +159,16 @@ SUT_TT_EVSE_SLAC_INIT_MS = 20000
 # declared resolution of 5 dB gives honest headroom without inventing an
 # upper limit the standard does not have.
 SECC_ATTENUATION_DEVIATION_DB = 5
+
+# par_testSystem_plc_node_mac: the MAC of the Test System's OWN PLC node.
+# f_SECC_CMN_TB_VTB_PLCLinkStatus_008 sends CM_NW_STATS.REQ "to
+# par_testSystem_plc_node_mac" to enumerate the stations sharing the tester
+# node's logical network — the -5 observable for "the SUT's node has left".
+# On this rig it is cb_tandem_sim's EV-side virtual modem
+# (plc_modem.hpp ev_modem_mac); with real PLC chips in the loop it is the
+# real EV-side modem's MAC. The observation model is identical either way —
+# wire-level, no MQTT.
+TEST_SYSTEM_PLC_NODE_MAC = bytes.fromhex("00b052000002")
 
 
 # ---------------------------------------------------------------------------

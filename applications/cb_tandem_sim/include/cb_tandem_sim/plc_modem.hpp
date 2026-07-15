@@ -39,6 +39,11 @@ struct plc_modem_config {
  *     forwarded: OP_ATTR.REQ (modem vendor probe) -> OP_ATTR.CNF, LINK_STATUS.REQ -> LINK_STATUS.CNF.
  *     The reported link status models the real HPGP logical network: the link is UP exactly when
  *     both sides' modems have been programmed with the same NMK, DOWN otherwise.
+ *   - CM_NW_STATS.REQ is answered locally per side and NOT forwarded: the CNF lists the stations
+ *     currently sharing this side's logical network (the peer side's modem MAC when both NMKs match
+ *     and the CP coupling is closed, else an empty list). This is the ISO 15118-5 observable for
+ *     "the SUT's node has left the logical network" (f_SECC_CMN_TB_VTB_PLCLinkStatus_008 queries the
+ *     Test System's own PLC node) and works identically with real PLC chips -- no MQTT involved.
  * Everything else is forwarded transparently.
  */
 class plc_modem : public everest::lib::io::event::fd_event_register_interface {
@@ -91,6 +96,11 @@ private:
     // Returns true if the frame was consumed and must not be forwarded.
     bool try_handle_vendor_mme(buffer_t const& data, everest::lib::io::tun_tap::tap_client& reply_tap,
                                mac_t const& modem_mac, const char* side);
+    // Answer CM_NW_STATS.REQ locally: report the stations sharing this side's logical network
+    // (`peer_modem_mac` iff the NMKs match and the CP coupling is closed). Never forwarded.
+    // Returns true if the frame was consumed.
+    bool try_handle_nw_stats_req(buffer_t const& data, everest::lib::io::tun_tap::tap_client& reply_tap,
+                                 mac_t const& modem_mac, mac_t const& peer_modem_mac, const char* side);
     // If the frame is a CM_MNBC_SOUND.IND, synthesize a CM_ATTEN_PROFILE.IND towards the EVSE host.
     void maybe_inject_atten_profile(buffer_t const& data);
 
@@ -98,6 +108,9 @@ private:
     bool link_up() const;
 
     buffer_t build_set_key_cnf(buffer_t const& req, mac_t const& src_modem_mac) const;
+    // CNF payload: numStas(1) + numStas x {mac(6), avgPHYDR_tx(1), avgPHYDR_rx(1)}; `member`
+    // may be nullptr for the empty "node has left" answer (numStas = 0, list omitted).
+    buffer_t build_nw_stats_cnf(buffer_t const& req, mac_t const& src_modem_mac, mac_t const* member) const;
     buffer_t build_atten_profile(mac_t const& pev_mac) const;
     buffer_t build_op_attr_cnf(buffer_t const& req, mac_t const& src_modem_mac) const;
     buffer_t build_link_status_cnf(buffer_t const& req, mac_t const& src_modem_mac) const;

@@ -108,11 +108,17 @@ async def _step1_exchange(ev, expected_result, session=None):
     """CM_VALIDATE.REQ (step 1, pilotTimer '00'H) exchange per the ATS
     procedure (initial REQ + C_EV_match_retry retries, each with a
     TT_match_response + 0.25 s window; exhaustion == matching FAILED), then
-    the full step-1 CNF template check. Returns the CNF."""
+    the full step-1 CNF template check. When the TC expects 'ready' (0x01),
+    a notReady (0x00) answer is re-polled after 0.5 s per
+    f_checkResultFieldStep1 (bounded) before the assert. Returns the CNF."""
+    re_polls = (3 if expected_result == Defs.CM_VALIDATE_REQ_RESULT_READY
+                else 0)
     if session is not None:
-        cnf, latency = await session.cm_validate(timer=0x00)
+        cnf, latency = await session.cm_validate(timer=0x00,
+                                                 re_poll_not_ready=re_polls)
     else:
-        cnf, latency = await ev.cm_validate(timer=0x00)
+        cnf, latency = await ev.cm_validate(timer=0x00,
+                                            re_poll_not_ready=re_polls)
     ev.record_measurement("CM_VALIDATE.CNF (step 1) response time", latency,
                           "TT_match_response")
     _assert_step1_cnf_template(ev, cnf, expected_result)
@@ -199,6 +205,7 @@ async def _atten_char_precondition(ev):
         await ev.good_case(up_to="atten_char", run_id=RUN_ID)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_001(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_001.
 
@@ -226,6 +233,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_001(conformance_ev, slac_impl):
     await _step2_success(ev)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_002(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_002.
 
@@ -253,6 +261,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_002(conformance_ev, slac_impl):
                                label="step-1 repetition")
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_003(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_003.
 
@@ -279,6 +288,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_003(conformance_ev, slac_impl):
     await _step2_toggles_expect_no_cnf(ev)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_004(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_004.
 
@@ -325,6 +335,7 @@ async def _step2_result_byte_terminates(ev, result_byte):
     await asyncio.to_thread(ev.link.expect_silence, SEQUENCE_WINDOW_S)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_005(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_005.
 
@@ -344,6 +355,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_005(conformance_ev, slac_impl):
     await _step2_result_byte_terminates(ev, Defs.CM_VALIDATE_RESULT_NOT_READY)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_006(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_006.
 
@@ -363,6 +375,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_006(conformance_ev, slac_impl):
     await _step2_result_byte_terminates(ev, Defs.CM_VALIDATE_RESULT_SUCCESS)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_007(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_007.
 
@@ -383,6 +396,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_007(conformance_ev, slac_impl):
                                         Defs.CM_VALIDATE_REQ_RESULT_FAILURE)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_008(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_008.
 
@@ -409,6 +423,7 @@ _INSTANCE2_MAC = bytes([0x02, 0x00, 0x5E, 0x00, 0x00, 0x29])
 _INSTANCE2_RUN_ID = bytes([0x91, 0x82, 0x73, 0x64, 0x55, 0x46, 0x37, 0x28])
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_009(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_009.
 
@@ -474,6 +489,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_009(conformance_ev, slac_impl):
     assert cnf_step2 is not None
 
 
+@pics.requires_pics("cm_validate", "none_", ANNEX_B_NONE)
 async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_010.
 
@@ -500,6 +516,9 @@ async def test_tc_secc_cmn_vtb_cm_validate_010(conformance_ev, slac_impl):
     await _step1_exchange(ev, Defs.CM_VALIDATE_REQ_RESULT_FAILURE)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_ARCH)
+@pics.requires_pics("architecture_validation_not_required",
+                    True, ANNEX_B_ARCH)
 async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_011.
 
@@ -531,6 +550,9 @@ async def test_tc_secc_cmn_vtb_cm_validate_011(conformance_ev, slac_impl):
     await _step2_success(ev)
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_ARCH)
+@pics.requires_pics("architecture_validation_not_required",
+                    True, ANNEX_B_ARCH)
 async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_012.
 
@@ -568,6 +590,7 @@ async def test_tc_secc_cmn_vtb_cm_validate_012(conformance_ev, slac_impl):
         "(HPGP NID derivation)")
 
 
+@pics.requires_pics("cm_validate", "cmValidate", ANNEX_B_CMVALIDATE)
 async def test_tc_secc_cmn_vtb_cm_validate_013(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmValidate_013.
 

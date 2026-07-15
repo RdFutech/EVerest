@@ -90,6 +90,9 @@ class Defs:
     TP_EV_VALD_STATE_DURATION_MS = 300   # par_TP_EV_vald_state_duration
     TP_EV_VALD_TOGGLE_MS = 2000          # par_TP_EV_vald_toggle
     TT_EVSE_VALD_TOGGLE_MS = 3500        # TT_EVSE_vald_toggle
+    # par_TT_link_status_response := 5.0 (-5 Annex A): acceptance window for
+    # the CM_NW_STATS.CNF from the Test System's own PLC node.
+    TT_LINK_STATUS_RESPONSE_MS = 5000
 
     # base MMTYPEs (category STA<->STA, 0x6xxx)
     MMTYPE_CM_SET_KEY = 0x6008
@@ -417,6 +420,115 @@ class CmSlacMatchCnf(PackedMessage):
     DEFAULTS = {"mvf_length": Defs.CM_SLAC_MATCH_CNF_MVF_LENGTH}
 
 
+class CmAmpMapReq(PackedMessage):
+    """CM_AMP_MAP.REQ (ISO 15118-3 Table A.9 / -5 Annex F CM_AMP_MAP_REQ):
+    AMLEN (uint16 LE: the number of 4-bit amplitude-map entries) + AMDATA
+    (ceil(amlen/2) packed octets, two entries per octet). Variable-length,
+    so pack/unpack are custom. ``amdata`` holds the raw packed octets;
+    ``amlen`` defaults to two entries per amdata octet and is overridable
+    for negative stimuli (e.g. Annex F Req_003: amlen='0000'H with the full
+    valid AMDATA)."""
+    MMTYPE = mmtype(Defs.MMTYPE_CM_AMP_MAP, Defs.MMTYPE_MODE_REQ)
+    _LAYOUT = [("amlen", "H")]   # + variable AMDATA, see pack/unpack
+
+    def __init__(self, amlen=None, amdata=b""):
+        self.amdata = bytes(amdata)
+        self.amlen = (len(self.amdata) * 2) if amlen is None else amlen
+
+    def pack(self) -> bytes:
+        return struct.pack("<H", self.amlen & 0xFFFF) + self.amdata
+
+    @classmethod
+    def unpack(cls, data: bytes):
+        if len(data) < 2:
+            raise ValueError(
+                f"CmAmpMapReq: need at least 2 bytes, got {len(data)}")
+        (amlen,) = struct.unpack("<H", data[:2])
+        obj = cls.__new__(cls)
+        obj.amlen = amlen
+        # Keep everything after AMLEN: link-layer padding beyond the declared
+        # map is the caller's business to validate (see the CmAmpMap TCs).
+        obj.amdata = bytes(data[2:])
+        return obj
+
+    def __repr__(self):
+        return (f"CmAmpMapReq(amlen={self.amlen}, "
+                f"amdata={len(self.amdata)}B)")
+
+
+class CmAmpMapCnf(PackedMessage):
+    """CM_AMP_MAP.CNF: a single result octet (Table A.9 ResType: '00'H
+    success, '01'H failure)."""
+    MMTYPE = mmtype(Defs.MMTYPE_CM_AMP_MAP, Defs.MMTYPE_MODE_CNF)
+    _LAYOUT = [("result", "B")]
+
+
+class CmNwStatsReq(PackedMessage):
+    """CM_NW_STATS.REQ — empty payload (-5 Annex F ``type record
+    CM_NW_STATS_REQ{}`` / template md_CMN_CMN_CmNwStatsReq_001).
+
+    The ATS sends it to the Test System's OWN PLC node
+    (``par_testSystem_plc_node_mac``) to enumerate the stations currently
+    sharing that node's logical network — the -5 observable for "the SUT's
+    node has left the logical network" (f_SECC_CMN_TB_VTB_PLCLinkStatus_008).
+    """
+    MMTYPE = mmtype(Defs.MMTYPE_CM_NW_STATS, Defs.MMTYPE_MODE_REQ)
+    _LAYOUT = []
+
+
+class CmNwStatsCnf(PackedMessage):
+    """CM_NW_STATS.CNF (-5 Annex F ``CM_NW_STATS_CNF``):
+    ``numStas`` (1 byte) + optional list of 1..8 station records, each
+    ``{macAddress(6), avgPHYDR_tx(1), avgPHYDR_rx(1)}``. The list is omitted
+    when numStas == 0 (template md_CMN_CMN_CmNwStatsCnf_002 = "the SUT's node
+    has left the logical network"; _001 with numStas/list present = "was
+    detected"). Variable-length, so pack/unpack are custom.
+
+    ``stations`` is a list of (mac: bytes, avg_phydr_tx: int,
+    avg_phydr_rx: int) tuples.
+    """
+    MMTYPE = mmtype(Defs.MMTYPE_CM_NW_STATS, Defs.MMTYPE_MODE_CNF)
+    _LAYOUT = [("num_stas", "B")]   # + variable station list, see pack/unpack
+
+    def __init__(self, num_stas=None, stations=()):
+        self.stations = [(bytes(mac), int(tx), int(rx))
+                         for mac, tx, rx in stations]
+        # num_stas normally follows the list; overridable for negative tests.
+        self.num_stas = len(self.stations) if num_stas is None else num_stas
+
+    def pack(self) -> bytes:
+        out = struct.pack("<B", self.num_stas & 0xFF)
+        for mac, tx, rx in self.stations:
+            out += (bytes(mac).ljust(6, b"\x00")[:6]
+                    + struct.pack("<BB", tx & 0xFF, rx & 0xFF))
+        return out
+
+    @classmethod
+    def unpack(cls, data: bytes):
+        if len(data) < 1:
+            raise ValueError("CmNwStatsCnf: need at least 1 byte")
+        num = data[0]
+        stations = []
+        offset = 1
+        for _ in range(num):
+            if offset + 8 > len(data):
+                raise ValueError(
+                    f"CmNwStatsCnf: numStas={num} but payload truncated "
+                    f"({len(data)} bytes)")
+            stations.append((data[offset:offset + 6],
+                             data[offset + 6], data[offset + 7]))
+            offset += 8
+        obj = cls.__new__(cls)
+        obj.num_stas = num
+        obj.stations = stations
+        return obj
+
+    def __repr__(self):
+        stas = ", ".join(f"{m.hex()}(tx={tx},rx={rx})"
+                         for m, tx, rx in self.stations)
+        return f"CmNwStatsCnf(num_stas={self.num_stas}, stations=[{stas}])"
+
+
 class CmValidateReq(PackedMessage):
     MMTYPE = mmtype(Defs.MMTYPE_CM_VALIDATE, Defs.MMTYPE_MODE_REQ)
     _LAYOUT = [
@@ -448,6 +560,8 @@ MESSAGE_BY_MMTYPE = {
         CmAttenProfileInd,
         CmSlacMatchReq, CmSlacMatchCnf,
         CmValidateReq, CmValidateCnf,
+        CmNwStatsReq, CmNwStatsCnf,
+        CmAmpMapReq, CmAmpMapCnf,
     ]
 }
 

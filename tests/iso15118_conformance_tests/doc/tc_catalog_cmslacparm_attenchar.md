@@ -5,6 +5,12 @@ Description tables live in §8.3 (printed pp.62-79); the formal TTCN-3-style
 specifications are in Annex C.1.1 (CmSlacParm) and C.1.2
 (AttenuationCharacterization), printed pp.186-197.
 
+The CMN TCs run per SLAC variant (`EvseSlac` / `EvseSlacNeo`, conftest `SLAC_IMPLS`)
+against the DC config; the AC-specific TCs run in `test_secc_ac_cm_slac_parm.py`
+against the dedicated AC SUT config (`config-test-conformance-ac.yaml`; the dc100 TC
+re-homes to `config-test-conformance-ac-dc100.yaml`). Strict-review findings and
+deviations from the published -5 text are recorded in `doc/review_vs_iso15118_5.md`.
+
 Notes that apply throughout:
 
 - Every TC runs `on SECC_Tester system SystemSECC` with Config Id `CF_05_001`.
@@ -23,8 +29,10 @@ Notes that apply throughout:
 - Timer values (harness `Defs`, cross-checked against -3): `TT_match_response =
   200 ms`, `TT_match_sequence = 400 ms`, `TT_EV_atten_results = 1200 ms`,
   `TT_EVSE_match_MNBC = 600 ms`, `TT_EVSE_match_session = 10000 ms`,
-  `TT_EVSE_SLAC_init = 40000 ms`, `TT_match_join = 12000 ms`, `T_step_EF =
-  4000 ms`; counters `C_EV_START_ATTEN_CHAR_INDS = 3`, `C_EV_match_retry = 2`,
+  `TT_EVSE_SLAC_init = [20000, 50000] ms` (the SUT pins `slac_init_timeout_ms`
+  to the 20000 ms minimum in every conformance config, mirrored by
+  `pics.SUT_TT_EVSE_SLAC_INIT_MS`), `TT_match_join = 12000 ms`, `T_step_EF =
+  4000-8000 ms`; counters `C_EV_START_ATTEN_CHAR_INDS = 3`, `C_EV_match_retry = 2`,
   `num_sounds = 10`, attenuation-group list length `= 58`.
 - Rig recap (for SIL feasibility): scripted python EV on a virtual PLC wire with
   full field-level control of every SLAC message (`slac_parm`,
@@ -75,21 +83,21 @@ Notes that apply throughout:
 - **Source**: Table 36, §8.3.1.1 (+ Annex C.1.1)
 - **Objective**: "Test System executes GoodCase procedure and indicates the initial CP State B transition. Test System then waits until the TT_EVSE_SLAC_init timer (maximum value) has expired before sending the CM_SLAC_PARM.REQ message with a valid runID and all additional valid parameters. Test System then checks that no CM_SLAC_PARM.CNF message is sent by the SUT until the TT_match_response timer has expired."
 - **Precondition**: `f_SECC_CMN_PR_StateB_001` — CP State B.
-- **Stimulus/steps**: 1) Plug in, CP State B. 2) Wait until `TT_EVSE_SLAC_init` (max value, 40000 ms) has expired. 3) Send a valid `CM_SLAC_PARM.REQ`. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_002(v_HAL_61851_Listener, omit, false)` — the `omit` (no invalid header override) + `false` argument distinguishes this from the invalid-header variants _005/_006 (TB body not extracted).
+- **Stimulus/steps**: 1) Plug in, CP State B. 2) Wait until `TT_EVSE_SLAC_init` has expired (ATS dwell: the 50 s maximum; this rig dwells the SUT's pinned 20 s + 2 s, see SIL note). 3) Send a valid `CM_SLAC_PARM.REQ`. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_002(v_HAL_61851_Listener, omit, false)` — the `omit` (no invalid header override) + `false` argument distinguishes this from the invalid-header variants _005/_006 (TB body not extracted).
 - **Expected**: NO `CM_SLAC_PARM.CNF` from the SUT until `TT_match_response` has expired (i.e. SECC has abandoned SLAC after slac-init timeout and does not answer).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `plug_in(B)`, `asyncio.sleep(40 s+)`, `slac_parm(wait=False)`, then `expect_none(CM_SLAC_PARM.CNF, TT_match_response+margin)`. Only cost is the 40 s dwell; assumes the SUT actually enforces a `TT_EVSE_SLAC_init` abandonment.
-- **Status**: TODO
+- **SIL feasibility**: RUN — the init window is dwelt as the SUT's pinned `slac_init_timeout_ms` (20 s, the -3 minimum) + 2 s instead of the ATS's 50 s (documented strict-side deviation: the SUT timer HAS expired when the valid REQ is sent). The whole dwell and the post-REQ TT_match_response (+0.25 s) window are actively watched with the Annex E catch-all (`expect_silence`: ANY A.9 frame fails), no blind sleeping.
+- **Status**: IMPLEMENTED (`test_secc_cm_slac_parm.py`)
 
 ## TC_SECC_CMN_VTB_CmSlacParm_005
 - **Source**: Table 37, §8.3.1.1 (+ Annex C.1.1)
 - **Objective**: "Test System executes GoodCase procedure and indicates the initial CP State B transition. Test System then waits until the TT_EVSE_SLAC_init timer (maximum value) has expired before sending the CM_SLAC_PARM.REQ message with a valid runID and all additional valid parameters. Furthermore an additional CM_SLAC_PARM.REQ message with an invalid 'applicationType' equals to 'FF'H was sent before timeout was triggered. Test System then checks that no CM_SLAC_PARM.CNF message is sent by the SUT until the TT_match_response timer has expired."
 - **Precondition**: `f_SECC_CMN_PR_StateB_001` — CP State B.
-- **Stimulus/steps**: 1) Plug in, CP State B. 2) Wait for `TT_EVSE_SLAC_init` (max, 40000 ms) to expire. 3) Send a valid `CM_SLAC_PARM.REQ`. 4) Send an additional `CM_SLAC_PARM.REQ` with **invalid `applicationType = 0xFF`** before the timeout is triggered. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_002(v_HAL_61851_Listener, m_CMN_CMN_SlacPayloadHeaderInvalid_001(), true)` — `SlacPayloadHeaderInvalid_001` = header with `applicationType = 0xFF`.
+- **Stimulus/steps**: 1) Plug in, CP State B. 2) Send the additional `CM_SLAC_PARM.REQ` with **invalid `applicationType = 0xFF`** at the START of the init window (the ATS sends it right after starting tc_TT_EVSE_SLAC_init, same runID as the later valid REQ). 3) Wait for `TT_EVSE_SLAC_init` to expire (rig: pinned 20 s + 2 s). 4) Send the valid `CM_SLAC_PARM.REQ`. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_002(v_HAL_61851_Listener, m_CMN_CMN_SlacPayloadHeaderInvalid_001(), true)` — `SlacPayloadHeaderInvalid_001` = header with `applicationType = 0xFF`.
 - **Expected**: NO `CM_SLAC_PARM.CNF` until `TT_match_response` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `slac_parm(application_type=0xFF)` override drives the invalid header; same 40 s dwell + `expect_none` pattern as _004.
-- **Status**: TODO
+- **SIL feasibility**: RUN — `slac_parm(application_type=0xFF)` override drives the invalid header; same watched dwell (pinned 20 s + 2 s) + strict silence windows as _004.
+- **Status**: IMPLEMENTED (`test_secc_cm_slac_parm.py`)
 
 ## TC_SECC_CMN_VTB_CmSlacParm_006
 - **Source**: Table 38, §8.3.1.1 (+ Annex C.1.1)
@@ -98,8 +106,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: as _005 but the additional `CM_SLAC_PARM.REQ` carries **invalid `securityType = 0xFF`**. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_002(v_HAL_61851_Listener, m_CMN_CMN_SlacPayloadHeaderInvalid_002(), true)` — `SlacPayloadHeaderInvalid_002` = header with `securityType = 0xFF`.
 - **Expected**: NO `CM_SLAC_PARM.CNF` until `TT_match_response` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `slac_parm(security_type=0xFF)` override; same pattern as _004/_005.
-- **Status**: TODO
+- **SIL feasibility**: RUN — `slac_parm(security_type=0xFF)` override; same pattern as _004/_005.
+- **Status**: IMPLEMENTED (`test_secc_cm_slac_parm.py`)
 
 ## TC_SECC_CMN_VTB_CmSlacParm_007
 - **Source**: Table 39, §8.3.1.1 (+ Annex C.1.1)
@@ -108,8 +116,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: 1) Plug in, CP State B. 2) Go back to **CP State A** (disconnect). 3) Send a valid `CM_SLAC_PARM.REQ`. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_003(v_HAL_61851_Listener)` (TB body not extracted).
 - **Expected**: NO `CM_SLAC_PARM.CNF` until `TT_match_response` has expired (session torn down by CP A).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `plug_in(B)`, `set_cp_state("A")`, `slac_parm(wait=False)`, `expect_none`. CP A is a supported state.
-- **Status**: TODO
+- **SIL feasibility**: RUN — 1 s in State B, then CP State A and the REQ IMMEDIATELY (the A-to-REQ race is the point; no settle, no drain); the TT_match_response (+0.25 s) window is watched with the strict catch-all.
+- **Status**: IMPLEMENTED (`test_secc_cm_slac_parm.py`)
 
 ## TC_SECC_CMN_VTB_CmSlacParm_008
 - **Source**: Table 40, §8.3.1.1 (+ Annex C.1.1)
@@ -118,8 +126,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: 1) Stay in CP State A for `par_SECC_waitForPlugin` (SUT sleeps). 2) Indicate CP State B transition (plug-in wakeup). 3) Send `CM_SLAC_PARM.REQ` (valid) while `par_T_conn_max_comm` runs. 4) Wait for CNF. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_004()` (TB body not extracted).
 - **Expected**: `CM_SLAC_PARM.CNF` with current `run_id`, EV MAC and valid params sent after wakeup-by-plug-in.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none. Uses PIXIT-like params `par_SECC_waitForPlugin`, `par_T_conn_max_comm`.
-- **SIL feasibility**: NEEDS-sleep/wake-support — requires the SUT to implement `par_SECC_waitForPlugin` sleep-in-CP-A and wake-on-plug-in behaviour, and a way to observe that it slept then answered. Rig can hold CP A and re-plug, but sleep/wake is not an existing primitive.
-- **Status**: TODO
+- **SIL feasibility**: RUN with a documented rig deviation — this SUT has no sleep mode (a re-plug is a normal CP State B entry), so the `par_SECC_waitForPlugin` (600 s) dwell is shortened to 5 s; the "SUT asleep" precondition cannot be established, but the wakeup behavior itself is asserted exactly: f_SECC_CMN_TB_VTB_CmSlacParm_004 — REQ probe loop for as long as `par_T_conn_max_comm` (8 s) runs, hard FAIL if no valid CNF within the bound, no white-box readiness gating.
+- **Status**: IMPLEMENTED (`test_secc_cm_slac_parm.py`)
 
 ## TC_SECC_CMN_VTB_CmSlacParm_009
 - **Source**: Table 41, §8.3.1.1 (+ Annex C.1.1)
@@ -128,8 +136,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: as _008 but after wakeup the TS **waits for a 5 % duty cycle** (within `par_T_conn_max_comm`) before sending a single valid `CM_SLAC_PARM.REQ`. Annex body: `f_SECC_CMN_TB_VTB_CmSlacParm_005(v_HAL_61851_Listener)` (TB body not extracted).
 - **Expected**: `CM_SLAC_PARM.CNF` with current `run_id`, EV MAC and valid params after wakeup-by-plug-in.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none. Params `par_SECC_waitForPlugin`, `par_T_conn_max_comm`.
-- **SIL feasibility**: NEEDS-sleep/wake-support + duty-cycle-detection — combines _008's sleep/wake gap with an explicit "wait for 5 % duty" gate that the rig does not currently expose as a wait primitive (it only samples duty in `plug_in`).
-- **Status**: TODO
+- **SIL feasibility**: RUN with the same documented dwell deviation as _008. f_SECC_CMN_TB_VTB_CmSlacParm_005 asserted exactly: the 5 % duty must be detected within `par_T_conn_max_comm` (8 s) as a hard FAIL bound (`wait_for_duty`), then exactly ONE `CM_SLAC_PARM.REQ` (no retries) answered within TT_match_response.
+- **Status**: IMPLEMENTED (`test_secc_cm_slac_parm.py`)
 
 ## §8.3.1.2 AC specific test cases
 
@@ -140,8 +148,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: 1) Plug in, CP State B. 2) Wait for 5 % duty cycle. 3) Execute a successful EIM process (identification after plug-in). 4) Observe SUT toggling CP State to **E or F for `T_step_EF` (4000 ms)** and returning a **nominal duty cycle**. 5) Run the full GoodCase SLAC chain. Annex body chains: `f_SECC_AC_TB_VTB_CmSlacParm_001` -> `CmSlacParm_001` -> `AttenuationCharacterization_001` -> (if `PIXIT_SECC_CMN_CmValidate == cmValidate`) `CmValidate_001` -> `CmSlacMatch_001` -> start `tc_TT_match_join(par_TT_match_join)` + `CmSetKey_001` -> `PLCLinkStatus_001` (TB bodies not extracted).
 - **Expected**: nominal duty cycle detected after CP E/F for `T_step_EF`; then a complete successful SLAC (PARM/AttenChar/[Validate]/Match/SetKey/link-up).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS `PICS_CMN_CMN_ChargingMode := aC`, `PICS_CMN_CMN_IdentificationMode := eIM`, `PICS_SECC_CMN_EIMDone := afterPlugin`; PIXIT `PIXIT_SECC_AC_InitialDutyCyle := dc5`.
-- **SIL feasibility**: NEEDS-CP-E/F-observation + nominal-duty-detection + EIM-hook — the checker verifies the *SUT* drives CP to E/F for `T_step_EF` and then a nominal PWM (AC HLC restart); rig can set its own CP but has no primitive to observe the SUT's CP E/F transition, nominal-duty detection, or drive an AC EIM authorization. Also this config is DC in the repo (`config-test-conformance-dc.yaml`); an AC HLC config is required.
-- **Status**: TODO
+- **SIL feasibility**: RUN — `test_secc_ac_cm_slac_parm.py` against `config-test-conformance-ac.yaml` (dc5; EIM afterPlugin via DummyTokenProvider). The SUT-driven CP is observed via the EV-side board-support duty stream; T_step_EF asserted at exactly [4.0, 8.0] s, nominal range 10..96 %. **XFAIL strict=True — genuine SUT deviation from [V2G3-M06-05]/[V2G3-M06-08]**: after the successful EIM the SUT keeps the 5 % duty running instead of stepping CP E/F for T_step_EF and falling back to a nominal duty (verified with both `ac_enforce_hlc` settings).
+- **Status**: IMPLEMENTED (xfail strict, genuine SUT deviation)
 
 ## TC_SECC_AC_VTB_CmSlacParm_002
 - **Source**: Table 43, §8.3.1.2 (+ Annex C.1.1)
@@ -150,8 +158,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: 1) Plug in, CP State B. 2) Send NO `CM_SLAC_PARM.REQ`; let `TT_EVSE_SLAC_init` expire. 3) Count 5 %-duty fallback sequences the SUT emits, each preceded by CP E/F for `T_step_EF`. 4) Confirm the fallback is limited to **2 retries** and that after the limit the SUT performs an **oscillator shutdown**. Annex body: `f_SECC_AC_TB_VTB_CmSlacParm_002(v_HAL_61851_Listener)` (TB body not extracted).
 - **Expected**: 5 % duty detected after each CP E/F/`T_step_EF`; number of fallback sequences `= 2`; oscillator shutdown after the limit.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS `PICS_CMN_CMN_ChargingMode := aC`, `PICS_CMN_CMN_IdentificationMode := eIM`; PIXIT `PIXIT_SECC_AC_InitialDutyCyle := dc5`.
-- **SIL feasibility**: NEEDS-CP-E/F-observation + fallback-sequence-counting + oscillator-shutdown-detection — none of these SUT-side AC fallback observables exist in the rig, and requires an AC HLC config.
-- **Status**: TODO
+- **SIL feasibility**: RUN — full fallback observation on the AC config with the SLAC-port catch-all armed throughout (`silence_monitor`): each fallback E/F only within [20, 50] s of the 5 % (re)start, exactly 2 fallback sequences, then one further init window before the X1 check. **XFAIL strict=True — genuine SUT deviation from [V2G3-M06-07]**: the SUT neither limits the fallback to C_sequ_retry = 2 nor initiates the oscillator shutdown (X1, duty 100 %); it restarts matching indefinitely.
+- **Status**: IMPLEMENTED (xfail strict, genuine SUT deviation)
 
 ## TC_SECC_AC_VTB_CmSlacParm_003
 - **Source**: Table 44, §8.3.1.2 (+ Annex C.1.1)
@@ -160,8 +168,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: as AC_001 but the initial duty cycle is **100 %** (not 5 %). Annex body chains: `f_SECC_AC_TB_VTB_CmSlacParm_001` -> `CmSlacParm_001` -> `AttenuationCharacterization_001` -> [`CmValidate_001` if PIXIT] -> `CmSlacMatch_001` -> `tc_TT_match_join(par_TT_match_join)` + `CmSetKey_001` -> `PLCLinkStatus_001`.
 - **Expected**: nominal duty cycle detected after CP E/F for `T_step_EF`; full successful SLAC afterwards.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS `PICS_CMN_CMN_ChargingMode := aC`, `PICS_CMN_CMN_IdentificationMode := eIM`, `PICS_SECC_CMN_EIMDone := afterPlugin`; PIXIT `PIXIT_SECC_AC_InitialDutyCyle := dc100`.
-- **SIL feasibility**: NEEDS-CP-E/F-observation + nominal-duty-detection + EIM-hook (100 % initial duty) + AC HLC config — same gaps as AC_001.
-- **Status**: TODO
+- **SIL feasibility**: RUN — re-homed to `config-test-conformance-ac-dc100.yaml` (EvseManager `ac_hlc_use_5percent: false` ⇒ 100 % initial duty, a legitimate Table 12 configuration). **XFAIL strict=True — genuine SUT deviation from [V2G3-M06-08]**: the dc100 SUT transitions X1(100 %) → nominal directly after the EIM, WITHOUT the intermediate CP E/F step for T_step_EF (same root cause as AC_001).
+- **Status**: IMPLEMENTED (xfail strict, genuine SUT deviation)
 
 ## TC_SECC_AC_VTB_CmSlacParm_004
 - **Source**: Table 45, §8.3.1.2 (+ Annex C.1.1)
@@ -170,8 +178,8 @@ Notes that apply throughout:
 - **Stimulus/steps**: 1) Execute successful **EIM before plug-in** (`PICS_SECC_CMN_EIMDone := beforePlugin`). 2) Plug in, CP State B. 3) Confirm a nominal duty cycle is detected (no E/F step needed here). 4) Run the full GoodCase SLAC chain. Annex body chains: `f_SECC_AC_TB_VTB_CmSlacParm_003` -> `CmSlacParm_001` -> `AttenuationCharacterization_001` -> [`CmValidate_001` if PIXIT] -> `CmSlacMatch_001` -> `tc_TT_match_join(par_TT_match_join)` + `CmSetKey_001` -> `PLCLinkStatus_001`.
 - **Expected**: nominal duty cycle detected; full successful SLAC afterwards.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS `PICS_CMN_CMN_ChargingMode := aC`, `PICS_CMN_CMN_IdentificationMode := eIM`, `PICS_SECC_CMN_EIMDone := beforePlugin`; PIXIT — none listed.
-- **SIL feasibility**: NEEDS-EIM-before-plugin-hook + nominal-duty-detection + AC HLC config — requires driving authorization before plug-in and observing SUT nominal-duty detection; not exposed by the rig today.
-- **Status**: TODO
+- **SIL feasibility**: RUN — EIM before plug-in is driven via the `ManualTokenProviderStrategy` config adaption (DummyTokenProviderManual) + `inject_eim_token()` posted BEFORE CP State B. The nominal duty (10..96 %) must be confirmed within `par_T_conn_max_comm` (8 s) of State B, with NO transient 5 % HLC period (the ATS arms the nominal-only range before State B); the full Table 45 matching chain follows.
+- **Status**: IMPLEMENTED (`test_secc_ac_cm_slac_parm.py`)
 
 ---
 
@@ -207,7 +215,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: `CM_SLAC_PARM.CNF` with the **new** current `run_id`, EV MAC and valid params — SUT treats the new PARM.REQ as a new retry and restarts SLAC.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `good_case(up_to="atten_char")` (or sounding), then `slac_parm(run_id=<new>)` and assert a CNF with the new runID. Verifies SECC accepts a mid-session PARM restart.
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_003
 - **Source**: Table 48, §8.3.2 (+ Annex C.1.2)
@@ -217,7 +225,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: `CM_ATTEN_CHAR.IND` with current `run_id`, EV MAC, **58** attenuation entries still sent by the SUT even though the anticipated 10th sound never arrived (SECC falls back after `TT_EVSE_match_MNBC = 600 ms`).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `sounding(n_sounds=9)` (rig parametrizes the sound count) and assert an `CM_ATTEN_CHAR.IND` still arrives with 58 groups.
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_004
 - **Source**: Table 49, §8.3.2 (+ Annex C.1.2)
@@ -237,7 +245,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: SUT ignores the bad RSP and keeps retransmitting `CM_ATTEN_CHAR.IND`; repetition limited to **2 retries** (`C_EV_match_retry = 2`).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `atten_char_rsp(application_type=0xFF)` override after each IND, then count INDs (as in _004).
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_006
 - **Source**: Table 51, §8.3.2 (+ Annex C.1.2)
@@ -247,7 +255,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: `CM_ATTEN_CHAR.IND` repetition limited to **2 retries**.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `atten_char_rsp(security_type=0xFF)` override + count INDs.
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_007
 - **Source**: Table 52, §8.3.2 (+ Annex C.1.2)
@@ -257,7 +265,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: `CM_ATTEN_CHAR.IND` repetition limited to **2 retries**.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `atten_char_rsp(source_address=b"\x00"*6)` override + count INDs.
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_008
 - **Source**: Table 53, §8.3.2 (+ Annex C.1.2)
@@ -267,7 +275,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: `CM_ATTEN_CHAR.IND` repetition limited to **2 retries**.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `atten_char_rsp(run_id=<random != session>)` override + count INDs.
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_009
 - **Source**: Table 54, §8.3.2 (+ Annex C.1.2)
@@ -276,8 +284,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _005 but the `CM_ATTEN_CHAR.RSP` carries **invalid `sourceID = 0x00…01`** (17-byte field ending in 01). Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_005(m_CMN_CMN_SlacPayloadHeader_001(), md_CMN_CMN_Acvarfield_002(par_testSystem_mac, vc_RunID, '00…0001'H, '00…00'H, '00'H))` (3rd arg = sourceID).
 - **Expected**: `CM_ATTEN_CHAR.IND` repetition limited to **2 retries**.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `atten_char_rsp` override of the sourceID field + count INDs (confirm the codec exposes this field).
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `atten_char_rsp` override of the sourceID field (byte-exact 17-byte literal) + count INDs.
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_010
 - **Source**: Table 55, §8.3.2 (+ Annex C.1.2)
@@ -286,8 +294,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _005 but the `CM_ATTEN_CHAR.RSP` carries **invalid `respID = 0x00…01`**. Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_005(m_CMN_CMN_SlacPayloadHeader_001(), md_CMN_CMN_Acvarfield_002(par_testSystem_mac, vc_RunID, '00…00'H, '00…0001'H, '00'H))` (4th arg = respID).
 - **Expected**: `CM_ATTEN_CHAR.IND` repetition limited to **2 retries**.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `atten_char_rsp` override of the respID field + count INDs (confirm codec field).
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `atten_char_rsp` override of the respID field (byte-exact 17-byte literal) + count INDs.
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_011
 - **Source**: Table 56, §8.3.2 (+ Annex C.1.2)
@@ -297,7 +305,7 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Expected**: `CM_ATTEN_CHAR.IND` repetition limited to **2 retries**.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
 - **SIL feasibility**: FEASIBLE — `atten_char_rsp(result=0xFF)` override + count INDs.
-- **Status**: TODO
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_012
 - **Source**: Table 57, §8.3.2 (+ Annex C.1.2)
@@ -306,8 +314,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: 1) Good case up to slac_parm. 2) Let the `TT_match_sequence` timer (400 ms) expire. 3) THEN send 3 `CM_START_ATTEN_CHAR.IND` + 10 `CM_MNBC_SOUND.IND` (decrementing). Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_006()`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` from the SUT (the sounding arrived after `TT_match_sequence` expired, so the SECC ignores it).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — after slac_parm, `asyncio.sleep(TT_match_sequence + margin)`, then run sounding without waiting and `expect_none(CM_ATTEN_CHAR.IND)`. Needs deterministic control over the START-after-timeout gap.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — after slac_parm, dwell out `TT_match_sequence`, then run the sounding without waiting and watch the no-IND window (`expect_silence` with the mirrored alt's catch-all, anchored at the first START; CM_SLAC_PARM.CNF / CM_ATTEN_PROFILE.IND tolerated).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_013
 - **Source**: Table 58, §8.3.2 (+ Annex C.1.2)
@@ -316,8 +324,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: 1) Good case up to slac_parm. 2) Send the 3 `CM_START_ATTEN_CHAR.IND` with **invalid `applicationType = 0xFF`**, then 10 valid `CM_MNBC_SOUND.IND`. Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_007(md_CMN_CMN_CmStartAttenCharInd_001(m_CMN_CMN_SlacPayloadHeaderInvalid_001(), vc_Num_sounds, vc_Time_out, '01'H, par_testSystem_mac, vc_RunID))`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` (1200 ms) has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `start_atten_char(application_type=0xFF)` for all 3, valid sounds, then `expect_none(CM_ATTEN_CHAR.IND, TT_EV_atten_results+margin)`.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `start_atten_char(application_type=0xFF)` for all 3, valid sounds, then the watched no-IND window over TT_EV_atten_results (`expect_silence`, strict catch-all).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_014
 - **Source**: Table 59, §8.3.2 (+ Annex C.1.2)
@@ -326,8 +334,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _013 but the 3 `CM_START_ATTEN_CHAR.IND` carry **invalid `securityType = 0xFF`**. Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_007(md_CMN_CMN_CmStartAttenCharInd_001(m_CMN_CMN_SlacPayloadHeaderInvalid_002(), vc_Num_sounds, vc_Time_out, '01'H, par_testSystem_mac, vc_RunID))`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `start_atten_char(security_type=0xFF)` for all 3 + `expect_none`.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `start_atten_char(security_type=0xFF)` for all 3 + the watched no-IND window (`expect_silence`, strict catch-all).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_015
 - **Source**: Table 60, §8.3.2 (+ Annex C.1.2)
@@ -336,8 +344,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _013 but the 3 `CM_START_ATTEN_CHAR.IND` carry **invalid `numSounds = 0x00`** (valid header). Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_007(md_CMN_CMN_CmStartAttenCharInd_001(m_CMN_CMN_SlacPayloadHeader_001(), '00'H, vc_Time_out, '01'H, par_testSystem_mac, vc_RunID))`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `start_atten_char(num_sounds=0)` + `expect_none`.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `start_atten_char(num_sounds=0)` + the watched no-IND window (`expect_silence`, strict catch-all).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_016
 - **Source**: Table 61, §8.3.2 (+ Annex C.1.2)
@@ -346,8 +354,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _013 but the 3 `CM_START_ATTEN_CHAR.IND` carry **invalid `timeOut = 0x00`**. Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_007(md_CMN_CMN_CmStartAttenCharInd_001(m_CMN_CMN_SlacPayloadHeader_001(), vc_Num_sounds, '00'H, '01'H, par_testSystem_mac, vc_RunID))`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `start_atten_char(timeout=0)` + `expect_none`.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `start_atten_char(timeout=0)` + the watched no-IND window (`expect_silence`, strict catch-all).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_017
 - **Source**: Table 62, §8.3.2 (+ Annex C.1.2)
@@ -356,8 +364,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _013 but the 3 `CM_START_ATTEN_CHAR.IND` carry **invalid `respType = 0x00`** (valid = 0x01). Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_007(md_CMN_CMN_CmStartAttenCharInd_001(m_CMN_CMN_SlacPayloadHeader_001(), vc_Num_sounds, vc_Time_out, '00'H, par_testSystem_mac, vc_RunID))`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `start_atten_char(resp_type=0)` + `expect_none`.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `start_atten_char(resp_type=0)` + the watched no-IND window (`expect_silence`, strict catch-all).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_018
 - **Source**: Table 63, §8.3.2 (+ Annex C.1.2)
@@ -366,8 +374,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: as _013 but the 3 `CM_START_ATTEN_CHAR.IND` carry an **invalid `runID`** = random `f_randomHexStringGen(16)` (differs from session runID), while the 10 SOUND.IND keep the current runID. Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_007(md_CMN_CMN_CmStartAttenCharInd_001(m_CMN_CMN_SlacPayloadHeader_001(), vc_Num_sounds, vc_Time_out, '01'H, par_testSystem_mac, v_RunID))` guarded by `if (v_RunID != vc_RunID)`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` has expired.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — `start_atten_char(run_id=<random>)` for the 3 STARTs, SOUNDs with the session runID, then `expect_none`.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — `start_atten_char(run_id=<random>)` for the 3 STARTs, SOUNDs with the session runID, then the watched no-IND window (`expect_silence`, strict catch-all).
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_019
 - **Source**: Table 64, §8.3.2 (+ Annex C.1.2)
@@ -376,8 +384,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: 1) Good case up to slac_parm. 2) Indicate **CP State A** (disconnect). 3) Send 3 valid `CM_START_ATTEN_CHAR.IND` + 10 `CM_MNBC_SOUND.IND`. Annex body: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_008(v_HAL_61851_Listener)`.
 - **Expected**: NO `CM_ATTEN_CHAR.IND` until `TT_EV_atten_results` has expired (session torn down by CP A).
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none.
-- **SIL feasibility**: FEASIBLE — after slac_parm `set_cp_state("A")`, run sounding without waiting, `expect_none`. CP A is supported.
-- **Status**: TODO
+- **SIL feasibility**: FEASIBLE — after slac_parm `set_cp_state("A")` (f_..._008 proceeds after TP_match_sequence, no extra grace), run the sounding without waiting, then the watched no-IND window (`expect_silence`, strict catch-all). CP A is supported.
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ## TC_SECC_CMN_VTB_AttenuationCharacterization_020
 - **Source**: Table 65, §8.3.2 (+ Annex C.1.2)
@@ -386,8 +394,8 @@ numSounds, timeOut, respType, forwardingSta, runID)` = parametrized
 - **Stimulus/steps**: 1) Run 1: full sounding, capture `CM_ATTEN_CHAR.IND` (58 entries), store `v_attenuation_list := vc_attenuation_list`, reset (`f_SECC_CMN_Reset_001`). 2) Plug-out, **inject a 10 dB attenuator on the control pilot**, plug-in again, redo `CM_SLAC_PARM` + sounding (run 2). 3) Compare. Annex body chain: `f_SECC_CMN_TB_VTB_AttenuationCharacterization_001(fail)` -> save list -> `f_SECC_CMN_Reset_001` -> `f_SECC_CMN_TB_VTB_CmSlacParm_001(fail)` -> `f_SECC_CMN_TB_VTB_AttenuationCharacterization_001(fail)` -> `f_SECC_CMN_compareAttenuationValues_001(v_attenuation_list, vc_attenuation_list)`.
 - **Expected**: two valid `CM_ATTEN_CHAR.IND` (58 entries each); **mean(run 1) is `par_SECC_attenuationDeviation` smaller than mean(run 2)** — i.e. the SUT's reported attenuation rises by ~10 dB with the attenuator.
 - **Config/PICS/PIXIT**: Config `CF_05_001`; PICS/PIXIT — none. Uses PIXIT-like `par_SECC_attenuationDeviation`.
-- **SIL feasibility**: NEEDS-two-run-attenuation-compare — injection itself is FEASIBLE (rig `profile_db` is per-sound: run 1 at 25 dB, run 2 at 35 dB to emulate +10 dB attenuator), and replug is supported. Gap is orchestration: two full SLAC runs across an unplug/replug, capturing both `CM_ATTEN_CHAR.IND` lists and asserting mean(run2) - mean(run1) ~= par_SECC_attenuationDeviation. No existing multi-run compare primitive.
-- **Status**: TODO
+- **SIL feasibility**: RUN — two full runs across an unplug/replug: run 1 at the sim default 25 dB, run 2 at 35 dB (`set_sim_attenuation`, emulating the +10 dB attenuator; equivalent in kind to the ATS's own f_SECC_CMN_setTXPower(10)). INTEGER means computed exactly like f_SECC_CMN_calculateMeanOfAttenuationValues_001; verdict is ONE-SIDED per Annex E.1.2: FAIL iff mean(run 2) − mean(run 1) < `par_SECC_attenuationDeviation` (declared PIXIT, `pics.SECC_ATTENUATION_DEVIATION_DB` = 5 dB) — the standard has NO upper bound.
+- **Status**: IMPLEMENTED (`test_secc_atten_char.py`)
 
 ---
 
@@ -475,18 +483,22 @@ Two AC control modules are defined; each is a `control { ... }` block of guarded
 
 - The four `AC_CmSlacParm` TCs split on **`PIXIT_SECC_AC_InitialDutyCyle`**
   (`dc5` vs `dc100`) and **`PICS_SECC_CMN_EIMDone`** (`afterPlugin`,
-  `beforePlugin`, `duringSlac`). The EVerest AC SUT here declares
+  `beforePlugin`, `duringSlac`). The EVerest AC SUT declares
   `IdentificationMode := eIM` and, with `ac_hlc_use_5percent: true`, the
-  `dc5` initial-duty profile — i.e. `AC_CmSlacParm_001` (afterPlugin) and
-  `AC_CmSlacParm_002` (the 5%-fallback / oscillator-shutdown timeout TC) are the
-  primary in-profile AC CmSlacParm cases; `_003` needs a `dc100` profile and
-  `_004` needs `EIMDone := beforePlugin`.
+  `dc5` initial-duty profile; `_003` runs against the dedicated `dc100` profile
+  (`config-test-conformance-ac-dc100.yaml`) and `_004` drives
+  `EIMDone := beforePlugin` via the manual token provider. All four are
+  implemented in `test_secc_ac_cm_slac_parm.py` (`_001/_002/_003` xfail
+  strict=True on genuine SUT deviations, see the per-TC entries above).
 - `EIMDone := afterPlugin` is satisfied natively by the SUT's DummyTokenProvider
   (it publishes the token on `SessionStarted`, i.e. right after plug-in).
   `beforePlugin` (AC_CmSlacParm_004) and precisely-timed `duringSlac`
-  (AC_PLCLinkStatus_001/009) require injecting the authorization at a controlled
-  moment, which the current rig does not expose (see the EIM-timing note in the
-  harness/report).
-- Everything under `Pause`/`CombinedTesting` (AC_PLCLinkStatus_002/003/004/008/
-  010/012) additionally needs a full V2G session + SessionStop(Pause) + BCB
-  toggle / +12 V monitoring, which is beyond the SLAC-only rig.
+  (AC_PLCLinkStatus_001/009) are driven via the `ManualTokenProviderStrategy`
+  config adaption (DummyTokenProviderManual) + `inject_eim_token()`, which posts
+  the EIM token at a probe-chosen moment.
+- Everything under `Pause`/`CombinedTesting` (AC_PLCLinkStatus_002/004/008/
+  010/012) is driven through the real V2G layer (exi_codec_bridge): full charge
+  loop + SessionStop(Pause/Terminate), single B-C-B BCB toggle, +12 V asserted
+  via the EV-side CP state stream — see `test_secc_ac_plc_link_status.py`.
+  AC_PLCLinkStatus_003 stays N/A: its Annex B guard selects a SUT-self-initiated
+  wake, which neither SLAC variant declares.

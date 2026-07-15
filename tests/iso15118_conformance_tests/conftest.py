@@ -40,6 +40,7 @@ from everest.testing.core_utils._configuration.everest_configuration_strategies.
 import everest.testing.core_utils._configuration.everest_configuration_strategies.mqtt_configuration_strategy \
     as mqtt_configuration_strategy
 
+from harness import pics as harness_pics
 from harness.plc_link import PlcLink
 from harness.test_ev import ConformanceTestEv
 from harness.exi import ExiCodec, resolve_bridge_binary
@@ -71,6 +72,10 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "slow: TC that waits out a long V2G timeout (deselected by --fast).")
+    config.addinivalue_line(
+        "markers",
+        "requires_pics(key, needed, annex_b): ISO 15118-5 Annex B selection "
+        "gate; N/A variants skip at collection time (no EVerest boot).")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -92,6 +97,29 @@ def pytest_collection_modifyitems(config, items):
         config.hook.pytest_deselected(items=slow_items)
         items[:] = remaining
         logger.info("--fast: deselected %d slow (long-timeout) TCs", len(slow_items))
+
+    # Collection-time Annex B deselection: a TC marked
+    # @pics.requires_pics(key, needed) skips BEFORE fixture setup for every
+    # SLAC variant whose declared PICS/PIXIT record does not match — the
+    # ~20 s EVerest boot never runs just to reach an N/A skip. The in-body
+    # skip_unless_pics call stays as the authoritative runtime gate, and the
+    # report generator reconstructs the TC id from the nodeid for these
+    # never-run items (derive_tc_id_from_nodeid).
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        variant = callspec.params.get("stack_variant") if callspec else None
+        if variant is None or getattr(variant, "family", None) != "slac":
+            continue
+        for marker in item.iter_markers("requires_pics"):
+            key, needed = marker.args[0], marker.args[1]
+            actual = harness_pics.pics_for(variant.slac_impl).get(key)
+            if actual != needed:
+                annex_b = marker.args[2] if len(marker.args) > 2 else ""
+                expr = f" [Annex B: {annex_b}]" if annex_b else ""
+                item.add_marker(pytest.mark.skip(reason=(
+                    f"NOT APPLICABLE: requires {key}={needed!r} "
+                    f"(SUT variant {variant.slac_impl}: {actual!r}){expr}")))
+                break
 
 # The suite runs against two SUT configs, selected per test MODULE via a
 # pytest.mark.everest_core_config(...) marker (everest-testing's core_config

@@ -247,6 +247,8 @@ def _random_nonsession_run_id():
 # ---------------------------------------------------------------------------
 # TCs 001/002 -- GoodCase match (Tables 79/80)
 # ---------------------------------------------------------------------------
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_001(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_001.
 
@@ -263,6 +265,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_001(conformance_ev, slac_impl):
     await _tb_cm_slac_match_001(ev)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_002(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_002.
 
@@ -285,6 +289,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_002(conformance_ev, slac_impl):
 # ---------------------------------------------------------------------------
 # TCs 003/004 -- CNF retransmission (Tables 81/82)
 # ---------------------------------------------------------------------------
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_003(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_003.
 
@@ -302,6 +308,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_003(conformance_ev, slac_impl):
     await _tb_cm_slac_match_002(ev)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_004(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_004.
 
@@ -327,6 +335,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_004(conformance_ev, slac_impl):
 # ---------------------------------------------------------------------------
 # TCs 005/006 -- REQ after session-timer expiry (Tables 83/84)
 # ---------------------------------------------------------------------------
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_005(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_005.
 
@@ -343,6 +353,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_005(conformance_ev, slac_impl):
     await _tb_cm_slac_match_003(ev, with_validation=False)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_006(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_006.
 
@@ -366,6 +378,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_006(conformance_ev, slac_impl):
 # TCs 007..022 -- invalid REQ before session expiry, then valid REQ after
 # (Tables 85..100, behavior f_SECC_CMN_TB_VTB_CmSlacMatch_004)
 # ---------------------------------------------------------------------------
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_007(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_007.
 
@@ -385,6 +399,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_007(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, application_type=0xFF)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_008(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_008.
 
@@ -405,6 +421,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_008(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, application_type=0xFF)
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_009(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_009.
 
@@ -424,6 +442,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_009(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, security_type=0xFF)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_010(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_010.
 
@@ -444,6 +464,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_010(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, security_type=0xFF)
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_011(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_011.
 
@@ -463,6 +485,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_011(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, mvf_length=0x0000)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_012(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_012.
 
@@ -483,6 +507,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_012(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, mvf_length=0x0000)
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_013(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_013.
 
@@ -502,6 +528,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_013(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, pev_id=b"\x00" * 16 + b"\x01")
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_014(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_014.
 
@@ -522,6 +550,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_014(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, pev_id=b"\x00" * 16 + b"\x01")
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_015(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_015.
 
@@ -541,6 +571,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_015(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, pev_mac=b"\x00" * 6)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_016(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_016.
 
@@ -561,6 +593,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_016(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, pev_mac=b"\x00" * 6)
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_017(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_017.
 
@@ -580,6 +614,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_017(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, evse_id=b"\x00" * 16 + b"\x01")
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_018(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_018.
 
@@ -600,6 +636,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_018(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, evse_id=b"\x00" * 16 + b"\x01")
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_019(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_019.
 
@@ -619,6 +657,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_019(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, False, evse_mac=b"\x00" * 6)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_020(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_020.
 
@@ -639,6 +679,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_020(conformance_ev, slac_impl):
     await _tb_cm_slac_match_004(ev, True, evse_mac=b"\x00" * 6)
 
 
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_021(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_021.
 
@@ -657,6 +699,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_021(conformance_ev, slac_impl):
                                 run_id=_random_nonsession_run_id())
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_022(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_022.
 
@@ -680,6 +724,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_022(conformance_ev, slac_impl):
 # ---------------------------------------------------------------------------
 # TCs 023/024 -- CP State A before the REQ (Tables 101/102)
 # ---------------------------------------------------------------------------
+@pics.requires_pics("cm_validate", "none_",
+                    "PIXIT_SECC_CMN_CmValidate == none_")
 async def test_tc_secc_cmn_vtb_cm_slac_match_023(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_023.
 
@@ -695,6 +741,8 @@ async def test_tc_secc_cmn_vtb_cm_slac_match_023(conformance_ev, slac_impl):
     await _tb_cm_slac_match_005(ev)
 
 
+@pics.requires_pics("cm_validate", "cmValidate",
+                    "PIXIT_SECC_CMN_CmValidate == cmValidate")
 async def test_tc_secc_cmn_vtb_cm_slac_match_024(conformance_ev, slac_impl):
     """TC_SECC_CMN_VTB_CmSlacMatch_024.
 
