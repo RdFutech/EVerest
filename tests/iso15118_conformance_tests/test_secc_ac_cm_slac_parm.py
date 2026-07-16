@@ -184,7 +184,7 @@ async def _ac_state_b_precondition(ev, initial_duty, tol=1.5):
     internal SLAC state."""
     with ev.precondition(
             f"f_SECC_CMN_PR_StateB_001 (CP B + {initial_duty:g}% duty)"):
-        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+        await ev.bsp_enable(True)
         await ev.set_cp_state("B")
         await ev.wait_for_duty(initial_duty, tol=tol, timeout_s=30.0)
 
@@ -541,7 +541,7 @@ async def test_tc_secc_ac_vtb_cm_slac_parm_004(conformance_ev, slac_impl):
     # application (the ATS starts f_SECC_confirmDutyCycle right after
     # f_SECC_setState(B)).
     ev.clear_cp_history()
-    await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+    await ev.bsp_enable(True)
     await ev.set_cp_state("B")
     t_b = time.monotonic()
 

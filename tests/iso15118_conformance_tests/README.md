@@ -125,6 +125,50 @@ setups expose the *same* TAP device names (`cb_plc` / `cb_plc_ev`) and the
 MQTT APIs, so this same pytest suite runs unchanged against either backend --
 only the process providing those TAPs/MQTT topics differs.
 
+The suite therefore has two usage modes:
+
+- **SIL mode** (`./run.sh`, the default, `--conformance-mode=sil`): pytest
+  boots the EVerest SUT itself (one instance per test via everest-testing),
+  drives the EV control pilot through a ProbeModule into the SUT's
+  `ev_board_support_API` module, and `cb_tandem_sim` provides the virtual
+  PLC wire. A software-only integration test of everest-core.
+- **Hardware mode** (`./run_interactive.sh`, `--conformance-mode=hw`): no
+  EVerest is started at all. The DUT is a real, black-box charging station
+  connected through real ChargeBridge hardware that exposes the same
+  `cb_plc_ev` TAP and `everest_api/1/ev_board_support/<module-id>/...` MQTT
+  API. The harness drives the EV board-support API directly over MQTT
+  (`harness/ev_driver.py`; a 1 s heartbeat is mandatory -- real ChargeBridge
+  forces CP to state A when it goes stale), SUT-internal observations degrade
+  to wire-level evidence, and verdicts that genuinely require SUT internals
+  report INCONCLUSIVE instead of FAIL. Test selection, live progress,
+  operator prompts (e.g. "authorize at the DUT now") and the PDF report
+  download happen in a web UI (`webui/`, default `http://127.0.0.1:15118`)
+  styled after bench conformance testers. Authorization handling: the web UI
+  always runs free-charging mode for now; `--dut-auth=operator` (web prompt
+  to authorize at the station) remains available on the pytest CLI.
+
+  **DUT capability profile (PICS/PIXIT declaration).** The web UI's
+  "EDIT PROFILE" page is where the operator declares what the black-box
+  charger supports (transfer mode AC/DC, payment options EIM/PnC, TLS,
+  metering receipts, pause/resume, welding detection, the -5 SLAC features,
+  ...). This mirrors the ISO 15118-4 ATS selection mechanism: the ATS
+  control part executes each TC only under its PICS/PIXIT guard
+  ([V2G4-018]/[V2G4-019]), so the declaration determines which TCs are
+  applicable. Non-applicable TCs are greyed out ("N/A" badge with the ATS
+  citation) and deselected by default but can still be force-run; runs send
+  only the selected TCs. The single source of truth for fields and rules is
+  `harness/applicability.py` (self-tested by
+  `test_applicability_selftest.py`); the profile is persisted in the
+  browser (localStorage), can be exported/imported as JSON, travels with
+  each run as `--dut-profile-file`, feeds the -5 PIXIT record
+  (`pics_for("dut")`), and is printed in full in the report's "Declared
+  capability profile" table. `--dut-pics-file` remains as a low-level
+  override of individual PIXIT values layered on top of the declaration.
+
+Hardware mode can be exercised without real hardware: start `cb_tandem_sim`
+plus one standalone `manager` from `build/dist` with a conformance config --
+that manager then plays the black-box charging station.
+
 ## How to run (SIL)
 
 1. **Build everest-core and the sim tool**, and stage configs into the
@@ -236,6 +280,42 @@ aborted runs, kill them manually — note that modules rename their process to
 Capabilities are dropped on every reinstall: re-apply `cap_net_raw+eip` to
 `libexec/everest/modules/EvseSlac/EvseSlac` (and the test python) after
 `ninja install`.
+
+## How to run (hardware mode, web UI)
+
+Prerequisites: the ChargeBridge EV-side daemon is up (its `cb_plc_ev` TAP
+exists and its `ev_board_support` API publishes `communication_check` on the
+broker), the venv python carries CAP_NET_RAW (same pitfall as SIL), and the
+DUT charging station is connected to the ChargeBridge's charging interface.
+
+```bash
+# defaults: broker 127.0.0.1:1883, EV TAP cb_plc_ev, web UI on :15118
+./tests/iso15118_conformance_tests/run_interactive.sh
+# then open http://127.0.0.1:15118/
+```
+
+In the UI: pick AC or DC (the test tree filters to CMN + that mode), select
+groups or individual TCs, choose the authorization mode (free-charging DUT
+vs. operator prompts), and press RUN. Live per-TC verdicts, the console log
+and operator prompts stream over SSE; after the run the PDF/HTML report is
+generated into `build/conformance-webui/runs/<timestamp>/` and offered for
+download (run history stays available in the footer).
+
+Headless (no web UI), e.g. for scripting:
+
+```bash
+cd tests
+../build/venv/bin/python -m pytest \
+    iso15118_conformance_tests/test_secc_cm_slac_parm.py \
+    --conformance-mode=hw --dut-transfer-mode=dc --dut-auth=free \
+    --event-log /tmp/events.jsonl \
+    --json-report --json-report-file /tmp/hw-report/report.json \
+    --everest-prefix ../build/dist -rA
+```
+
+Both modes serialize on the same suite lock
+(`/tmp/iso15118_conformance_suite.lock`), so a web-UI run and a SIL `run.sh`
+never fight over the shared TAP devices.
 
 ## Conformance report (HTML/PDF)
 

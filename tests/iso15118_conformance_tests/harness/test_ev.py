@@ -38,8 +38,15 @@ from .slac_messages import (
     CmValidateReq, CmValidateCnf,
     CmNwStatsReq, CmNwStatsCnf,
     build_frame, derive_nid_from_nmk,
+    MESSAGE_BY_MMTYPE,
 )
 from . import pics
+# Re-exported so the TC files keep `from harness.test_ev import
+# PreconditionInconclusive`; the class itself lives in the dependency-light
+# harness.verdict module so harness.operator can raise it without an import
+# cycle back through this raw-socket-heavy module.
+from .verdict import PreconditionInconclusive  # noqa: F401 (re-export)
+from .operator import prompt_operator
 
 logger = logging.getLogger(__name__)
 
@@ -53,15 +60,6 @@ DEFAULT_RUN_ID = bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
 ATTEMPT_WINDOW_S = (Defs.TT_MATCH_RESPONSE_MS
                     + Defs.TRANSMISSION_DELAY_MS) / 1000.0
 
-
-class PreconditionInconclusive(Exception):
-    """A GoodCase/precondition phase failed or saw invalid traffic.
-
-    Maps the ATS's parameterized verdict: behavior functions invoked from a
-    precondition chain set `inconc`, not `fail`, on such events. pytest has no
-    inconclusive outcome, so this surfaces as a test ERROR whose message makes
-    the INCONCLUSIVE nature explicit (never a PASS, distinguishable from a
-    genuine behavior FAIL)."""
 
 # cb_tandem_sim runtime attenuation control topic (SIL-only). The sim's
 # bsp_bridge subscribes to this unprefixed topic and forwards the integer dB
@@ -89,12 +87,30 @@ EIM_TOKEN_PAYLOAD = {
 
 
 def inject_eim_token(token: dict = None, topic: str = EIM_TOKEN_PROVIDER_TOPIC):
-    """SIL-only: publish a ProvidedIdToken on the DummyTokenProviderManual inject
-    topic so an EIM authorization completes at a probe-chosen moment (before
-    plug-in or during SLAC), instead of the DummyTokenProvider's automatic
-    SessionStarted (afterPlugin) authorization. Uses a short-lived paho client on
+    """Publish a ProvidedIdToken on the DummyTokenProviderManual inject topic so
+    an EIM authorization completes at a probe-chosen moment (before plug-in or
+    during SLAC), instead of the DummyTokenProvider's automatic SessionStarted
+    (afterPlugin) authorization. Uses a short-lived paho client on
     MQTT_SERVER_ADDRESS/MQTT_SERVER_PORT (defaults 127.0.0.1:1883), like
-    set_sim_attenuation."""
+    set_sim_attenuation.
+
+    HW mode has no injectable token provider inside the black-box DUT:
+      - ``--dut-auth=free``: a timed EIM injection is impossible and a no-op
+        would silently change the TC objective -> PreconditionInconclusive.
+      - ``--dut-auth=operator``: surface a web-UI prompt asking the operator to
+        authorize the session at the DUT now (best-effort timing)."""
+    if os.environ.get("CONFORMANCE_MODE", "sil") == "hw":
+        if os.environ.get("CONFORMANCE_DUT_AUTH", "free") == "operator":
+            prompt_operator(
+                "Authorize the charging session at the DUT NOW "
+                "(present the RFID card / trigger the free-charging start).",
+                timeout_s=120)
+            return
+        raise PreconditionInconclusive(
+            "INCONCLUSIVE (EIM injection): a timed external-identification "
+            "token injection is not possible against a free-charging black-box "
+            "DUT; a no-op would silently change the TC objective. Re-run with "
+            "--dut-auth=operator to authorize manually.")
     import json
     import paho.mqtt.publish as publish
 
@@ -113,7 +129,19 @@ def set_sim_attenuation(db: int):
     from the environment (defaults 127.0.0.1:1883, like conftest). The sim
     clamps the range and updates the base attenuation used to synthesize
     CM_ATTEN_PROFILE.IND. Used by AttenChar_020.
+
+    HW mode has no virtual attenuator: the physical PLC path attenuation is
+    fixed, so AttenChar_020's par_SECC_attenuationDeviation objective (a
+    resolvable increase of the mean attenuation) cannot be established ->
+    PreconditionInconclusive.
     """
+    if os.environ.get("CONFORMANCE_MODE", "sil") == "hw":
+        raise PreconditionInconclusive(
+            "INCONCLUSIVE (attenuation control): the virtual PLC attenuator is "
+            "SIL-only for now; AttenChar_020's par_SECC_attenuationDeviation "
+            "objective cannot be met with a fixed physical PLC path as of now "
+            "and needs HW support to insert a 10dB attenuator in the CP signal "
+            "path.")
     import paho.mqtt.publish as publish
 
     host = os.environ.get("MQTT_SERVER_ADDRESS", "127.0.0.1")
@@ -127,9 +155,13 @@ def set_sim_attenuation(db: int):
 class ConformanceTestEv:
     """EV side of the SLAC conformance harness."""
 
-    def __init__(self, probe_module, link: PlcLink, connection_ids=None,
+    def __init__(self, driver, link: PlcLink, connection_ids=None,
                  exi_codec=None, ev_iface="cb_plc_ev"):
-        self.probe = probe_module
+        # EV BSP driver (ProbeEvDriver in SIL, MqttEvDriver in HW). The raw
+        # ProbeModule is exposed as .probe for the SIL-only PnC responder; it is
+        # None on the MQTT driver (getattr fallback).
+        self.driver = driver
+        self.probe = getattr(driver, "probe", None)
         self.link = link
         self.mac = link.src_mac
         ids = connection_ids or {}
@@ -145,6 +177,12 @@ class ConformanceTestEv:
         self.sdp_response = None
         self.v2g_conn = None
         self.iso2 = None
+        # Data-link readiness latch for SDP (see _ensure_dlink_ready): False
+        # until the tester has observed the AVLN up AND dwelled the settle
+        # margin; reset on set_key (re-key -> AVLN re-forms) and unplug.
+        self._dlink_ready = False
+        self._sdp_link_settle_s = float(
+            os.environ.get("CONFORMANCE_SDP_LINK_SETTLE_S", "1.0"))
 
         # PnC provisioning responder state (see enable_pnc_provisioning): the
         # connection id of the SECC extensions interface and the PKI to answer with.
@@ -267,6 +305,9 @@ class ConformanceTestEv:
         value_ms = round(value_s * 1000.0, 1)
         budget_ms = self._BUDGET_MS.get(budget_name) if budget_name else None
         passed = (value_ms <= budget_ms) if budget_ms is not None else True
+        logger.info("MEAS    %s = %s ms%s", name, value_ms,
+                    "" if budget_ms is None else
+                    f" (budget {budget_ms} ms: {'OK' if passed else 'EXCEEDED'})")
         target = None
         if budget_ms is not None:
             label = f" ({budget_name})" if budget_name else ""
@@ -285,21 +326,27 @@ class ConformanceTestEv:
             "budget_name": budget_name,
         })
 
-    # -- probe subscriptions (register BEFORE probe.start()) ---------------
+    # -- driver subscriptions (register BEFORE driver.start()) -------------
     def setup_subscriptions(self):
-        self.probe.subscribe_variable(self._ev_bsp, "bsp_measurement",
-                                      self._on_bsp_measurement)
-        self.probe.subscribe_variable(self._ev_bsp, "bsp_event",
-                                      self._on_bsp_event)
-        self.probe.subscribe_variable(self._slac, "state", self._on_slac_state)
-        self.probe.subscribe_variable(self._evse_manager, "session_event",
-                                      self._on_session_event)
+        # SUT-driven CP observations: available on both back-ends (wire/MQTT).
+        self.driver.subscribe_bsp_measurement(self._on_bsp_measurement)
+        self.driver.subscribe_bsp_event(self._on_bsp_event)
+        # SUT-internal MQTT observations (slac state, session events, forwarded
+        # PnC requests) exist only in SIL. In HW mode they degrade to wire-level
+        # evidence: slac_state is inferred (see wait_for_slac_state / plug_in),
+        # session_event is unused by any TC, and the DUT answers CertInstall
+        # via its own backend.
+        if not self.driver.supports_internal_state:
+            return
+        self.driver.subscribe_internal(self._slac, "state", self._on_slac_state)
+        self.driver.subscribe_internal(self._evse_manager, "session_event",
+                                       self._on_session_event)
         # PnC provisioning responder: subscribe to the SECC's forwarded
         # CertificateInstallationReq iff the test wired the extensions connection.
         # The subscription MUST be registered here (pre-start); the actual PKI is
         # supplied later by enable_pnc_provisioning(). Handler is a no-op until then.
         if self._pnc_connection_id in getattr(self.probe, "_setup").connections:
-            self.probe.subscribe_variable(
+            self.driver.subscribe_internal(
                 self._pnc_connection_id, "iso15118_certificate_request",
                 self._on_iso15118_certificate_request)
 
@@ -361,15 +408,30 @@ class ConformanceTestEv:
             return list(self.session_events)
 
     async def wait_for_slac_state(self, state: str, timeout_s: float = 15.0):
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            with self._lock:
-                if state in self.slac_states:
-                    return
-            await asyncio.sleep(0.1)
-        raise TimeoutError(
-            f"SECC slac state '{state}' not reached within {timeout_s}s; "
-            f"observed {self.slac_states}")
+        if self.driver.supports_internal_state:
+            # SIL: the probe-observed SECC slac state is authoritative and
+            # strictly per-instance (unchanged behaviour).
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if state in self.slac_states:
+                        return
+                await asyncio.sleep(0.1)
+            raise TimeoutError(
+                f"SECC slac state '{state}' not reached within {timeout_s}s; "
+                f"observed {self.slac_states}")
+        # HW: no SUT-internal state. Infer it from the same wire-level
+        # observables the -5 ATS uses at the tester's PLC node:
+        #   MATCHED   -> the SUT's node joined the logical network (CM_NW_STATS);
+        #   UNMATCHED -> it left it;
+        #   MATCHING  -> the CP-level entering-matching signal (5%/nominal duty)
+        #                the caller already gates on -- nothing further to await.
+        if state == "MATCHED":
+            await self.wait_until_in_network(timeout_s)
+        elif state == "UNMATCHED":
+            await self.wait_until_left_network(timeout_s)
+        with self._lock:
+            self.slac_states.append(state)
 
     def clear_cp_history(self):
         """Discard the accumulated CP history (and the last-seen duty used for
@@ -502,6 +564,11 @@ class ConformanceTestEv:
         return session.mac if session is not None else self.mac
 
     def _send(self, msg, session=None):
+        # NW-stats polls run at 10 Hz during link waits -- keep them out of
+        # the INFO narration.
+        level = (logging.DEBUG if isinstance(msg, CmNwStatsReq)
+                 else logging.INFO)
+        logger.log(level, "SLAC --> %s", type(msg).__name__)
         frame = build_frame(self._dst(), self._src_mac(session), msg.MMTYPE,
                             msg.pack())
         self.link.send(frame)
@@ -509,9 +576,16 @@ class ConformanceTestEv:
     async def _expect(self, mm_type, timeout_s, predicate=None, dst_mac=None,
                       strict=False, ignore=(), on_ignored=None,
                       restart_on_ignored=False):
-        return await asyncio.to_thread(self.link.expect, mm_type, timeout_s,
-                                       predicate, dst_mac, strict, ignore,
-                                       on_ignored, restart_on_ignored)
+        result = await asyncio.to_thread(self.link.expect, mm_type, timeout_s,
+                                         predicate, dst_mac, strict, ignore,
+                                         on_ignored, restart_on_ignored)
+        frame = result[0] if isinstance(result, tuple) else result
+        if frame is not None:
+            cls = MESSAGE_BY_MMTYPE.get(frame.mmtype)
+            level = (logging.DEBUG if cls is CmNwStatsCnf else logging.INFO)
+            logger.log(level, "SLAC <-- %s",
+                       cls.__name__ if cls else f"mmtype 0x{frame.mmtype:04X}")
+        return result
 
     def _late_atten_char_ind_answer(self, run_id, session=None):
         """The ATS's explicit repeat branch for a late CM_ATTEN_CHAR.IND
@@ -549,25 +623,42 @@ class ConformanceTestEv:
         gate): used when an EIM authorization is already present at plug-in
         (EIMDone := beforePlugin), where the SUT steps CP E/F straight to a
         nominal (basic-charging) duty instead of settling at the 5% HLC duty."""
-        await self.probe.call_command(self._ev_bsp, "enable", {"value": True})
-        await self.probe.call_command(self._ev_bsp, "set_cp_state",
-                                      {"cp_state": "B"})
-        if wait_matching and wait_five_percent:
+        await self.bsp_enable(True)
+        await self.set_cp_state("B")
+        # SIL: the probe-observed MATCHING gate (strictly per-instance) absorbs
+        # SUT boot before the 5% duty check. HW has no such signal; the 5% duty
+        # wait below is the authoritative CP-level precondition instead.
+        if (wait_matching and wait_five_percent
+                and self.driver.supports_internal_state):
             await self.wait_for_slac_state("MATCHING",
                                            timeout_s=duty_timeout_s)
         if wait_five_percent:
             await self._wait_for_duty(target=5.0, timeout_s=duty_timeout_s)
+            if not self.driver.supports_internal_state:
+                # HW: the 5% HLC duty is the entering-matching observable; record
+                # the inferred state so wait_for_slac_state("MATCHING") is met.
+                with self._lock:
+                    self.slac_states.append("MATCHING")
         if cp_state != "B":
-            await self.probe.call_command(self._ev_bsp, "set_cp_state",
-                                          {"cp_state": cp_state})
+            await self.set_cp_state(cp_state)
             await asyncio.sleep(0.3)
 
+    async def bsp_enable(self, value: bool):
+        """Public passthrough to the ev_bsp ``enable`` command. Enables (or
+        disables) the EV board support before/after applying a CP state,
+        independently of plug_in()/unplug()."""
+        await self.driver.enable(value)
+
     async def unplug(self):
+        self._dlink_ready = False
         try:
-            await self.probe.call_command(self._ev_bsp, "set_cp_state",
-                                          {"cp_state": "A"})
-            await self.probe.call_command(self._ev_bsp, "enable",
-                                          {"value": False})
+            await self.driver.set_cp_state("A")
+            await self.driver.enable(False)
+            if not self.driver.supports_internal_state:
+                # HW: unplug drops the SUT out of the logical network; record the
+                # inferred UNMATCHED so wait_for_slac_state("UNMATCHED") is met.
+                with self._lock:
+                    self.slac_states.append("UNMATCHED")
         finally:
             self.link.drain()
 
@@ -575,8 +666,8 @@ class ConformanceTestEv:
         """Public passthrough to the ev_bsp ``set_cp_state`` command (states
         A..E). Lets a test drop the control pilot to a given state mid-sequence
         (e.g. CP A to unplug), independently of plug_in()/unplug()."""
-        await self.probe.call_command(self._ev_bsp, "set_cp_state",
-                                      {"cp_state": state})
+        logger.info("CP  --> state %s", state)
+        await self.driver.set_cp_state(state)
 
     # -- Annex F receive-template predicates (field-exact) ------------------
     @staticmethod
@@ -860,6 +951,9 @@ class ConformanceTestEv:
         Returns the CmSetKeyCnf.
         """
         nmk = bytes(nmk)
+        # Re-keying the modem tears down / re-forms the AVLN: any prior
+        # link-readiness observation is stale.
+        self._dlink_ready = False
         # Field layout mirrors slac::fsm::evse::create_cm_set_key_req: key_type
         # NMK, pid HLE, new_eks NMK_KNOWN_TO_STA (all CmSetKeyReq defaults),
         # nonces/prn/pmn/cco_capability unused (0, the codec defaults), NID
@@ -1074,12 +1168,45 @@ class ConformanceTestEv:
         """True if the exi_codec_bridge is available (else the -4 tests skip)."""
         return self._exi is not None
 
+    async def _ensure_dlink_ready(self):
+        """SDP precondition: the -4 ATS only sends SDP on an ESTABLISHED data
+        link (V2G_SECC_CommunicationSetup starts at D-LINK_READY). Two-step
+        gate, latched until the next set_key()/unplug():
+
+        1. Wait until the SUT's node appears in the tester-node logical
+           network (CM_NW_STATS -- wire-level, identical on the simulated and
+           real PLC chips). Right after set_key() the AVLN is still forming;
+           an SDP request sent immediately either never crosses the link or
+           reaches the SECC before ITS link is up.
+        2. Dwell a settle margin on top: the SUT host observes link-up by
+           POLLING its modem (EvseSlac "Waiting for Link to be ready...",
+           ~100 ms cycle) and discards SDP until then ("Ignoring SDP request
+           because dlink is not ready") -- the tester-side CM_NW_STATS view
+           leads the SUT-side D-LINK_READY by up to that poll interval, more
+           on a black-box DUT. Override via CONFORMANCE_SDP_LINK_SETTLE_S.
+
+        Without this gate the first SDP request is silently discarded: the
+        good-case path recovers 2 s later via a retry, but single-shot SDP
+        TCs (retries=1, expecting silence) false-pass, and on real PLC
+        hardware AVLN formation can outlast the whole retry window."""
+        if self._dlink_ready:
+            return
+        # Precondition window, not a measurement: TT_match_join plus margin.
+        await self.wait_until_in_network(
+            pics.Timers.TT_MATCH_JOIN_MS / 1000.0 + 2.0)
+        await asyncio.sleep(self._sdp_link_settle_s)
+        self._dlink_ready = True
+
     async def sdp_discover(self, security=SECURITY_NO_TRANSPORT,
                            transport=TRANSPORT_TCP, timeout_s=2.0, retries=3,
                            **overrides):
         """SDP-discover the SECC TCP endpoint on the EV interface. Returns the
         SdpResponse (also stored on self.sdp_response). **overrides corrupt the
-        SDP request for negative SDP TCs (see SdpClient.discover)."""
+        SDP request for negative SDP TCs (see SdpClient.discover).
+
+        Gates on _ensure_dlink_ready() first -- SDP on a still-forming link is
+        discarded by the SECC and would invalidate the verdict either way."""
+        await self._ensure_dlink_ready()
         client = SdpClient(self._ev_iface)
         self.sdp_response = await asyncio.to_thread(
             client.discover, security, transport, timeout_s, retries, **overrides)
@@ -1195,7 +1322,16 @@ class ConformanceTestEv:
         pre-start in setup_subscriptions(); this stands in for the CSMS/CPS backend
         that a production SECC forwards the provisioning request to (the SECC itself
         only relays the EXI stream). The test's probe_module marker must declare a
-        connection ``iso15118_extensions`` -> iso15118_charger:extensions."""
+        connection ``iso15118_extensions`` -> iso15118_charger:extensions.
+
+        HW mode has no probe and no SUT-internal forwarding hook: a real DUT
+        answers CertificateInstallationReq via its own CSMS/CPS backend, so this
+        is a no-op (the web UI deselects PnC TCs by default in HW mode)."""
+        if not self.driver.supports_internal_state:
+            logger.info("HW mode: PnC provisioning responder is a no-op (the "
+                        "DUT answers CertificateInstallationReq via its own "
+                        "backend)")
+            return
         self._pnc_pki = pki
 
     def _on_iso15118_certificate_request(self, request):

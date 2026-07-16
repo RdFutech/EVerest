@@ -15,6 +15,7 @@ board-support MQTT APIs). Tests are skipped with an instructive message if the
 environment is not present.
 """
 
+import asyncio
 import inspect
 import json
 import logging
@@ -40,6 +41,7 @@ from everest.testing.core_utils._configuration.everest_configuration_strategies.
 import everest.testing.core_utils._configuration.everest_configuration_strategies.mqtt_configuration_strategy \
     as mqtt_configuration_strategy
 
+from harness import applicability as harness_applicability
 from harness import pics as harness_pics
 from harness.plc_link import PlcLink
 from harness.test_ev import ConformanceTestEv
@@ -68,6 +70,70 @@ def pytest_addoption(parser):
         # Option already registered (e.g. by a parent conftest) -- ignore.
         pass
 
+    # -- HW / interactive mode options (group "conformance") ---------------
+    # These select the second usage mode: instead of booting an EVerest SUT via
+    # everest-testing (SIL), drive a real black-box DUT (or the tandem sim as a
+    # fake DUT) over the identical external ev_board_support MQTT API + the EV
+    # PLC TAP. Every option env-defaults so run_interactive.sh / the web server
+    # can set them via the environment as well as the command line.
+    group = parser.getgroup("conformance", "ISO 15118 conformance HW mode")
+    group.addoption(
+        "--conformance-mode", choices=("sil", "hw"),
+        default=os.environ.get("CONFORMANCE_MODE", "sil"),
+        help="sil: boot an EVerest SUT (default); hw: drive a black-box DUT "
+             "over MQTT+TAP, no EVerest.")
+    group.addoption(
+        "--mqtt-host", default=os.environ.get("MQTT_SERVER_ADDRESS", "127.0.0.1"),
+        help="MQTT broker host (default env MQTT_SERVER_ADDRESS or 127.0.0.1).")
+    group.addoption(
+        "--mqtt-port", type=int,
+        default=int(os.environ.get("MQTT_SERVER_PORT", "1883")),
+        help="MQTT broker port (default env MQTT_SERVER_PORT or 1883).")
+    group.addoption(
+        "--ev-bsp-module-id",
+        default=os.environ.get("CONFORMANCE_EV_BSP_MODULE", "ev_bsp"),
+        help="ev_board_support external-API module id for the DUT MQTT topics "
+             "(HW mode; default env CONFORMANCE_EV_BSP_MODULE or ev_bsp).")
+    group.addoption(
+        "--ev-iface", default=os.environ.get("SLAC_CONFORMANCE_EV_IFACE", EV_IFACE),
+        help="EV-side PLC TAP interface (default env SLAC_CONFORMANCE_EV_IFACE "
+             "or cb_plc_ev).")
+    group.addoption(
+        "--dut-transfer-mode", choices=("ac", "dc"), default="dc",
+        help="HW mode: which energy-transfer TCs apply (CMN + this mode); the "
+             "other mode's TCs N/A-skip.")
+    group.addoption(
+        "--dut-auth", choices=("free", "operator"), default="free",
+        help="HW mode DUT authorization: free (free-charging DUT) or operator "
+             "(web-UI prompt to authorize at the station).")
+    group.addoption(
+        "--dut-pics-file", default=None,
+        help="HW mode: JSON file overriding PIXIT parameter values for the "
+             "'dut' variant (timers etc.). Does NOT gate TC selection: the "
+             "Annex B PICS gates are bypassed in HW mode, every selected TC "
+             "runs.")
+    group.addoption(
+        "--dut-info-file", default=None,
+        help="HW mode: JSON file with operator-entered SUT identification "
+             "strings (manufacturer, model, software_version, serial, notes) "
+             "for the report's System Under Test section. Written per run by "
+             "the web UI from its settings drawer.")
+    group.addoption(
+        "--dut-profile-file", default=None,
+        help="HW mode: JSON capability profile (PICS/PIXIT declaration, see "
+             "harness/applicability.py) declared by the operator in the web "
+             "UI. Feeds the -5 PIXIT record, the report's declaration table "
+             "and the declared-N/A annotation of force-run TCs. Does NOT "
+             "deselect anything by itself.")
+    group.addoption(
+        "--dut-settle-s", type=float, default=3.0,
+        help="HW mode: seconds to let the black-box DUT return to idle between "
+             "TCs (teardown dwell).")
+    group.addoption(
+        "--event-log", default=os.environ.get("CONFORMANCE_EVENT_LOG"),
+        help="Write a live events.jsonl stream (consumed by the web UI). "
+             "Enables the event-log plugin.")
+
 
 def pytest_configure(config):
     config.addinivalue_line(
@@ -76,6 +142,70 @@ def pytest_configure(config):
         "markers",
         "requires_pics(key, needed, annex_b): ISO 15118-5 Annex B selection "
         "gate; N/A variants skip at collection time (no EVerest boot).")
+
+    # -- resolve options -> env re-export ----------------------------------
+    # Module-level harness functions (inject_eim_token, set_sim_attenuation,
+    # operator.prompt_operator) branch on these env vars without fixture
+    # plumbing, so the resolved options must land in the environment here.
+    opt = config.option
+    os.environ["CONFORMANCE_MODE"] = opt.conformance_mode
+    os.environ["CONFORMANCE_DUT_AUTH"] = opt.dut_auth
+    os.environ["MQTT_SERVER_ADDRESS"] = str(opt.mqtt_host)
+    os.environ["MQTT_SERVER_PORT"] = str(opt.mqtt_port)
+    os.environ["CONFORMANCE_EV_BSP_MODULE"] = opt.ev_bsp_module_id
+    os.environ["SLAC_CONFORMANCE_EV_IFACE"] = opt.ev_iface
+    if opt.event_log:
+        os.environ["CONFORMANCE_EVENT_LOG"] = str(opt.event_log)
+    # Keep the module-level iface constant in sync so the fixtures below and
+    # _write_sut_info observe the resolved (possibly --ev-iface-overridden) TAP.
+    global EV_IFACE
+    EV_IFACE = opt.ev_iface
+
+    # -- event-log plugin --------------------------------------------------
+    if opt.event_log:
+        from harness.event_log import EventLogPlugin
+        config.pluginmanager.register(
+            EventLogPlugin(config, opt.event_log), "conformance-event-log")
+
+    # -- HW mode: register the black-box DUT PICS/PIXIT profile ------------
+    # The operator's capability declaration (--dut-profile-file, written per
+    # run by the web UI) is the primary source: it feeds the -5 PIXIT record
+    # and the report's declaration table, and lets the metadata fixture
+    # annotate force-run TCs that the declaration marks N/A. --dut-pics-file
+    # stays as a low-level override layered on top.
+    config._dut_profile = None
+    if opt.conformance_mode == "hw":
+        record = None
+        if opt.dut_profile_file:
+            try:
+                raw = json.loads(Path(opt.dut_profile_file).read_text())
+                profile = harness_applicability.normalize_profile(raw)
+                config._dut_profile = profile
+                record = harness_applicability.to_pics_record(profile)
+            except (OSError, ValueError) as exc:
+                logger.warning("could not read --dut-profile-file %s: %s "
+                               "(ignoring the declaration)",
+                               opt.dut_profile_file, exc)
+        if opt.dut_pics_file:
+            try:
+                override = json.loads(Path(opt.dut_pics_file).read_text())
+                record = dict(record or {}, **override)
+            except (OSError, ValueError) as exc:
+                logger.warning("could not read --dut-pics-file %s: %s "
+                               "(using conservative defaults)",
+                               opt.dut_pics_file, exc)
+        harness_pics.register_dut_profile(record)
+
+
+# TC transfer-mode token from the canonical test-function name
+# (test_tc_secc_<cmn|ac|dc>_vtb_...): "CMN" | "AC" | "DC", or None if the name
+# does not match (codec self-tests).
+_TC_MODE_RE = re.compile(r"::test_tc_[a-z0-9]+_(cmn|ac|dc)_vtb_")
+
+
+def _tc_transfer_mode(nodeid: str):
+    m = _TC_MODE_RE.search(nodeid)
+    return m.group(1).upper() if m else None
 
 
 def pytest_collection_modifyitems(config, items):
@@ -105,7 +235,15 @@ def pytest_collection_modifyitems(config, items):
     # skip_unless_pics call stays as the authoritative runtime gate, and the
     # report generator reconstructs the TC id from the nodeid for these
     # never-run items (derive_tc_id_from_nodeid).
+    #
+    # HW mode: NOT applied. The tester cannot know a black-box DUT's PICS, so
+    # the Annex B selection cannot auto-deselect anything — a TC the operator
+    # selected in the web UI must always run (and may fail). skip_unless_pics
+    # is bypassed the same way (harness/pics.py).
+    hw_mode = config.getoption("--conformance-mode") == "hw"
     for item in items:
+        if hw_mode:
+            break
         callspec = getattr(item, "callspec", None)
         variant = callspec.params.get("stack_variant") if callspec else None
         if variant is None or getattr(variant, "family", None) != "slac":
@@ -120,6 +258,20 @@ def pytest_collection_modifyitems(config, items):
                     f"NOT APPLICABLE: requires {key}={needed!r} "
                     f"(SUT variant {variant.slac_impl}: {actual!r}){expr}")))
                 break
+
+    # HW mode transfer-mode guard (defense in depth; the web UI does the
+    # primary AC/DC filtering client-side). A DUT is wired for exactly one
+    # energy-transfer mode per run (--dut-transfer-mode); only CMN (common) and
+    # the selected mode's TCs apply. The mode is the third field of the TC id
+    # (TC_SECC_<CMN|AC|DC>_VTB_...); derive it from the function name.
+    if config.getoption("--conformance-mode") == "hw":
+        selected = config.getoption("--dut-transfer-mode").upper()
+        for item in items:
+            mode = _tc_transfer_mode(item.nodeid)
+            if mode is not None and mode not in ("CMN", selected):
+                item.add_marker(pytest.mark.skip(reason=(
+                    f"NOT APPLICABLE: TC transfer mode {mode} does not match "
+                    f"the DUT run mode {selected} (--dut-transfer-mode).")))
 
 # The suite runs against two SUT configs, selected per test MODULE via a
 # pytest.mark.everest_core_config(...) marker (everest-testing's core_config
@@ -159,7 +311,10 @@ PROBE_CONNECTIONS = {
 # everest_api/... topics, so we force the external prefix back to "" while
 # keeping the internal everest_<uuid> prefix isolation intact.
 @pytest.fixture(autouse=True)
-def _neutralize_external_mqtt_prefix(monkeypatch):
+def _neutralize_external_mqtt_prefix(monkeypatch, request):
+    # HW mode boots no EVerest, so there is no everest-testing config to adjust.
+    if request.config.getoption("--conformance-mode") == "hw":
+        return
     cls = mqtt_configuration_strategy.EverestMqttConfigurationAdjustmentStrategy
     original_adjust = cls.adjust_everest_configuration
 
@@ -205,7 +360,11 @@ def _kill_leftover_module_processes(prefix):
 
 
 @pytest.fixture(autouse=True)
-def _bounded_everest_stop(monkeypatch):
+def _bounded_everest_stop(monkeypatch, request):
+    # HW mode never instantiates EverestCore, so nothing to bound.
+    if request.config.getoption("--conformance-mode") == "hw":
+        return
+
     def patched_stop(self):
         logging.debug("CONTROLLER stop() function called... (bounded)")
         if self.process:
@@ -237,14 +396,23 @@ def _raw_net_hint() -> str:
 
 
 @pytest.fixture(scope="session")
-def slac_environment():
-    """Skip the whole suite unless the virtual PLC wire and CAP_NET_RAW exist."""
-    missing = [i for i in (EVSE_IFACE, EV_IFACE)
-               if not Path(f"/sys/class/net/{i}").exists()]
+def slac_environment(request):
+    """Skip the whole suite unless the PLC wire and CAP_NET_RAW exist.
+
+    SIL requires BOTH TAP devices (the EVSE wire is the SUT's side). HW mode
+    requires only the EV-side TAP (the EVSE wire is inside the black-box DUT)
+    plus a live ev_board_support MQTT API on the broker (one
+    communication_check within ~10 s)."""
+    hw = request.config.getoption("--conformance-mode") == "hw"
+    needed = (EV_IFACE,) if hw else (EVSE_IFACE, EV_IFACE)
+    missing = [i for i in needed if not Path(f"/sys/class/net/{i}").exists()]
     if missing:
+        hint = ("Attach the ChargeBridge rig (or start cb_tandem_sim) so the EV "
+                "TAP exists." if hw else
+                "Start the cb_tandem_sim background tool first.")
         pytest.skip(
-            f"SLAC conformance suite requires TAP devices {missing} in "
-            f"/sys/class/net. Start the cb_tandem_sim background tool first.")
+            f"conformance suite requires TAP devices {missing} in "
+            f"/sys/class/net. {hint}")
 
     try:
         s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW,
@@ -254,11 +422,50 @@ def slac_environment():
         finally:
             s.close()
     except PermissionError:
-        pytest.skip(f"SLAC conformance suite: {_raw_net_hint()}")
+        pytest.skip(f"conformance suite: {_raw_net_hint()}")
     except OSError as exc:
         pytest.skip(f"Cannot open AF_PACKET socket on {EV_IFACE}: {exc}")
 
+    if hw:
+        # Liveness probe: the DUT-side ev_board_support API must be reachable on
+        # the broker. One communication_check within ~10 s proves it before we
+        # start running TCs against nothing.
+        host = request.config.getoption("--mqtt-host")
+        port = request.config.getoption("--mqtt-port")
+        module_id = request.config.getoption("--ev-bsp-module-id")
+        _hw_liveness_probe(host, port, module_id)
+
     return True
+
+
+def _hw_liveness_probe(host, port, module_id, timeout_s: float = 10.0):
+    """Skip the session unless one ev_board_support communication_check arrives
+    on the broker within ``timeout_s`` (the black-box DUT is not reachable)."""
+    import threading
+    import paho.mqtt.client as mqtt
+
+    topic = f"everest_api/1/ev_board_support/{module_id}/m2e/communication_check"
+    seen = threading.Event()
+    try:
+        try:
+            client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)
+        except (AttributeError, TypeError):
+            client = mqtt.Client()
+        client.on_message = lambda *_a: seen.set()
+        client.connect(host, int(port), keepalive=30)
+        client.subscribe(topic, qos=1)
+        client.loop_start()
+        got = seen.wait(timeout=timeout_s)
+        client.loop_stop()
+        client.disconnect()
+    except OSError as exc:
+        pytest.skip(f"HW mode: cannot reach MQTT broker {host}:{port} ({exc}).")
+        return
+    if not got:
+        pytest.skip(
+            f"HW mode: no ev_board_support communication_check on {topic} "
+            f"within {timeout_s:.0f}s ({host}:{port}). Is the DUT (or "
+            f"cb_tandem_sim) attached and powered?")
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +656,14 @@ def pytest_generate_tests(metafunc):
     and are left unparametrized."""
     if "stack_variant" not in metafunc.fixturenames:
         return
-    if _is_v2g_family(metafunc.module.__name__):
+    family = "v2g" if _is_v2g_family(metafunc.module.__name__) else "slac"
+    if metafunc.config.getoption("--conformance-mode") == "hw":
+        # HW mode: no module swap -- one black-box DUT. Collapse both families'
+        # variant axes to a single "dut" column (report + event-log group by it).
+        metafunc.parametrize(
+            "stack_variant", [StackVariant(family, "dut", "dut")], ids=["dut"])
+        return
+    if family == "v2g":
         metafunc.parametrize("stack_variant", _V2G_VARIANTS, ids=ISO_STACKS)
     else:
         metafunc.parametrize("stack_variant", _SLAC_VARIANTS, ids=SLAC_IMPLS)
@@ -521,21 +735,40 @@ def everest_config_strategies(request, stack_variant):
 # Probe module + PLC link + conformance EV
 # ---------------------------------------------------------------------------
 @pytest_asyncio.fixture
-async def conformance_ev(slac_environment, test_controller, everest_core: EverestCore,
-                         exi_codec):
-    """Boot the SUT, attach the ProbeModule and a raw PLC link, and hand back a
-    ConformanceTestEv positioned to drive SLAC (and, once matched, the ISO
-    15118-4 V2G layer via the exi_codec bridge). Tests own the (global) TAP
-    devices, so they run strictly serially (single xdist_group)."""
-    test_controller.start()
+async def conformance_ev(request, slac_environment, stack_variant, exi_codec):
+    """Hand back a ConformanceTestEv positioned to drive SLAC (and, once matched,
+    the ISO 15118-4 V2G layer via the exi_codec bridge).
 
-    probe = ProbeModule(everest_core.get_runtime_session())
+    SIL: boot the EVerest SUT and attach a ProbeModule (ProbeEvDriver). HW: no
+    EVerest at all -- drive the black-box DUT over the external ev_board_support
+    MQTT API (MqttEvDriver). Tests own the (global) TAP device, so they run
+    strictly serially (single xdist_group)."""
+    from harness.ev_driver import ProbeEvDriver, MqttEvDriver
+
+    hw = request.config.getoption("--conformance-mode") == "hw"
     link = PlcLink(EV_IFACE)
-    ev = ConformanceTestEv(probe, link, exi_codec=exi_codec, ev_iface=EV_IFACE)
-    ev.setup_subscriptions()
 
-    probe.start()
-    await probe.wait_to_be_ready(timeout=10)
+    if hw:
+        driver = MqttEvDriver(
+            host=request.config.getoption("--mqtt-host"),
+            port=request.config.getoption("--mqtt-port"),
+            module_id=request.config.getoption("--ev-bsp-module-id"))
+        ev = ConformanceTestEv(driver, link, exi_codec=exi_codec,
+                               ev_iface=EV_IFACE)
+        ev.setup_subscriptions()
+        await driver.start(timeout=10)
+    else:
+        # everest-testing chain is pulled lazily so HW mode never instantiates
+        # EverestCore / test_controller (they must not even be constructed).
+        test_controller = request.getfixturevalue("test_controller")
+        everest_core = request.getfixturevalue("everest_core")
+        test_controller.start()
+        probe = ProbeModule(everest_core.get_runtime_session())
+        driver = ProbeEvDriver(probe, ev_bsp_id="ev_bsp")
+        ev = ConformanceTestEv(driver, link, exi_codec=exi_codec,
+                               ev_iface=EV_IFACE)
+        ev.setup_subscriptions()
+        await driver.start(timeout=10)
 
     # Start from a clean wire.
     link.drain()
@@ -551,7 +784,12 @@ async def conformance_ev(slac_environment, test_controller, everest_core: Everes
     except Exception as exc:  # best-effort teardown
         logger.info("teardown unplug failed: %s", exc)
     finally:
+        driver.stop()
         link.close()
+        if hw:
+            # Give the black-box DUT time to return to idle (CP A, session torn
+            # down) before the next TC drives it again.
+            await asyncio.sleep(request.config.getoption("--dut-settle-s"))
 
 
 # ---------------------------------------------------------------------------
@@ -597,6 +835,20 @@ def _conformance_metadata(request):
 
     metadata["tc_id"] = m.group(1)
     metadata["objective"] = doc
+
+    # HW mode with a declared capability profile: annotate TCs the operator
+    # force-ran although the declaration marks them not applicable (the web
+    # UI greys them out but allows ticking). Re-derived here from the profile
+    # so no extra client plumbing is needed; the report renders it as
+    # "declared N/A (operator force-run)".
+    profile = getattr(request.config, "_dut_profile", None)
+    if profile is not None:
+        tc_id = m.group(1)
+        group_m = re.match(r"^TC_[A-Z]+_[A-Z]+_[A-Z]+_(.+?)_\d+$", tc_id)
+        group = group_m.group(1) if group_m else ""
+        ok, why = harness_applicability.is_applicable(tc_id, group, profile)
+        if not ok:
+            metadata["declared_na"] = why
 
     # Test family + report column id from the parametrized stack_variant.
     callspec = getattr(request.node, "callspec", None)
@@ -660,32 +912,115 @@ def _write_sut_info(request):
     sha = _git(repo, "rev-parse", "HEAD")
     dirty = bool(describe and describe.endswith("-dirty"))
 
-    sut_info = {
-        "generated_at": datetime.now().astimezone().isoformat(),
-        "everest": {
-            "git_describe": describe,
-            "git_sha": sha,
-            "branch": branch,
-            "dirty": dirty,
-        },
-        "config": "%s + %s (AC TCs)" % (CONFORMANCE_CONFIG,
-                                        AC_CONFORMANCE_CONFIG),
+    opt = request.config.option
+    hw = getattr(opt, "conformance_mode", "sil") == "hw"
+
+    # The git info describes THIS checkout = the version of the test scripts
+    # (harness). In SIL mode it doubles as the SUT version (the SUT is the
+    # EVerest built from this checkout); in HW mode the SUT is a black box
+    # and the git info belongs ONLY to the test environment.
+    harness_version = {
+        "git_describe": describe,
+        "git_sha": sha,
+        "branch": branch,
+        "dirty": dirty,
+    }
+
+    if hw:
+        # HW mode: one black-box DUT column per family (no module swap). The
+        # report generator reads families_tested[fam]["variants"] to shape the
+        # verdict columns, so both families declare the single "dut" variant.
+        # Labels must not claim any stack knowledge (SLAC/HLC modules are
+        # not observable on a black-box DUT).
+        transfer_mode = opt.dut_transfer_mode
+        families_tested = {
+            "slac": {
+                "label": "ISO 15118-3 SLAC (-5)",
+                "variants": ["dut"],
+                "fixed": "black-box DUT",
+            },
+            "v2g": {
+                "label": "ISO 15118-2 message layer (-4)",
+                "variants": ["dut"],
+                "fixed": "black-box DUT",
+            },
+        }
+        config_desc = "black-box DUT (transfer mode: %s)" % transfer_mode.upper()
+
+        # Operator-entered SUT identification (web UI settings -> per-run
+        # --dut-info-file). Free strings; absent keys stay out of the report.
+        operator_fields = {}
+        if opt.dut_info_file:
+            try:
+                raw = json.loads(Path(opt.dut_info_file).read_text())
+                if isinstance(raw, dict):
+                    operator_fields = {
+                        k: str(v) for k, v in raw.items() if str(v).strip()}
+            except (OSError, ValueError) as exc:
+                logger.warning("could not read --dut-info-file %s: %s",
+                               opt.dut_info_file, exc)
+        sut = {
+            "kind": "hw",
+            "description": "black-box DUT (operator-described)",
+            "fields": operator_fields,
+            "transfer_mode": transfer_mode,
+            "auth": opt.dut_auth,
+        }
+        # Declared capability profile (PICS/PIXIT): full table for the
+        # report — every field is documented, defaults included, so the
+        # report states the complete declaration the TC selection was
+        # based on.
+        profile = getattr(request.config, "_dut_profile", None)
+        if profile is not None:
+            sut["declared_profile"] = {
+                "version": harness_applicability.PROFILE_VERSION,
+                "values": profile,
+                "rows": harness_applicability.declaration_rows(profile),
+            }
+        environment = {
+            "mode": "HW (ChargeBridge, black-box DUT)",
+            "hostname": socket.gethostname(),
+            "kernel": platform.release(),
+            "taps": {"ev": EV_IFACE},
+            "mqtt": "%s:%s" % (
+                os.environ.get("MQTT_SERVER_ADDRESS", "127.0.0.1"),
+                os.environ.get("MQTT_SERVER_PORT", "1883")),
+            "everest_prefix": prefix_abs,
+            "dut": {
+                "transfer_mode": transfer_mode,
+                "auth": opt.dut_auth,
+                "ev_bsp_module_id": opt.ev_bsp_module_id,
+                "broker": "%s:%s" % (opt.mqtt_host, opt.mqtt_port),
+                "settle_s": opt.dut_settle_s,
+            },
+        }
+    else:
         # Two test families, each parametrized over its own module axis:
         #   slac (-5): HLC fixed to Evse15118D20, SLAC module varies
         #   v2g  (-4): SLAC fixed to EvseSlacNeo, HLC module varies
-        "families_tested": {
+        families_tested = {
             "slac": {
-                "label": "ISO 15118-3 SLAC (-5)",
+                "label": "ISO 15118-3 SLAC (-5) — HLC: Evse15118D20",
                 "variants": list(SLAC_IMPLS),
                 "fixed": "Evse15118D20 (HLC)",
             },
             "v2g": {
-                "label": "ISO 15118-2 message layer (-4)",
+                "label": "ISO 15118-2 message layer (-4) — SLAC: EvseSlacNeo",
                 "variants": list(ISO_STACKS),
                 "fixed": "EvseSlacNeo (SLAC)",
             },
-        },
-        "environment": {
+        }
+        config_desc = "%s + %s (AC TCs)" % (CONFORMANCE_CONFIG,
+                                            AC_CONFORMANCE_CONFIG)
+        # SIL: the SUT is the EVerest built from this very checkout, so its
+        # identification IS the harness git info plus the boot configs.
+        sut = dict(
+            harness_version,
+            kind="sil",
+            description="EVerest (this checkout, booted per test)",
+            config=config_desc,
+        )
+        environment = {
             "mode": "SIL (cb_tandem_sim)",
             "hostname": socket.gethostname(),
             "kernel": platform.release(),
@@ -694,7 +1029,19 @@ def _write_sut_info(request):
                 os.environ.get("MQTT_SERVER_ADDRESS", "127.0.0.1"),
                 os.environ.get("MQTT_SERVER_PORT", "1883")),
             "everest_prefix": prefix_abs,
-        },
+        }
+
+    sut_info = {
+        "generated_at": datetime.now().astimezone().isoformat(),
+        # Version of the test scripts (this checkout) — rendered in the
+        # report's Test Environment section for BOTH modes.
+        "harness": harness_version,
+        # Back-compat alias: older report templates read sut_info.everest.
+        "everest": harness_version,
+        "sut": sut,
+        "config": config_desc,
+        "families_tested": families_tested,
+        "environment": environment,
         "suite": {"pytest_args_hint": None},
     }
 

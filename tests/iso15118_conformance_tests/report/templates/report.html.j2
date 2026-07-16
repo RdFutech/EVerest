@@ -20,8 +20,53 @@
   </div>
 
   <h3>System Under Test</h3>
-  {% if sut_info and sut_info.everest %}
-  {% set ev = sut_info.everest %}
+  {% set sut = sut_info.sut if sut_info else none %}
+  {# Old HW sut_info files carry no "sut" record: detect HW via the mode. #}
+  {% set env_mode = (sut_info.environment.mode if sut_info and sut_info.environment else "") or "" %}
+  {% set is_hw = (sut and sut.kind == "hw") or (not sut and env_mode.startswith("HW")) %}
+  {% if is_hw %}
+  {% set f = (sut.fields if sut else none) or {} %}
+  <table class="kv">
+    <tr><th>Manufacturer</th><td>{{ f.manufacturer or "-" }}</td></tr>
+    <tr><th>Model / type</th><td>{{ f.model or "-" }}</td></tr>
+    <tr><th>Software / firmware</th><td>{{ f.software_version or "-" }}</td></tr>
+    <tr><th>Serial / identification</th><td>{{ f.serial or "-" }}</td></tr>
+    {% if f.notes %}
+    <tr><th>Notes</th><td>{{ f.notes }}</td></tr>
+    {% endif %}
+    {% set dut_env = sut_info.environment.dut if sut_info.environment else none %}
+    <tr><th>Transfer mode</th><td>{{ ((sut.transfer_mode if sut else none) or (dut_env.transfer_mode if dut_env else none) or "-") | upper }}</td></tr>
+    <tr><th>Authorization</th><td>{{ (sut.auth if sut else none) or (dut_env.auth if dut_env else none) or "-" }}</td></tr>
+  </table>
+  <p class="small muted">Black-box DUT: the internal software stack is not
+    observable by the test system; the identification above was entered by the
+    test operator.</p>
+
+  {% if sut and sut.declared_profile %}
+  <h3>Declared capability profile (PICS/PIXIT)</h3>
+  <table class="kv profile-decl">
+    <thead>
+      <tr><th>Capability</th><th>PICS/PIXIT</th><th>Declared</th></tr>
+    </thead>
+    <tbody>
+      {% for row in sut.declared_profile.rows %}
+      <tr>
+        <td>{{ row.label }}</td>
+        <td class="small">{{ row.pics }}</td>
+        <td><strong>{{ row.value }}</strong></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="small muted">Declared by the test operator (profile v{{ sut.declared_profile.version }});
+    the test-case selection of this run was derived from this declaration,
+    mirroring the ISO 15118-4 ATS control part ([V2G4-018]/[V2G4-019]).
+    Test cases the declaration marks not applicable were deselected by
+    default; any that were explicitly force-run are annotated
+    &ldquo;declared N/A (operator force-run)&rdquo; at their result.</p>
+  {% endif %}
+  {% elif sut_info and (sut or sut_info.everest) %}
+  {% set ev = sut if (sut and sut.git_describe is defined) else sut_info.everest %}
   <table class="kv">
     <tr><th>EVerest version</th><td>{{ ev.git_describe or "-" }}</td></tr>
     <tr><th>Git SHA</th><td>{{ ev.git_sha or "-" }}</td></tr>
@@ -44,9 +89,17 @@
   </table>
 
   <h3>Test Environment</h3>
-  {% if sut_info and sut_info.environment %}
-  {% set en = sut_info.environment %}
+  {% if sut_info and (sut_info.environment or sut_info.harness or sut_info.everest) %}
+  {% set en = sut_info.environment or {} %}
+  {# Version of the TEST SCRIPTS (this suite's checkout) — independent of the
+     SUT in HW mode; in SIL mode SUT and suite come from the same checkout. #}
+  {% set hv = sut_info.harness or sut_info.everest %}
   <table class="kv">
+    {% if hv %}
+    <tr><th>Test suite version</th><td>{{ hv.git_describe or "-" }}</td></tr>
+    <tr><th>Test suite git SHA</th><td>{{ hv.git_sha or "-" }}</td></tr>
+    <tr><th>Test suite branch</th><td>{{ hv.branch or "-" }}{{ " (dirty: uncommitted changes)" if hv.dirty else "" }}</td></tr>
+    {% endif %}
     <tr><th>Mode</th><td>{{ (en.mode or "-") | upper }}</td></tr>
     <tr><th>Host</th><td>{{ en.hostname or "-" }}</td></tr>
     <tr><th>Kernel</th><td>{{ en.kernel or "-" }}</td></tr>
@@ -55,6 +108,11 @@
     </td></tr>
     <tr><th>MQTT broker</th><td>{{ en.mqtt or "-" }}</td></tr>
     <tr><th>EVerest prefix</th><td>{{ en.everest_prefix or "-" }}</td></tr>
+    {% if en.dut %}
+    <tr><th>Authorization mode</th><td>{{ en.dut.auth or "-" }}</td></tr>
+    <tr><th>Pause between TCs</th><td>{{ en.dut.settle_s ~ " s" if en.dut.settle_s is not none else "-" }}</td></tr>
+    <tr><th>EV BSP module id</th><td>{{ en.dut.ev_bsp_module_id or "-" }}</td></tr>
+    {% endif %}
   </table>
   {% else %}
   <p class="muted">No test-environment metadata available.</p>
@@ -160,6 +218,14 @@
           <span class="dur">{{ r.duration_s | fmt_s }}</span>
         </div>
 
+        {% if r.declared_na %}
+        <div class="deviation">
+          <span class="label">Declared N/A (operator force-run):</span>
+          this TC was excluded by the declared capability profile
+          ({{ r.declared_na }}) but explicitly selected by the operator.
+        </div>
+        {% endif %}
+
         {% if r.deviation_note %}
         <div class="deviation">
           <span class="label">Known deviation:</span> {{ r.deviation_note }}
@@ -207,7 +273,7 @@
 
         {% if r.longrepr_excerpt %}
         <div class="longrepr">
-          <div class="caption">Failure detail (excerpt):</div>
+          <div class="caption">{{ "Not-run reason:" if r.outcome == "skipped" else "Failure detail (excerpt):" }}</div>
           <pre>{{ r.longrepr_excerpt }}</pre>
           {% if r.longrepr_truncated %}
           <div class="truncnote">&hellip; excerpt truncated to first {{ 40 }} lines.</div>

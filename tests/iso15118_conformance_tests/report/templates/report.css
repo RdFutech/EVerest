@@ -142,6 +142,16 @@ table.kv th {
   white-space: nowrap;
 }
 
+/* Declared capability profile (PICS/PIXIT) table: three data columns. */
+table.profile-decl th { width: auto; }
+table.profile-decl td:nth-child(2) {
+  font-family: "DejaVu Sans Mono", ui-monospace, "SFMono-Regular", Menlo,
+    Consolas, monospace;
+  font-size: 7.8pt;
+  color: var(--muted, #555);
+}
+table.profile-decl td:nth-child(3) { white-space: nowrap; }
+
 table.matrix td.tc-id {
   font-family: "DejaVu Sans Mono", ui-monospace, "SFMono-Regular", Menlo,
     Consolas, monospace;

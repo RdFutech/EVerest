@@ -81,7 +81,8 @@ except OSError:
 EOF
 }
 EVSESLAC_BIN="$EVEREST_PREFIX/libexec/everest/modules/EvseSlac/EvseSlac"
-for bin in "$REPO_ROOT/build/venv/bin/python3.13" "$EVSESLAC_BIN"; do
+EVSESLACNEO_BIN="$EVEREST_PREFIX/libexec/everest/modules/EvseSlacNeo/EvseSlacNeo"
+for bin in "$REPO_ROOT/build/venv/bin/python3.13" "$EVSESLAC_BIN" "$EVSESLACNEO_BIN"; do
     if [ -f "$bin" ] && ! check_caps "$bin"; then
         echo "ERROR: $bin has no file capabilities (lost after reinstall?)." >&2
         echo "       Re-apply with setcap, or if libcap-progs is not installed:" >&2

@@ -398,32 +398,34 @@ async def test_tc_secc_ac_vtb_charge_parameter_discovery_016(conformance_ev):
 
 
 # ---------------------------------------------------------------------------
-# AC 014 -- SECC Ongoing-timer expiry (not stimulable on the eIM SUT)
+# AC 014 -- SECC Ongoing-timer expiry (PIXIT-gated, ATS control part)
 # ---------------------------------------------------------------------------
+@pytest.mark.skipif(pics.PIXIT_SECC_CMN_CPD_ONGOING != "ongoing",
+                    reason=pics.CPD_ONGOING_NOT_APPLICABLE)
 async def test_tc_secc_ac_vtb_charge_parameter_discovery_014(conformance_ev):
     """TC_SECC_AC_VTB_ChargeParameterDiscovery_014.
 
-    Test objective: GoodCase; CPDReq (current SessionID) -> the repetition of the
+    Test objective: GoodCase; the repetition of the ChargeParameterDiscovery
     sequence is checked with EVSEProcessing Ongoing until the SUT-side
     V2G_SECC_Ongoing_Timer expires, then the SUT closes TCP within
     par_CMN_TCP_Connection_Termination_Timeout.
+
+    Mirrors the ATS control part: executed only if
+    PIXIT_SECC_CMN_ChargeParameterDiscoveryOngoing == ongoing (see
+    pics.CPD_ONGOING_NOT_APPLICABLE for the full deselection rationale).
     """
     ev = conformance_ev
     _require_v2g(ev)
     await ev.good_case(up_to="authorization", ac=True)
-
-    # First part of the objective: reach OK / EVSEProcessing Finished.
-    decoded, _, polls = await ev.charge_parameter_discovery_until_finished(
-        energy_transfer_mode=AC_MODE)
-    _assert_cpd_finished(ev, decoded, polls)
-    # Second part -- driving V2G_SECC_Ongoing_Timer to expiry -- is not stimulable
-    # on this SUT: the AC charge parameters settle to Finished immediately (same as
-    # the DC ChargeParameterDiscovery_014 and Authorization_014 cases).
-    pytest.xfail(
-        "V2G_SECC_Ongoing_Timer expiry cannot be stimulated: the SUT returns "
-        "EVSEProcessing Finished for ChargeParameterDiscovery immediately rather "
-        "than dwelling in Ongoing until the SECC Ongoing timer expires (same "
-        "finding as DC ChargeParameterDiscovery_014).")
+    # Reachable only after declaring the PIXIT as "ongoing" — the ATS ongoing
+    # repetition loop (f_SECC_AC_TB_VTB_ChargeParameterDiscovery_008: repeat
+    # CPDReq on every Ongoing response, shadow-time the SUT's Ongoing timer,
+    # then require the TCP close within the termination timeout; a first
+    # response of 'Finished' sets INCONC there) is not implemented yet.
+    pytest.fail(
+        "PIXIT_SECC_CMN_CPD_ONGOING is declared 'ongoing' but the ongoing "
+        "repetition behavior (f_SECC_AC_TB_VTB_ChargeParameterDiscovery_008) "
+        "is not implemented in this suite.")
 
 
 # ---------------------------------------------------------------------------

@@ -388,9 +388,13 @@ class Iso2Session:
         _deep_merge(msg, overrides)
         payload = self.exi.encode("apphand", msg)
         t0 = time.monotonic()
+        logger.info("V2G --> supportedAppProtocolReq")
         self.conn.send(PT_SAP, payload)
         payload_type, res_payload, rx = self.conn.recv(timeout_s)
         decoded = self.exi.decode("apphand", res_payload)
+        logger.info("V2G <-- %s (%.0f ms)",
+                    decoded.get("name", "supportedAppProtocolRes"),
+                    (rx - t0) * 1000.0)
         return decoded, rx - t0
 
     # -- ISO-2 message envelope -------------------------------------------
@@ -407,6 +411,7 @@ class Iso2Session:
         build_v2gtp (version, inverse_version, declared_length)."""
         msg = self._envelope(body, session_id=session_id)
         payload = self.exi.encode("iso2", msg)
+        logger.info("V2G --> %s", next(iter(body), "?"))
         self.conn.send(payload_type, payload, **v2gtp_overrides)
         return payload
 
@@ -458,6 +463,8 @@ class Iso2Session:
         t0 = time.monotonic()
         payload_type, payload, rx = self.conn.recv(timeout_s)
         decoded = self.exi.decode("iso2", payload)
+        logger.info("V2G <-- %s (%.0f ms)",
+                    decoded.get("name", "?"), (rx - t0) * 1000.0)
         return decoded, rx - t0
 
     # -- SessionSetup ------------------------------------------------------

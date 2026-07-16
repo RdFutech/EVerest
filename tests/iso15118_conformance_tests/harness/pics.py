@@ -15,7 +15,12 @@ Keep this module dependency-light (only pytest) so the TC files can import it
 without pulling in the raw-socket harness.
 """
 
+import logging
+import os
+
 import pytest
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +88,43 @@ SUT_PICS_BY_VARIANT = {
 SUT_PICS = SUT_PICS_BY_VARIANT["EvseSlac"]
 
 
+# ---------------------------------------------------------------------------
+# HW mode: the black-box DUT PICS/PIXIT profile ("dut" variant)
+# ---------------------------------------------------------------------------
+# In HW mode the suite runs one synthetic "dut" variant (conftest
+# pytest_generate_tests) instead of the two SIL module variants. The Annex B
+# selection gates (requires_pics / skip_unless_pics) are BYPASSED in HW mode
+# — the tester cannot know a black-box DUT's PICS, so whatever the operator
+# selects in the web UI runs. This record therefore does not deselect
+# anything; it only supplies PIXIT parameter values (timers etc.) that TC
+# bodies read via pics_for("dut"). --dut-pics-file can still override those
+# values.
+_DUT_DEFAULT_PICS = dict(
+    _COMMON_PICS,
+    # PIXIT_SECC_CMN_CmValidate := none_ -> only the no-validation CmSlacMatch
+    # TCs and CmValidate_010 apply until the DUT declares cmValidate.
+    cm_validate="none_",
+    architecture_validation_not_required=False,
+    # PIXIT_CMN_CMN_CmAmpMap := false -> §8.3.6 CM_AMP_MAP TCs deselected.
+    cm_amp_map=False,
+    initiate_cm_amp_map=False,
+)
+
+
+def register_dut_profile(record: dict = None):
+    """Install the HW-mode DUT PICS/PIXIT profile as the "dut" variant.
+
+    ``record`` (from --dut-pics-file, if any) overrides the conservative
+    defaults key by key; unknown/omitted keys keep the default. Called from
+    conftest.pytest_configure in HW mode so pics_for("dut") and the collection
+    -time Annex B gate resolve for the single synthetic "dut" variant."""
+    profile = dict(_DUT_DEFAULT_PICS)
+    if record:
+        profile.update(record)
+    SUT_PICS_BY_VARIANT["dut"] = profile
+    return profile
+
+
 def pics_for(slac_impl: str) -> dict:
     """The PICS/PIXIT record declared for the given SLAC variant."""
     return SUT_PICS_BY_VARIANT[slac_impl]
@@ -105,7 +147,18 @@ def requires_pics(key: str, needed, annex_b: str = ""):
 def skip_unless_pics(slac_impl: str, key: str, needed, annex_b: str = ""):
     """Runtime Annex B gate: N/A-skip unless the variant's declared
     PICS/PIXIT entry equals ``needed``. ``annex_b`` cites the selection
-    expression from the -5 control part for the report."""
+    expression from the -5 control part for the report.
+
+    HW mode: bypassed. The tester cannot know a black-box DUT's PICS, so the
+    Annex B selection cannot deselect anything — a TC the operator selected
+    in the web UI always runs (and may fail against a DUT that does not
+    implement the feature). Mirrors the collection-time requires_pics gate
+    in conftest.pytest_collection_modifyitems."""
+    if os.environ.get("CONFORMANCE_MODE", "sil") == "hw":
+        logger.info(
+            "PICS gate %s==%r bypassed (HW mode: operator-selected TC "
+            "always runs)", key, needed)
+        return
     actual = pics_for(slac_impl).get(key)
     if actual != needed:
         expr = f" [Annex B: {annex_b}]" if annex_b else ""
@@ -226,6 +279,60 @@ def skip_not_applicable(reason: str):
 def skip_not_implemented(reason: str):
     """Runtime skip for TCs needing not-yet-built infrastructure."""
     pytest.skip(f"NOT IMPLEMENTED: {reason}")
+
+
+# ---------------------------------------------------------------------------
+# ISO 15118-4 PIXIT declarations (v2g family)
+# ---------------------------------------------------------------------------
+# PIXIT_SECC_CMN_ChargeParameterDiscoveryOngoing, ISO 15118-4:2018 Table 10:
+#   "Indication for explicit testing of the repetition of the
+#    ChargeParameterDiscovery message sequence until V2G_SECC_Ongoing_Timer
+#    expires on SUT side. Choice: i) ongoing, ii) unknown"
+# This SUT declares "unknown": the SECC computes its charge parameters
+# synchronously and always answers EVSEProcessing 'Finished' — there is no
+# operating condition in which it dwells in 'Ongoing'. Set to "ongoing" ONLY
+# for an SUT that has such a condition (e.g. SA schedules delivered
+# asynchronously by a backend); the *_014 TC bodies then need the ongoing
+# repetition loop implemented (f_SECC_{AC|DC}_TB_VTB_ChargeParameterDiscovery_008).
+PIXIT_SECC_CMN_CPD_ONGOING = "unknown"
+
+# Detailed N/A rationale for TC_SECC_{AC|DC}_VTB_ChargeParameterDiscovery_014,
+# rendered verbatim in the conformance report. The deselection follows the
+# ATS's own selection rules — it is NOT a deviation.
+CPD_ONGOING_NOT_APPLICABLE = (
+    "NOT APPLICABLE — deselected by the ATS selection rules "
+    "(PIXIT_SECC_CMN_ChargeParameterDiscoveryOngoing := unknown).\n"
+    "\n"
+    "This TC verifies the SECC-side give-up path of ChargeParameterDiscovery: "
+    "the SUT repeatedly answers EVSEProcessing 'Ongoing' until its internal "
+    "V2G_SECC_Ongoing_Timer expires, then terminates the V2G session by "
+    "closing the TCP connection within "
+    "par_CMN_TCP_Connection_Termination_Timeout (ISO 15118-4:2018, "
+    "Table 241 / Table 116 test objective).\n"
+    "\n"
+    "Why this TC is not executed against this SUT:\n"
+    "1. EVSEProcessing in ChargeParameterDiscoveryRes is SUT-internal state "
+    "(readiness of the charge parameters / SA schedules). No content of a "
+    "ChargeParameterDiscoveryReq can force the SECC into 'Ongoing' — the "
+    "precondition cannot be established from the EV side or from outside a "
+    "black-box SUT.\n"
+    "2. ISO 15118-4 acknowledges this: the TC carries the PIXIT selection "
+    "'PIXIT_SECC_CMN_ChargeParameterDiscoveryOngoing := ongoing' — a vendor "
+    "DECLARATION that such an operating condition exists (Table 10). The ATS "
+    "control part executes the TC only inside "
+    "'if (PIXIT_SECC_CMN_ChargeParameterDiscoveryOngoing == ongoing)'; with "
+    "the declaration 'unknown' the TC is deselected, not failed.\n"
+    "3. The requirement-coverage annex states for the underlying requirement "
+    "[V2G2-688]: 'Requirement is only testable if a corresponding PIXIT is "
+    "considered. Internal timings cannot be tested explicitly in SECC black "
+    "box configuration, so the requirement can only be tested partially.'\n"
+    "\n"
+    "This SUT computes its charge parameters synchronously and always answers "
+    "EVSEProcessing 'Finished', so the declaration is 'unknown' and the TC is "
+    "not applicable. (Note: even when executed, the ATS behavior function "
+    "passes (DC) / sets inconc (AC) if the first response is already "
+    "'Finished' — a FAIL verdict is not reachable without the declared "
+    "operating condition.)")
 
 
 # ---------------------------------------------------------------------------

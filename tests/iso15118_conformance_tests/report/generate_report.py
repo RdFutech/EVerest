@@ -132,7 +132,11 @@ GROUP_ORDER = [
     "MeteringReceipt",
     "WeldingDetection",
     "SessionStop",
-    "Transport",
+    # ISO 15118-4 transport layer, in document order: section 8 (V2GTP
+    # framing over TCP, then over UDP/SDP), section 9 (SDP semantics).
+    "V2GTPSessionSetup",
+    "V2GTPSDP",
+    "SDP",
 ]
 
 # TC_SECC_CMN_VTB_<Group>_<NNN>
@@ -156,7 +160,49 @@ VARIANT_LABELS = {
     "EvseSlacNeo": "EvseSlacNeo",
     "d20": "Evse15118D20",
     "v2g": "EvseV2G",
+    # HW mode: a single black-box DUT column per family.
+    "dut": "DUT",
 }
+
+
+def _family_variants(sut_info: dict | None) -> dict[str, list[str]]:
+    """Effective per-family variant columns.
+
+    Prefers ``sut_info["families_tested"][fam]["variants"]`` (written by the
+    conftest -- HW mode declares a single "dut" column) and falls back to the
+    hard-coded SIL FAMILY_VARIANTS for any family the sut_info does not cover.
+    SIL sut_info declares exactly the historical columns, so SIL output is
+    unchanged."""
+    variants = dict(FAMILY_VARIANTS)
+    fams = (sut_info or {}).get("families_tested") or {}
+    for fam, spec in fams.items():
+        cols = (spec or {}).get("variants")
+        if isinstance(cols, list) and cols:
+            variants[fam] = list(cols)
+    return variants
+
+
+def _family_labels(sut_info: dict | None) -> dict[str, str]:
+    """Effective per-family section labels.
+
+    Prefers ``sut_info["families_tested"][fam]["label"]`` — HW mode writes
+    labels WITHOUT module claims (a black-box DUT's SLAC/HLC modules are
+    unknowable), SIL writes the historical module-annotated labels. Falls
+    back to the hard-coded SIL FAMILY_LABELS for old sut_info files."""
+    labels = dict(FAMILY_LABELS)
+    fams = (sut_info or {}).get("families_tested") or {}
+    for fam, spec in fams.items():
+        label = (spec or {}).get("label")
+        if not (isinstance(label, str) and label.strip()):
+            continue
+        label = label.strip()
+        hw = (spec or {}).get("variants") == ["dut"]
+        # Old SIL sut_info files wrote the bare label without the module
+        # annotation; keep the (annotated) hard-coded label for those so
+        # regenerated SIL reports do not lose information. HW always wins.
+        if hw or not labels.get(fam, "").startswith(label):
+            labels[fam] = label
+    return labels
 # Groups belonging to the SLAC (-5) family; anything else is a -2 message TC.
 # Used only as a fallback when a test carries no explicit family metadata.
 _SLAC_GROUPS = {
@@ -168,7 +214,10 @@ LONGREPR_MAX_LINES = 40
 
 # Flat-lowercase group name -> canonical spelling, for reconstructing TC ids
 # from test-function names (e.g. plc_link_status -> PLCLinkStatus).
-_GROUPS_BY_FLAT = {g.lower(): g for g in _SLAC_GROUPS}
+# All known TC groups (both families): a v2g-family TC can also be skipped
+# before its metadata fixture runs (e.g. the PIXIT-gated
+# ChargeParameterDiscovery_014), so its id must be reconstructable too.
+_GROUPS_BY_FLAT = {g.lower(): g for g in set(GROUP_ORDER) | _SLAC_GROUPS}
 
 _NODEID_TC_RE = re.compile(
     r"^test_tc_([a-z0-9]+)_([a-z0-9]+)_([a-z0-9]+)_(.+)_(\d+)$")
@@ -213,6 +262,17 @@ def group_sort_key(group: str) -> tuple[int, str]:
         return (len(GROUP_ORDER), group)
 
 
+# The -4/-5 documents list a procedure's TCs in applicability-class blocks:
+# common (CMN) first, then AC-specific, then DC-specific.
+_SCOPE_ORDER = {"CMN": 0, "AC": 1, "DC": 2}
+_SCOPE_RE = re.compile(r"^TC_[A-Z0-9]+_(?P<scope>[A-Z]+)_")
+
+
+def scope_sort_key(tc_id: str) -> int:
+    m = _SCOPE_RE.match(tc_id)
+    return _SCOPE_ORDER.get(m.group("scope") if m else "", 3)
+
+
 # --- data shaping ----------------------------------------------------------
 @dataclass
 class StackResult:
@@ -227,6 +287,9 @@ class StackResult:
     failure_location: str = ""  # path:lineno
     longrepr_excerpt: str = ""  # truncated
     longrepr_truncated: bool = False
+    # HW mode: the operator's capability declaration marked this TC N/A but
+    # it was force-run anyway; holds the failing rule's ATS citation.
+    declared_na: str = ""
 
 
 @dataclass
@@ -240,8 +303,9 @@ class TestCase:
     stacks: dict[str, StackResult] = field(default_factory=dict)
 
     @property
-    def sort_key(self) -> tuple[tuple[int, str], int, str]:
-        return (group_sort_key(self.group), self.number, self.tc_id)
+    def sort_key(self) -> tuple[tuple[int, str], int, int, str]:
+        return (group_sort_key(self.group), scope_sort_key(self.tc_id),
+                self.number, self.tc_id)
 
     def verdict_for(self, stack: str) -> Verdict | None:
         r = self.stacks.get(stack)
@@ -310,7 +374,8 @@ def _extract_failure(test: dict[str, Any]) -> tuple[str, str, str, bool]:
     return reason, location, excerpt, truncated
 
 
-def _family_variant_of(test: dict[str, Any], meta: dict[str, Any]) -> tuple[str, str]:
+def _family_variant_of(test: dict[str, Any], meta: dict[str, Any],
+                       family_variants: dict[str, list[str]]) -> tuple[str, str]:
     """Return (family, variant) for a test.
 
     Prefers the explicit family/variant metadata written by the conftest. Falls
@@ -333,18 +398,27 @@ def _family_variant_of(test: dict[str, Any], meta: dict[str, Any]) -> tuple[str,
         m = re.search(r"\[([^\]]+)\]", test.get("nodeid", ""))
         if m:
             token = m.group(1)
-            for cand in FAMILY_VARIANTS.get(fam, []):
+            for cand in family_variants.get(fam, []):
                 if cand in token:
                     var = cand
                     break
     return fam, str(var) if var else "?"
 
 
-def shape_data(report: dict[str, Any]) -> dict[str, Any]:
+def shape_data(report: dict[str, Any],
+               family_variants: dict[str, list[str]] | None = None,
+               family_labels: dict[str, str] | None = None) -> dict[str, Any]:
     """Transform a raw pytest-json-report dict into template context.
 
     Test cases are split into two families (slac / v2g), each rendered with its
-    own set of variant columns (the module that varies within that family)."""
+    own set of variant columns. ``family_variants`` (from the sut_info, see
+    _family_variants) selects those columns per family; it defaults to the SIL
+    FAMILY_VARIANTS. ``family_labels`` (see _family_labels) selects the section
+    labels — HW mode labels carry no module claims."""
+    fam_variants = dict(FAMILY_VARIANTS) if family_variants is None \
+        else family_variants
+    fam_labels = dict(FAMILY_LABELS) if family_labels is None \
+        else family_labels
     tests = report.get("tests", []) or []
 
     test_cases: dict[str, TestCase] = {}
@@ -367,7 +441,7 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
             continue
 
         group, number = parse_tc_id(tc_id)
-        family, variant = _family_variant_of(test, meta)
+        family, variant = _family_variant_of(test, meta, fam_variants)
         tc = test_cases.get(tc_id)
         if tc is None:
             tc = TestCase(
@@ -382,18 +456,18 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
             if not tc.objective and meta.get("objective"):
                 tc.objective = str(meta.get("objective")).strip()
 
-        fam_variants = variants_seen.setdefault(family, [])
+        fam_seen = variants_seen.setdefault(family, [])
         # A variant not among the family's known columns (e.g. an unparametrized
         # skip, "?") is stack-independent: apply it to every column of the family.
-        known = FAMILY_VARIANTS.get(family, [])
+        known = fam_variants.get(family, [])
         if variant in known:
             targets = [variant]
         else:
             targets = list(known) if known else [variant]
 
         for target in targets:
-            if target not in fam_variants:
-                fam_variants.append(target)
+            if target not in fam_seen:
+                fam_seen.append(target)
 
             outcome = test.get("outcome", "failed")
             reason, location, excerpt, truncated = _extract_failure(test)
@@ -405,6 +479,13 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
                     and "INCONCLUSIVE (" in (reason or excerpt or "")):
                 verdict = Verdict(VERDICT_INCONCLUSIVE, "verdict-inconc",
                                   "precondition not established")
+            # Annex B / PIXIT deselections skip with a "NOT APPLICABLE"
+            # message — annotate the NOT RUN verdict so the report shows the
+            # TC was deselected by the ATS selection rules, not left out.
+            if (outcome == "skipped"
+                    and "NOT APPLICABLE" in (reason or excerpt or "")):
+                verdict = Verdict(VERDICT_NOT_RUN, "verdict-notrun",
+                                  "not applicable (ATS selection)")
             result = StackResult(
                 stack=target,
                 stack_label=VARIANT_LABELS.get(target, target),
@@ -417,6 +498,7 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
                 failure_location=location,
                 longrepr_excerpt=excerpt,
                 longrepr_truncated=truncated,
+                declared_na=str(meta.get("declared_na", "") or ""),
             )
             # Never overwrite a real per-variant result with a stack-independent one.
             if target not in tc.stacks or variant in known:
@@ -430,7 +512,7 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
     present += [f for f in variants_seen if f not in present]
     for fam in present:
         # Family columns: known order first, then any extras observed.
-        cols = [v for v in FAMILY_VARIANTS.get(fam, []) if v in variants_seen[fam]]
+        cols = [v for v in fam_variants.get(fam, []) if v in variants_seen[fam]]
         cols += [v for v in variants_seen[fam] if v not in cols]
 
         fam_tcs = [tc for tc in ordered_tcs if tc.family == fam]
@@ -453,7 +535,7 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
 
         families.append({
             "key": fam,
-            "label": FAMILY_LABELS.get(fam, fam),
+            "label": fam_labels.get(fam, fam),
             "variants": cols,
             "variant_labels": {c: VARIANT_LABELS.get(c, c) for c in cols},
             "grouped": grouped,
@@ -493,7 +575,8 @@ def shape_data(report: dict[str, Any]) -> dict[str, Any]:
 def build_context(
     report: dict[str, Any], sut_info: dict[str, Any] | None
 ) -> dict[str, Any]:
-    ctx = shape_data(report)
+    ctx = shape_data(report, _family_variants(sut_info),
+                     _family_labels(sut_info))
 
     # Toolchain / report metadata for the appendix.
     env = report.get("environment") or {}

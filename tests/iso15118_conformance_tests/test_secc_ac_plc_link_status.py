@@ -686,9 +686,8 @@ async def test_tc_secc_ac_vtb_plc_link_status_009(conformance_ev):
     with ev.precondition("dc100 GoodCase with EIM duringSlac"):
         # dc100 plug-in: no 5% gate -- the SUT applies the X1 (100 %) initial
         # duty. The 30 s gates cover SUT boot only (not -3 timers).
-        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
-        await ev.probe.call_command(ev._ev_bsp, "set_cp_state",
-                                    {"cp_state": "B"})
+        await ev.bsp_enable(True)
+        await ev.set_cp_state("B")
         await ev.wait_for_duty(100.0, timeout_s=PLUG_IN_GATE_S)
         await ev.wait_for_slac_state("MATCHING", timeout_s=PLUG_IN_GATE_S)
         # X1 must still hold when the EIM is injected (the TC's dc100 premise).
@@ -814,9 +813,8 @@ async def test_tc_secc_ac_vtb_plc_link_status_011(conformance_ev):
     ev = conformance_ev
     ev.clear_cp_history()
     with ev.precondition("dc100 GoodCase held at X1 (no EIM)"):
-        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
-        await ev.probe.call_command(ev._ev_bsp, "set_cp_state",
-                                    {"cp_state": "B"})
+        await ev.bsp_enable(True)
+        await ev.set_cp_state("B")
         await ev.wait_for_duty(100.0, timeout_s=PLUG_IN_GATE_S)
         ev.record_value("initial CP duty cycle (dc100)",
                         ev.duty if ev.duty is not None else 0.0, "%",

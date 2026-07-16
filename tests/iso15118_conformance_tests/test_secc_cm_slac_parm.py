@@ -118,7 +118,7 @@ async def _state_b_precondition(ev, cp_state="B"):
     SUT's internal SLAC state."""
     with ev.precondition(f"f_SECC_CMN_PR_StateB_001 (CP {cp_state} + 5% "
                          f"duty)"):
-        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+        await ev.bsp_enable(True)
         await ev.set_cp_state(cp_state)
         # Precondition-phase readiness absorbs SUT boot; it is not a
         # conformance verdict (timeout => INCONCLUSIVE, not FAIL).
@@ -289,7 +289,7 @@ async def _wait_for_plugin_precondition(ev):
     WITHOUT any white-box readiness or duty gating: the post-plug-in bounds
     are the behavior under test."""
     with ev.precondition("vc_sleepAfterPlugOut dwell + CP State B plug-in"):
-        await ev.probe.call_command(ev._ev_bsp, "enable", {"value": True})
+        await ev.bsp_enable(True)
         await ev.set_cp_state("A")
         await asyncio.sleep(WAIT_FOR_PLUGIN_DWELL_S)
         await ev.set_cp_state("B")
