@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 
@@ -54,6 +55,37 @@ inline std::string format_session_nmk_for_log(Nmk const& nmk) {
         out.push_back(hex_chars[octet & 0x0FU]);
     }
     return out;
+}
+
+inline std::string format_mac_for_log(MacAddress const& mac) {
+    static constexpr char hex_chars[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(mac.size() * 3U);
+    for (auto const octet : mac) {
+        if (not out.empty()) {
+            out.push_back(':');
+        }
+        out.push_back(hex_chars[(octet >> 4U) & 0x0FU]);
+        out.push_back(hex_chars[octet & 0x0FU]);
+    }
+    return out;
+}
+
+inline std::string format_run_id_for_log(RunId const& run_id) {
+    static constexpr char hex_chars[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(run_id.size() * 2U);
+    for (auto const octet : run_id) {
+        out.push_back(hex_chars[(octet >> 4U) & 0x0FU]);
+        out.push_back(hex_chars[octet & 0x0FU]);
+    }
+    return out;
+}
+
+// Log prefix identifying a matching session, same style as EvseSlac's session_log().
+inline std::string session_log_prefix(fsm::evse::MatchingSessionData const& session_data) {
+    return "Session (run_id=" + format_run_id_for_log(session_data.run_id) +
+           ", ev_mac=" + format_mac_for_log(session_data.ev_mac) + "): ";
 }
 
 template <class Guard> struct Not_ {
@@ -321,6 +353,9 @@ struct Session_def     : public state_machine_def<Session_def> {
                     fsm.session_data.captured_aags[i] += msg->aag[i];
                 }
                 fsm.session_data.captured_sounds++;
+                fsm.ctx->log_debug(session_log_prefix(fsm.session_data) + "Received CM_ATTEN_PROFILE.IND (" +
+                                   std::to_string(fsm.session_data.captured_sounds) + " of " +
+                                   std::to_string(slac::defs::CM_SLAC_PARM_CNF_NUM_SOUNDS) + " sounds captured)");
             }
         };
         struct is_atten_profile_ind {
@@ -413,37 +448,65 @@ struct Session_def     : public state_machine_def<Session_def> {
     };
 
     // Actions
+    struct sounding_started {
+        template <class Fsm, class SrcT, class TarT>
+        void operator()(message const&, Fsm& fsm, SrcT&, TarT&) {
+            fsm.ctx->log_info(session_log_prefix(fsm.session_data) +
+                              "Received CM_START_ATTEN_CHAR.IND, MNBC sounding started");
+        }
+    };
+    // Shared by finalize_snd and retry_snd: send the CM_ATTEN_CHAR.IND and log the averaged
+    // attenuation, matching EvseSlac's "Avg atten.: ..." session log line.
+    template <class Fsm> static void send_atten_char(Fsm& fsm) {
+        auto atten_char = fsm.session_data.create_cm_atten_char_ind(fsm.ctx->slac_config.sounding_atten_adjustment);
+        if (not fsm.ctx->send_slac_message(fsm.session_data.ev_mac, atten_char)) {
+            fsm.ctx->log_warn("Failed to send CM_ATTEN_CHAR.IND");
+        }
+        int aag_overall_sum = 0;
+        for (size_t i = 0; i < slac::defs::AAG_LIST_LEN; ++i) {
+            aag_overall_sum += atten_char.attenuation_profile.aag[i];
+        }
+        fsm.ctx->status.average_attenuation = aag_overall_sum / slac::defs::AAG_LIST_LEN;
+        std::ostringstream ss;
+        ss << "Avg atten.: " << std::fixed << std::setprecision(1)
+           << (static_cast<double>(aag_overall_sum) / slac::defs::AAG_LIST_LEN) << " dB";
+        if (fsm.ctx->slac_config.sounding_atten_adjustment != 0) {
+            ss << " plus offset " << std::to_string(fsm.ctx->slac_config.sounding_atten_adjustment) << " dB";
+        }
+        ss << ", from " << std::to_string(slac::defs::AAG_LIST_LEN) << " groups, "
+           << fsm.session_data.captured_sounds << " sounds";
+        fsm.ctx->log_info(session_log_prefix(fsm.session_data) + ss.str());
+    }
     struct finalize_snd {
         template <class Fsm, class Evt, class SrcT, class TarT>
         void operator()(Evt const&, Fsm& fsm, SrcT&, TarT& ) {
-            // action
-            auto atten_char = fsm.session_data.create_cm_atten_char_ind(fsm.ctx->slac_config.sounding_atten_adjustment);
-            if (not fsm.ctx->send_slac_message(fsm.session_data.ev_mac, atten_char)) {
-                fsm.ctx->log_warn("Failed to send CM_ATTEN_CHAR.IND");
-            }
-            // logging
-            // FIXME (jh) Still need to add all logging
-            int aag_overall_sum = 0;
-            for (size_t i = 0; i < slac::defs::AAG_LIST_LEN; ++i) {
-                aag_overall_sum += atten_char.attenuation_profile.aag[i];
-            }
-            fsm.ctx->status.average_attenuation = aag_overall_sum / slac::defs::AAG_LIST_LEN;
+            fsm.ctx->log_info(session_log_prefix(fsm.session_data) + "Finalize sounding, sending CM_ATTEN_CHAR.IND");
+            send_atten_char(fsm);
         }
     };
     struct retry_snd {
         template <class Fsm, class Evt, class SrcT, class TarT>
-        void operator()(Evt const& e, Fsm& fsm, SrcT& src, TarT& tar) {
-            finalize_snd obj;
-            obj(e, fsm, src, tar);
+        void operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            fsm.ctx->log_info(session_log_prefix(fsm.session_data) +
+                              "No CM_ATTEN_CHAR.RSP yet, retransmitting CM_ATTEN_CHAR.IND (retry " +
+                              std::to_string(fsm.session_data.num_retries + 1) + " of " +
+                              std::to_string(slac::defs::C_EV_MATCH_RETRY) + ")");
+            send_atten_char(fsm);
             fsm.session_data.num_retries++;
         }
     };
+    void on_atten_char_rsp(message const&) {
+        ctx->log_info(session_log_prefix(session_data) +
+                      "Received CM_ATTEN_CHAR.RSP, waiting for CM_SLAC_MATCH.REQ");
+    }
     void match_cnf(message const& e){
         messages::cm_slac_match_cnf& reply = ctx->match_confirm_cache.message;
         auto const msg = e.payload.payload_as<slac::messages::cm_slac_match_req>();
         if (not msg.has_value()) {
             return;
         }
+        ctx->log_info(session_log_prefix(session_data) +
+                      "Received CM_SLAC_MATCH.REQ, sending CM_SLAC_MATCH.CNF -> session complete");
         static constexpr Nmk failed_match_session_nmk{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
                                                      0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10};
 
@@ -462,6 +525,22 @@ struct Session_def     : public state_machine_def<Session_def> {
         std::copy(std::begin(session_data.ev_mac), std::end(session_data.ev_mac), std::begin(ctx->status.ev_mac));
     }
 
+    // Failure logging: state why the session failed, so the log tells where matching stopped.
+    template <char const* Reason> struct log_session_failed {
+        template <class Fsm, class Evt, class SrcT, class TarT>
+        void operator()(Evt const&, Fsm& fsm, SrcT&, TarT&) {
+            fsm.ctx->log_info(session_log_prefix(fsm.session_data) + Reason);
+        }
+    };
+    static constexpr char const fail_no_start_atten[] =
+        "Timeout waiting for CM_START_ATTEN_CHAR.IND, session failed";
+    static constexpr char const fail_no_atten_rsp[] =
+        "No CM_ATTEN_CHAR.RSP after all retries, session failed";
+    static constexpr char const fail_no_slac_match[] =
+        "Timeout waiting for CM_SLAC_MATCH.REQ, session failed";
+    static constexpr char const fail_validation_window[] =
+        "No CM_SLAC_MATCH.REQ within TT_match_sequence after CM_VALIDATE, session failed";
+
     // Transitions
     using initial_state = WaitStartAtten;
     using p = Session_def;
@@ -470,16 +549,16 @@ struct Session_def     : public state_machine_def<Session_def> {
         //    +------------------+---------+------------------+---------------+--------------------------+
         //    | Source           | Event   | Target           | Action        | Guard                    |
         //    +------------------+---------+------------------+---------------+--------------------------+
-        Row   < WaitStartAtten   , update  , Failed           , none          , timeout                  >,
-        Row   < WaitStartAtten   , message , Sounding         , none          , start_atten_in_time      >,
+        Row   < WaitStartAtten   , update  , Failed           , log_session_failed<fail_no_start_atten> , timeout >,
+        Row   < WaitStartAtten   , message , Sounding         , sounding_started , start_atten_in_time   >,
         Row   < Sounding         , update  , FinalizeSounding , none          , timeout                  >,
         g_row < Sounding         , message , FinalizeSounding /* none */      , &p::enough_sounds        >,
         Row   < FinalizeSounding , update  , WaitAttenRsp     , finalize_snd  , timeout                  >,
         Row   < WaitAttenRsp     , update  , WaitAttenRsp     , retry_snd     , timeout                  >,
-        Row   < WaitAttenRsp     , update  , Failed           , none          , retry_timeout            >,
-        g_row < WaitAttenRsp     , message , WaitSlacMatch    /* none */      , &p::is_atten_char_rsp    >,
-        Row   < WaitSlacMatch    , update  , Failed           , none          , timeout                  >,
-        Row   < WaitSlacMatch    , update  , Failed           , none          , validation_window_expired>,
+        Row   < WaitAttenRsp     , update  , Failed           , log_session_failed<fail_no_atten_rsp> , retry_timeout >,
+        row   < WaitAttenRsp     , message , WaitSlacMatch    , &p::on_atten_char_rsp , &p::is_atten_char_rsp >,
+        Row   < WaitSlacMatch    , update  , Failed           , log_session_failed<fail_no_slac_match> , timeout >,
+        Row   < WaitSlacMatch    , update  , Failed           , log_session_failed<fail_validation_window> , validation_window_expired>,
         row   < WaitSlacMatch    , message , MatchComplete    , &p::match_cnf , &p::is_slac_match_req    >
         //    +------------------+---------+------------------+---------------+--------------------------+
         >{};
@@ -698,6 +777,7 @@ struct Matching_def    : public state_machine_def<Matching_def> {
             session.ctx = fsm.ctx;
             session.start();
             // send reply
+            ctx.log_info(session_log_prefix(data) + "Received CM_SLAC_PARM.REQ, sending CM_SLAC_PARM.CNF");
             auto param_confirm = data.create_cm_slac_parm_cnf();
             if (not ctx.send_slac_message(data.ev_mac, param_confirm)) {
                 ctx.log_warn("Failed to send CM_SLAC_PARM.CNF");
@@ -772,6 +852,7 @@ struct Matching_def    : public state_machine_def<Matching_def> {
         validate_step1_retries = 0;
         validate_owner_mac = MacAddress{};
         ctx->validation_done = false;
+        ctx->log_info("Entered Matching state, waiting for CM_SLAC_PARM.REQ");
         ctx->status.match_state = SlacState::Matching;
         ctx->signal_state("MATCHING");
         ctx->status.d3_state = D3State::Matching;
@@ -1010,6 +1091,7 @@ struct Reset_def       : public state_machine_def<Reset_def> {
             this->pending_nmk = fsm.ctx->slac_config.session_nmk;
         }
         this->set_key_attempts = 1;
+        ctx->log_info("Entered Reset state");
         ctx->clear_match_confirm_cache();
         ctx->status.match_state = SlacState::Reset;
         ctx->status.d3_state = D3State::Unmatched;
@@ -1242,6 +1324,13 @@ struct Matched_def     : public state_machine_def<Matched_def> {
     template <class Event, class Fsm>
     void on_entry(Event const&, Fsm& fsm) {
         ctx = fsm.ctx;
+        {
+            std::ostringstream ss;
+            ss << "Entered Matched state (EV " << format_mac_for_log(ctx->status.ev_mac)
+               << ", avg. attenuation " << std::fixed << std::setprecision(1)
+               << ctx->status.average_attenuation << " dB)";
+            ctx->log_info(ss.str());
+        }
         ctx->clear_match_confirm_cache();
         ctx->signal_dlink_ready(true);
         link_check_to_ms = ctx->slac_config.link_status.poll_in_matched_state_ms;
@@ -1361,6 +1450,7 @@ struct WaitForLink_def : public state_machine_def<WaitForLink_def> {
     template <class Event, class Fsm>
     void on_entry(Event const&, Fsm& fsm) {
         ctx = fsm.ctx;
+        ctx->log_info("Waiting for Link to be ready...");
         link_check_to_ms = ctx->slac_config.link_status.retry_ms;
         to.setDuration(std::chrono::milliseconds(ctx->slac_config.link_status.timeout_ms));
         to.reset();
@@ -1491,6 +1581,7 @@ struct SlacFSM_def : state_machine_def<SlacFSM_def> {
     struct Idle   : public state<> {
         template <class Event, class Fsm>
         void on_entry(Event const&, Fsm& fsm) {
+            fsm.ctx->log_info("Entered Idle state");
             fsm.ctx->clear_match_confirm_cache();
             fsm.ctx->status.match_state = SlacState::Idle;
             fsm.ctx->signal_state("UNMATCHED");
@@ -1502,6 +1593,7 @@ struct SlacFSM_def : state_machine_def<SlacFSM_def> {
         template <class Event, class Fsm>
         void on_entry(Event const&, Fsm& fsm) {
             auto& ctx = *fsm.ctx;
+            ctx.log_info("Entered Failed state");
             if (ctx.slac_config.ac_mode_five_percent) {
                 ctx.signal_error_routine_request();
             }

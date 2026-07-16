@@ -1371,15 +1371,21 @@ bool test_short_link_status_cnf_does_not_leave_matched_or_failed() {
         return false;
     }
     machine.message(short_link_status_cnf);
-    auto failed = wait_for(std::chrono::milliseconds(120), machine,
-                           [&ctx]() { return ctx.status.match_state == SlacState::Failed; });
-    if (!assert_true(not failed, test_name, "short link-status CNF changed matched/failed state")) {
+    auto changed_state = wait_for(std::chrono::milliseconds(120), machine,
+                                  [&ctx]() { return ctx.status.match_state != SlacState::Matched; });
+    if (!assert_true(not changed_state, test_name, "short link-status CNF changed matched state")) {
         return false;
     }
 
+    // A full-length negative link-status CNF is a connection loss: the SECC must leave the AVLN, i.e.
+    // go to Reset (re-key with a fresh NMK), not linger in Matched (ISO 15118-5 PLCLinkStatus_005).
     machine.message(create_lumissil_link_status_cnf(modem_source, 0x00));
-    if (!wait_for_match_state(ctx, SlacState::Failed, machine, 200)) {
-        return assert_true(false, test_name, "did not transition to Failed on negative full-length link-status CNF");
+    auto left_matched = wait_for(std::chrono::milliseconds(200), machine, [&ctx]() {
+        return ctx.status.match_state == SlacState::Reset || ctx.status.match_state == SlacState::Idle;
+    });
+    if (!assert_true(left_matched, test_name,
+                     "did not transition to Reset on negative full-length link-status CNF")) {
+        return false;
     }
 
     return true;
@@ -1643,12 +1649,17 @@ bool test_matched_link_status_rejects_only_negative_cnf() {
         return false;
     }
 
+    // Connection loss while matched: leave the AVLN via Reset (fresh NMK re-key), not Failed
+    // (ISO 15118-5 PLCLinkStatus_005; commit "leave AVLN on matched-state connection loss").
     machine.message(create_lumissil_link_status_cnf(modem_source, 0x00));
-    if (!wait_for_match_state(ctx, SlacState::Failed, machine, 200)) {
-        return assert_true(false, test_name, "did not transition to Failed on negative link-status CNF");
+    auto left_matched = wait_for(std::chrono::milliseconds(200), machine, [&ctx]() {
+        return ctx.status.match_state == SlacState::Reset || ctx.status.match_state == SlacState::Idle;
+    });
+    if (!assert_true(left_matched, test_name, "did not transition to Reset on negative link-status CNF")) {
+        return false;
     }
 
-    return assert_true(not ctx.match_confirm_cache.valid, test_name, "Failed retained cached CM_SLAC_MATCH.CNF");
+    return assert_true(not ctx.match_confirm_cache.valid, test_name, "Reset retained cached CM_SLAC_MATCH.CNF");
 }
 
 bool test_matched_qualcomm_link_status_rejects_only_negative_cnf() {
@@ -1696,9 +1707,14 @@ bool test_matched_qualcomm_link_status_rejects_only_negative_cnf() {
         return false;
     }
 
+    // Connection loss while matched: leave the AVLN via Reset (fresh NMK re-key), not Failed
+    // (ISO 15118-5 PLCLinkStatus_005; commit "leave AVLN on matched-state connection loss").
     machine.message(create_qualcomm_link_status_cnf(modem_source, 0x00));
-    if (!wait_for_match_state(ctx, SlacState::Failed, machine, 200)) {
-        return assert_true(false, test_name, "did not transition to Failed on negative link-status CNF");
+    auto left_matched = wait_for(std::chrono::milliseconds(200), machine, [&ctx]() {
+        return ctx.status.match_state == SlacState::Reset || ctx.status.match_state == SlacState::Idle;
+    });
+    if (!assert_true(left_matched, test_name, "did not transition to Reset on negative link-status CNF")) {
+        return false;
     }
 
     return true;
