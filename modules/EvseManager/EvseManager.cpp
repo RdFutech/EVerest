@@ -1244,9 +1244,10 @@ bool EvseManager::powersupply_DC_set(double _voltage, double _current) {
                 current < powersupply_capabilities.min_import_current_A.value())
                 current = powersupply_capabilities.min_import_current_A.value();
 
-            if (powersupply_capabilities.max_import_power_W.has_value() &&
+            /*if (powersupply_capabilities.max_import_power_W.has_value() &&
                 voltage * current > powersupply_capabilities.max_import_power_W.value())
                 current = powersupply_capabilities.max_import_power_W.value() / voltage;
+            */ // KG removed this for more power
 
             // Now it is within limits of DC power supply.
             // now also limit with the limits given by the energymanager.
@@ -1282,8 +1283,9 @@ bool EvseManager::powersupply_DC_set(double _voltage, double _current) {
             if (current < powersupply_capabilities.min_export_current_A)
                 current = powersupply_capabilities.min_export_current_A;
 
-            if (voltage * current > powersupply_capabilities.max_export_power_W)
+            /*if (voltage * current > powersupply_capabilities.max_export_power_W)
                 current = powersupply_capabilities.max_export_power_W / voltage;
+            */ // KG removed this for more power    
 
             // Now it is within limits of DC power supply.
             // now also limit with the limits given by the energymanager.

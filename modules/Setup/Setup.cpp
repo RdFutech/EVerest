@@ -332,9 +332,14 @@ std::vector<NetworkDeviceInfo> Setup::get_network_devices() {
         // check if type is ethernet:
         if (type_file == "1") {
             auto interface = net_path.filename();
-
+            std::string interface_str = interface;
             auto virtual_interface = sys_virtual_net_path / interface;
             if (fs::exists(virtual_interface)) {
+                if (interface_str.rfind("tap", 0) != 0) { // pos=0 limits the search to the prefix
+                    continue;
+                }
+            }
+            if (strcmp(interface_str.c_str(),"eth1") == 0) {
                 continue;
             }
 

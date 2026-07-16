@@ -972,6 +972,12 @@ bool Charger::evseReplug() {
 bool Charger::cancelTransaction(const types::evse_manager::StopTransactionRequest& request) {
     std::lock_guard<std::recursive_mutex> lock(stateMutex);
     if (transactionActive()) {
+        // If we are cancelling while in Error state, clear the error first
+        // so that Auth module transitions out of FAULTED state
+        if (currentState == EvseState::Error) {
+            signalEvent(types::evse_manager::SessionEventEnum::AllErrorsCleared);
+        }
+
         if (hlc_charging_active) {
             currentState = EvseState::StoppingCharging;
             signal_hlc_stop_charging();
