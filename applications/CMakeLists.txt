@@ -1,3 +1,1 @@
 add_subdirectory(pionix_chargebridge)
-add_subdirectory(cb_tandem_sim)
-add_subdirectory(exi_codec_bridge)

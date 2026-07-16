@@ -20,10 +20,6 @@ set -euo pipefail
 #
 #   eebus           EEBUS integration tests
 #
-#   conformance     ISO 15118-5 SLAC conformance tests (opt-in; needs a root
-#                   cb_tandem_sim process + CAP_NET_RAW; always serial; not
-#                   part of 'all'/'integration')
-#
 # Options:
 #   -j N                 Parallel workers (default: nproc)
 #   --serial             Run tests serially
@@ -256,28 +252,9 @@ case "$SUITE" in
             eebus_tests/eebus_tests.py
         ;;
 
-    conformance)
-        cd "$SCRIPT_DIR"
-        echo "Conformance suite: ISO 15118-5 SLAC tests (opt-in, always serial)."
-        echo "  This needs a root cb_tandem_sim process providing the cb_plc/cb_plc_ev"
-        echo "  TAP devices, e.g.:"
-        echo "    sudo ./build/applications/cb_tandem_sim/cb_tandem_sim --mqtt-port 1884"
-        echo "  WARNING: never point cb_tandem_sim or this suite at the system mosquitto"
-        echo "  broker (port 1883) -- a live chargebridge hardware rig may be attached to"
-        echo "  it. Use an isolated broker instead, e.g.:"
-        echo "    /usr/sbin/mosquitto -p 1884 -d"
-        echo "  See tests/iso15118_conformance_tests/README.md for full setup steps."
-        "$PYTHON" -m pytest \
-            -rA --self-contained-html --max-worker-restart=0 --timeout=300 \
-            --everest-prefix "$PREFIX" --config-file "$SCRIPT_DIR/pytest.ini" \
-            --junitxml="$JUNITXML" --html="$HTML" \
-            "${EXTRA_PYTEST_ARGS[@]}" \
-            iso15118_conformance_tests
-        ;;
-
     *)
         echo "Unknown suite: $SUITE" >&2
-        echo "Valid suites: all, integration, core, framework, asyncapi, ocpp, ocpp16, ocpp201, ocpp21, eebus, conformance" >&2
+        echo "Valid suites: all, integration, core, framework, asyncapi, ocpp, ocpp16, ocpp201, ocpp21, eebus" >&2
         exit 1
         ;;
 
