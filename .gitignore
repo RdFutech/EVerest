@@ -14,3 +14,10 @@ __pycache__/
 *.diff
 *.orig
 *.rej
+
+# Local dev artifacts kept only at the repo root (standards PDFs, scratch
+# databases, dated session dumps). Root-anchored so tracked test fixtures
+# such as lib/everest/ocpp/tests/resources/*.db are not ignored.
+/*.pdf
+/*.db
+/[0-9][0-9][0-9][0-9][0-9][0-9]_*.yaml
