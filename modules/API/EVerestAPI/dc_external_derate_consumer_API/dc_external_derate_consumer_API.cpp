@@ -26,13 +26,16 @@ void dc_external_derate_consumer_API::init() {
     comm_params.heartbeat_period_ms = config.cfg_heartbeat_interval_ms;
     comm_params.communication_check_period_s = config.cfg_communication_check_to_s;
     helper.init(comm_params);
+
+    // setup var forwarding before modules start publishing
+    generate_api_var_plug_temperature_C();
 }
 
 void dc_external_derate_consumer_API::ready() {
     invoke_ready(*p_generic_error);
 
+    // setup commands now, as the target modules are ready
     generate_api_cmd_set_external_derating();
-    generate_api_var_plug_temperature_C();
 
     helper.generate_api_var_communication_check(&comm_check);
     comm_check.start(config.cfg_communication_check_to_s);

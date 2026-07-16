@@ -31,16 +31,8 @@ void ocpp_consumer_API::init() {
     comm_params.communication_check_period_s = config.cfg_communication_check_to_s;
     comm_params.request_reply_timeout_s = config.cfg_request_reply_to_s;
     helper.init(comm_params);
-}
 
-void ocpp_consumer_API::ready() {
-    invoke_ready(*p_main);
-    invoke_ready(*p_generic_error);
-
-    generate_api_cmd_data_transfer();
-    generate_api_cmd_get_variables();
-    generate_api_cmd_set_variables();
-    generate_api_cmd_monitor_variables();
+    // setup var forwarding before modules start publishing
     generate_api_var_security_event();
     generate_api_var_is_connected();
     generate_api_var_boot_notification_response();
@@ -48,6 +40,17 @@ void ocpp_consumer_API::ready() {
     generate_api_var_event_data();
     generate_api_var_charging_schedules();
     generate_api_var_ocpp_message();
+}
+
+void ocpp_consumer_API::ready() {
+    invoke_ready(*p_main);
+    invoke_ready(*p_generic_error);
+
+    // setup commands now, as the target modules are ready
+    generate_api_cmd_data_transfer();
+    generate_api_cmd_get_variables();
+    generate_api_cmd_set_variables();
+    generate_api_cmd_monitor_variables();
 
     helper.generate_api_var_communication_check(&comm_check);
     comm_check.start(config.cfg_communication_check_to_s);

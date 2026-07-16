@@ -61,22 +61,8 @@ void evse_manager_consumer_API::init() {
     comm_params.communication_check_period_s = config.cfg_communication_check_to_s;
     comm_params.request_reply_timeout_s = config.cfg_request_reply_to_s;
     helper.init(comm_params);
-}
 
-void evse_manager_consumer_API::ready() {
-    invoke_ready(*p_main);
-
-    generate_api_cmd_get_evse();
-    generate_api_cmd_enable_disable();
-    generate_api_cmd_pause_charging();
-    generate_api_cmd_resume_charging();
-    generate_api_cmd_stop_transaction();
-    generate_api_cmd_force_unlock();
-    generate_api_cmd_random_delay_enable();
-    generate_api_cmd_random_delay_disable();
-    generate_api_cmd_random_delay_cancel();
-    generate_api_cmd_random_delay_set_duration_s();
-
+    // setup var forwarding before modules start publishing
     generate_api_var_session_event();
     generate_api_var_hlc_session_failed();
     generate_api_var_session_info(); // special, not just forwarded
@@ -97,6 +83,22 @@ void evse_manager_consumer_API::ready() {
     generate_api_var_dc_mode();
     generate_api_var_dc_capabilities();
     generate_api_var_random_delay_countdown();
+}
+
+void evse_manager_consumer_API::ready() {
+    invoke_ready(*p_main);
+
+    // setup commands now, as the target modules are ready
+    generate_api_cmd_get_evse();
+    generate_api_cmd_enable_disable();
+    generate_api_cmd_pause_charging();
+    generate_api_cmd_resume_charging();
+    generate_api_cmd_stop_transaction();
+    generate_api_cmd_force_unlock();
+    generate_api_cmd_random_delay_enable();
+    generate_api_cmd_random_delay_disable();
+    generate_api_cmd_random_delay_cancel();
+    generate_api_cmd_random_delay_set_duration_s();
 
     helper.generate_api_var_communication_check(&comm_check);
     comm_check.start(config.cfg_communication_check_to_s);
@@ -105,7 +107,7 @@ void evse_manager_consumer_API::ready() {
 }
 
 auto evse_manager_consumer_API::forward_and_cache_api_var(std::string const& var) {
-    return helper.forward_and_cache_api_var(var, config.latch_variable_values, [](auto const& val) {
+    return helper.forward_and_cache_api_var(var, config.latch_variable_values, [var = var](auto const& val) {
         using namespace API_types_ext;
         using namespace API_powermeter;
         using namespace API_generic;
@@ -330,16 +332,21 @@ void evse_manager_consumer_API::generate_api_var_random_delay_countdown() {
 }
 
 void evse_manager_consumer_API::generate_api_var_session_info() {
+    auto latched_publish = forward_and_cache_api_var("session_info");
     this->session_info.handle()->set_publish_callback(
-        [this](const everest::lib::API::V1_0::types::evse_manager::SessionInfo& external) {
+        [this, latched_publish = std::move(latched_publish)](
+            const everest::lib::API::V1_0::types::evse_manager::SessionInfo& external) {
             static const auto topic = helper.get_topics().everest_to_extern("session_info");
             try {
-                auto&& payload = serialize(external);
-                mqtt_v.publish(topic, payload);
+                latched_publish(external);
+                // auto&& payload = serialize(external);
+                // mqtt_v.publish(topic, payload);
             } catch (const std::exception& e) {
                 EVLOG_warning << "Variable: '" << topic << "' failed with -> " << e.what();
             } catch (...) {
-                EVLOG_warning << "Invalid data: Cannot convert internal to external or serialize it.\n" << topic;
+                EVLOG_warning << "Invalid data: Cannot convert internal to external "
+                                 "or serialize it.\n"
+                              << topic;
             }
         });
 

@@ -24,14 +24,15 @@ void session_cost_consumer_API::init() {
     comm_params.heartbeat_period_ms = config.cfg_heartbeat_interval_ms;
     comm_params.communication_check_period_s = config.cfg_communication_check_to_s;
     helper.init(comm_params);
+
+    // setup var forwarding before modules start publishing
+    generate_api_var_tariff_message();
+    generate_api_var_session_cost();
+    generate_api_var_default_price();
 }
 
 void session_cost_consumer_API::ready() {
     invoke_ready(*p_main);
-
-    generate_api_var_tariff_message();
-    generate_api_var_session_cost();
-    generate_api_var_default_price();
 
     helper.generate_api_var_communication_check(&comm_check);
     comm_check.start(config.cfg_communication_check_to_s);
