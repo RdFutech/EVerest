@@ -27,8 +27,8 @@ void DinEvEngine::on_packet(io::v2gtp::PayloadType, const io::StreamInputView& v
     // DIN dispatch is by protocol context; the payload type is not needed to decode.
     message_exchange.set_request(std::make_unique<message_din::Variant>(view));
 
-    // feedback.v2g_message is intentionally not called for DIN (the callback is typed message_20::Type;
-    // a protocol-neutral generalization comes later).
+    // Report the concrete incoming DIN SPEC 70121 response type so the EVCC module logs its real name.
+    ctx.feedback.v2g_message(ctx.peek_response_type());
 
     const auto res = fsm.feed(din::ev::Event::V2GTP_MESSAGE);
 
@@ -58,10 +58,8 @@ std::optional<EvEngine::Outgoing> DinEvEngine::take_outgoing() {
     if (not got_request) {
         return std::nullopt;
     }
-    (void)message_type;
-    // The Outgoing message type is typed message_20::Type; DIN reports None until the feedback is
-    // generalized (v2g_message for DIN is out of scope for now).
-    return Outgoing{payload_size, payload_type, message_20::Type::None};
+    // message_type is the concrete message_din::Type; report it so the EVCC module logs the real name.
+    return Outgoing{payload_size, payload_type, message_type};
 }
 
 bool DinEvEngine::is_finished() const {

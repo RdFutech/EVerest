@@ -21,6 +21,7 @@
 #include <iso15118/message/service_detail.hpp>
 #include <iso15118/message/service_selection.hpp>
 #include <iso15118/message/type.hpp>
+#include <iso15118/message/v2g_message_type.hpp>
 
 namespace iso15118::session {
 
@@ -83,7 +84,7 @@ struct Callbacks {
     std::function<void(const DcChargeLoopReq&)> dc_charge_loop_req;
     std::function<void(const DcMaximumLimits&)> dc_max_limits;
     std::function<void(const AcChargeLoopReq&)> ac_charge_loop_req;
-    std::function<void(const message_20::Type&)> v2g_message;
+    std::function<void(const V2gMessageType&)> v2g_message;
     std::function<void(const std::string&)> evccid;
     std::function<void(const std::string&)> selected_protocol;
 
@@ -121,7 +122,7 @@ public:
     void dc_charge_loop_req(const feedback::DcChargeLoopReq&) const;
     void dc_max_limits(const feedback::DcMaximumLimits&) const;
     void ac_charge_loop_req(const feedback::AcChargeLoopReq&) const;
-    void v2g_message(const message_20::Type&) const;
+    void v2g_message(const V2gMessageType&) const;
     void evcc_id(const std::string&) const;
     void selected_protocol(const std::string&) const;
 

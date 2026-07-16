@@ -12,6 +12,7 @@
 #include <iso15118/io/sdp.hpp>
 #include <iso15118/io/stream_view.hpp>
 #include <iso15118/message/type.hpp>
+#include <iso15118/message/v2g_message_type.hpp>
 
 namespace iso15118 {
 
@@ -26,7 +27,7 @@ public:
     struct Outgoing {
         size_t payload_size;
         io::v2gtp::PayloadType payload_type;
-        message_20::Type message_type;
+        V2gMessageType message_type;
     };
 
     // Feed SEND_REQUEST into the initial state so it emits its first request.

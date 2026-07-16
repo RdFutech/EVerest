@@ -306,8 +306,8 @@ SCENARIO("EVCC and SECC complete a full DC session over an in-process mutual-TLS
             rec.ev_dlink_error.store(true);
         }
     };
-    ev_callbacks.v2g_message = [&](const message_20::Type& type) {
-        if (type == message_20::Type::DC_ChargeLoopRes) {
+    ev_callbacks.v2g_message = [&](const V2gMessageType& type) {
+        if (type == V2gMessageType{message_20::Type::DC_ChargeLoopRes}) {
             rec.ev_charge_loop_res_count++;
         }
     };

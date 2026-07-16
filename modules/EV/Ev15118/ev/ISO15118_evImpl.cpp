@@ -408,7 +408,7 @@ iso15118::session::ev::feedback::Callbacks ISO15118_evImpl::create_callbacks() {
                       << " voltage=" << limits.voltage;
     };
 
-    callbacks.v2g_message = [this](const iso15118::message_20::Type&) {};
+    callbacks.v2g_message = [this](const iso15118::V2gMessageType&) {};
 
     return callbacks;
 }

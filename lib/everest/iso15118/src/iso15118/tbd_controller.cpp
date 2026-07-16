@@ -81,6 +81,15 @@ void TbdController::loop() {
             shutdown_signaled = true;
         }
 
+        if (kill_session_requested.exchange(false) and session) {
+            // D-LINK went down (e.g. the EV unplugged): the TCP link over the
+            // PLC is dead, terminate the session now instead of letting it
+            // linger until the sequence timeout ([V2G2-536]: a D-LINK
+            // termination terminates the V2G session).
+            logf_info("D-LINK down: terminating the running V2G session");
+            session->close();
+        }
+
         if (session) {
             try {
                 const auto next_session_event = session->poll();
@@ -181,6 +190,7 @@ void TbdController::set_dlink_ready(bool ready) {
         logf_info("V2G communication setup timeout started (%u ms)", V2G_COMMUNICATION_SETUP_TIMEOUT_MS);
     } else {
         communication_setup_timeout.reset();
+        kill_session_requested.store(true);
     }
 }
 

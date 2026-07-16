@@ -375,7 +375,7 @@ std::unique_ptr<SeccEngine> Session::create_engine(ProtocolId protocol_id) {
 void Session::send_response() {
     size_t payload_size;
     io::v2gtp::PayloadType payload_type;
-    message_20::Type response_type;
+    V2gMessageType response_type;
 
     if (pending_sap_outgoing.has_value()) {
         payload_size = pending_sap_outgoing->payload_size;
@@ -439,6 +439,11 @@ void Session::handle_connection_event(io::ConnectionEvent event) {
     case Event::CLOSED:
         state.connected = false;
         logf_info("Connection is closed");
+        // The transport is gone, so this session cannot continue: mark the
+        // driver stopped so the controller reaps it. A lingering session
+        // otherwise blocks the SDP server (new discovery attempts are
+        // refused) until the 40 s sequence timeout finally fires.
+        driver_stopped = true;
         return;
     }
 }

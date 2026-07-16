@@ -7,6 +7,7 @@
 
 #include <iso15118/d20/ac_powers.hpp>
 #include <iso15118/message/type.hpp>
+#include <iso15118/message/v2g_message_type.hpp>
 #include <iso15118/session/feedback.hpp>
 
 namespace iso15118::session::ev {
@@ -36,7 +37,7 @@ struct Callbacks {
     std::function<void(const std::string&)> selected_protocol;
     std::function<void(const std::string&)> evse_id;
     std::function<void(const DcMaximumLimits&)> dc_evse_present_limits;
-    std::function<void(const message_20::Type&)> v2g_message;
+    std::function<void(const V2gMessageType&)> v2g_message;
 };
 
 } // namespace feedback
@@ -55,7 +56,7 @@ public:
     void selected_protocol(const std::string&) const;
     void evse_id(const std::string&) const;
     void dc_evse_present_limits(const feedback::DcMaximumLimits&) const;
-    void v2g_message(const message_20::Type&) const;
+    void v2g_message(const V2gMessageType&) const;
 
 private:
     feedback::Callbacks callbacks;

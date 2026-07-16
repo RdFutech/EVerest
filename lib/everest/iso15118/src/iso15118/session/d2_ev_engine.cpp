@@ -27,8 +27,8 @@ void D2EvEngine::on_packet(io::v2gtp::PayloadType, const io::StreamInputView& vi
     // All ISO 15118-2 messages share the single SAP payload type; disambiguation happens at decode.
     message_exchange.set_request(std::make_unique<message_2::Variant>(view));
 
-    // Note: feedback.v2g_message is intentionally not called for incoming ISO-2 messages (it is typed
-    // to message_20::Type; a protocol-neutral generalization is planned).
+    // Report the concrete incoming ISO 15118-2 response type so the EVCC module logs its real name.
+    ctx.feedback.v2g_message(ctx.peek_response_type());
 
     const auto res = fsm.feed(d2::ev::Event::V2GTP_MESSAGE);
 
@@ -58,8 +58,8 @@ std::optional<EvEngine::Outgoing> D2EvEngine::take_outgoing() {
     if (not got_request) {
         return std::nullopt;
     }
-    (void)message_type; // message_2::Type; the outgoing v2g_message feedback stays protocol-neutral (None).
-    return Outgoing{payload_size, payload_type, message_20::Type::None};
+    // message_type is the concrete message_2::Type; report it so the EVCC module logs the real name.
+    return Outgoing{payload_size, payload_type, message_type};
 }
 
 bool D2EvEngine::is_finished() const {

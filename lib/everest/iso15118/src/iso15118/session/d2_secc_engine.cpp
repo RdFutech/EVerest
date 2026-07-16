@@ -100,6 +100,9 @@ void D2SeccEngine::on_packet(io::v2gtp::PayloadType payload_type, const io::Stre
     // disambiguation of the concrete message happens at decode.
     message_exchange.set_request(std::make_unique<message_2::Variant>(view));
 
+    // Report the concrete incoming ISO 15118-2 request type so the module logs its real name.
+    ctx.feedback.v2g_message(ctx.peek_request_type());
+
     drive_request(fsm, message_exchange, d2::Event::V2GTP_MESSAGE);
 }
 
@@ -129,8 +132,8 @@ std::optional<SeccEngine::Outgoing> D2SeccEngine::take_outgoing() {
     if (not got_response) {
         return std::nullopt;
     }
-    (void)message_type; // message_2::Type; the v2g_message feedback stays protocol-neutral (None).
-    return Outgoing{payload_size, payload_type, message_20::Type::None};
+    // message_type is the concrete message_2::Type; report it so the module logs the real name.
+    return Outgoing{payload_size, payload_type, message_type};
 }
 
 bool D2SeccEngine::is_finished() const {

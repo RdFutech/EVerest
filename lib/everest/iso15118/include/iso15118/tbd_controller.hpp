@@ -63,6 +63,9 @@ private:
     std::unique_ptr<Session> session;
 
     std::atomic_bool shutdown_active{false};
+    // Set on set_dlink_ready(false): the data link is gone, so a running
+    // session must be terminated (handled on the loop() thread).
+    std::atomic_bool kill_session_requested{false};
 
     // callbacks for sdp server
     void handle_sdp_server_input();

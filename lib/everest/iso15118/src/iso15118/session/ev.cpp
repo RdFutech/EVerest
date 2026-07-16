@@ -381,7 +381,7 @@ std::optional<ProtocolId> EvSession::selected_protocol() const {
 void EvSession::send_request() {
     size_t payload_size;
     io::v2gtp::PayloadType payload_type;
-    message_20::Type message_type;
+    V2gMessageType message_type;
 
     if (pending_sap_outgoing.has_value()) {
         payload_size = pending_sap_outgoing->payload_size;

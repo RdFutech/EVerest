@@ -57,7 +57,7 @@ void Feedback::dc_evse_present_limits(const feedback::DcMaximumLimits& limits) c
     call_if_available(callbacks.dc_evse_present_limits, limits);
 }
 
-void Feedback::v2g_message(const message_20::Type& type) const {
+void Feedback::v2g_message(const V2gMessageType& type) const {
     call_if_available(callbacks.v2g_message, type);
 }
 
