@@ -302,6 +302,10 @@ private:
 
     types::iso15118_charger::DC_EVSEMaximumLimits currentEvseMaxLimits;
 
+    // Debug: track the DC "wait for auth" power gate so we only log on change (mainloop runs every 50ms).
+    // -1 = not yet evaluated, 0 = last seen unblocked (power available), 1 = last seen blocked (no power).
+    int dc_auth_gate_last_logged{-1};
+
     static constexpr auto SLEEP_BEFORE_ENABLING_PWM_HLC_MODE = std::chrono::seconds(1);
     static constexpr auto MAINLOOP_UPDATE_RATE = std::chrono::milliseconds(50);
 

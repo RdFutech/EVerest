@@ -61,6 +61,19 @@ types::energy::ExternalLimits get_external_limits(const std::string& data, bool 
         external_limits.schedule_export.emplace(std::vector<types::energy::ScheduleReqEntry>(1, target_entry));
         external_limits.schedule_import.emplace(std::vector<types::energy::ScheduleReqEntry>(1, zero_entry));
     }
+
+    // Debug: make explicit what limit the API forwards to the EnergyManager. This distinguishes
+    // "a 0 was requested" from "a non-zero was requested but the enforced HLC limit ends up 0W".
+    const std::string unit = is_watts ? "W" : "A";
+    if (limit <= 0) {
+        EVLOG_warning << "[API limit] requested " << limit << unit
+                      << " -> IMPORT limit forced to 0 (charging blocked); EXPORT limit set to " << std::fabs(limit)
+                      << unit;
+    } else {
+        EVLOG_info << "[API limit] requested " << limit << unit << " -> IMPORT limit " << std::fabs(limit) << unit
+                   << " (import_present=" << external_limits.schedule_import.has_value()
+                   << ", export_present=" << external_limits.schedule_export.has_value() << ")";
+    }
     return external_limits;
 }
 
@@ -212,6 +225,10 @@ void API::init() {
         std::string var_limits = var_base + "limits";
         evse->subscribe_limits([this, var_limits](types::evse_manager::Limits limits) {
             json limits_json = limits;
+            // Debug: this is what the EVSE actually ends up offering after the EnergyManager enforced its limits.
+            // Correlate this with the "[API limit] requested ..." line to see whether a 0W HLC limit was requested
+            // by us or produced by the EnergyManager.
+            EVLOG_info << "[API limit] EVSE resulting limits: " << limits_json.dump();
             this->mqtt.publish(var_limits, limits_json.dump());
         });
 
@@ -295,6 +312,7 @@ void API::init() {
         std::string cmd_set_limit = cmd_base + "set_limit_amps";
         this->mqtt.subscribe(cmd_set_limit, [&evse](const std::string& data) {
             try {
+                EVLOG_info << "[API limit] received set_limit_amps: '" << data << "'";
                 const auto external_limits = get_external_limits(data, false);
                 evse->call_set_external_limits(external_limits);
             } catch (const std::invalid_argument& e) {
@@ -307,6 +325,7 @@ void API::init() {
         std::string cmd_set_limit_watts = cmd_base + "set_limit_watts";
         this->mqtt.subscribe(cmd_set_limit_watts, [&evse](const std::string& data) {
             try {
+                EVLOG_info << "[API limit] received set_limit_watts: '" << data << "'";
                 const auto external_limits = get_external_limits(data, true);
                 evse->call_set_external_limits(external_limits);
             } catch (const std::invalid_argument& e) {

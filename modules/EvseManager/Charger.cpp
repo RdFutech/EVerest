@@ -176,13 +176,46 @@ void Charger::runStateMachine() {
                 std::this_thread::sleep_for(SLEEP_BEFORE_ENABLING_PWM_HLC_MODE);
                 update_pwm_now(PWM_5_PERCENT);
             }
+
+            // reset the debug gate tracker so a fresh session logs its blocking reason again
+            dc_auth_gate_last_logged = -1;
         }
 
         // Wait for Energy Manager to supply some power, otherwise wait here.
         // If we have zero power, some cars will not like the ChargingParameter message.
         if (charge_mode == ChargeMode::DC &&
             !(currentEvseMaxLimits.EVSEMaximumCurrentLimit > 0 && currentEvseMaxLimits.EVSEMaximumPowerLimit > 0)) {
+
+            // Debug: explain exactly why we stay in "Wait for Auth" instead of starting the transaction.
+            // Logged only on change to avoid spamming the 50ms mainloop.
+            if (dc_auth_gate_last_logged != 1) {
+                dc_auth_gate_last_logged = 1;
+                const bool has_power = currentEvseMaxLimits.EVSEMaximumPowerLimit > 0;
+                const bool has_current = currentEvseMaxLimits.EVSEMaximumCurrentLimit > 0;
+                session_log.evse(
+                    false,
+                    fmt::format(
+                        "Staying in WaitForAuth: EnergyManager supplies no usable DC limit yet "
+                        "(EVSEMaximumPowerLimit={}W, EVSEMaximumCurrentLimit={}A) -> blocked because {}. "
+                        "Auth is ready (AuthorizedEIM={}, AuthorizedPnC={}) but the transaction cannot start until "
+                        "BOTH power and current are > 0. Root cause is upstream (EnergyManager enforced limit / "
+                        "'Change HLC Limits').",
+                        currentEvseMaxLimits.EVSEMaximumPowerLimit, currentEvseMaxLimits.EVSEMaximumCurrentLimit,
+                        (!has_power && !has_current) ? "power AND current are 0"
+                                                     : (!has_power ? "power is 0" : "current is 0"),
+                        AuthorizedEIM(), AuthorizedPnC()));
+            }
             break;
+        }
+
+        // Debug: DC power gate is satisfied now, note the transition once.
+        if (charge_mode == ChargeMode::DC && dc_auth_gate_last_logged == 1) {
+            dc_auth_gate_last_logged = 0;
+            session_log.evse(
+                false, fmt::format("WaitForAuth power gate cleared: DC limits now usable "
+                                   "(EVSEMaximumPowerLimit={}W, EVSEMaximumCurrentLimit={}A). Proceeding to authorize.",
+                                   currentEvseMaxLimits.EVSEMaximumPowerLimit,
+                                   currentEvseMaxLimits.EVSEMaximumCurrentLimit));
         }
 
         // SLAC is running in the background trying to setup a PLC connection.

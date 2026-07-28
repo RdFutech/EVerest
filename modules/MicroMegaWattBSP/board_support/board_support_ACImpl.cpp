@@ -114,6 +114,11 @@ void board_support_ACImpl::handle_evse_replug(int& value) {
     mod->serial.replug(value);
 };
 
+void board_support_ACImpl::handle_evse_replug_with_proximity(int& value) {
+    // this hardware has no proximity relay, behave like a normal replug
+    mod->serial.replug(value);
+};
+
 double board_support_ACImpl::handle_read_pp_ampacity() {
     std::lock_guard<std::mutex> lock(capsMutex);
     return caps.max_current_A_import;

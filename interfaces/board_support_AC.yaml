@@ -75,6 +75,16 @@ cmds:
       value:
         description: Time in ms for the duration of the replug sequence
         type: integer
+  evse_replug_with_proximity:
+    description: >-
+      Same as evse_replug but additionally activates the proximity relay during
+      the replug sequence. Initiates a virtual replug sequence without restarting
+      the session. Emits a EvseReplugStarted event if supported and started and a
+      EvseReplugFinished once done.
+    arguments:
+      value:
+        description: Time in ms for the duration of the replug sequence
+        type: integer
   read_pp_ampacity:
     description: >-
       Read the current carrying capacity of the connected cable in ampere.
