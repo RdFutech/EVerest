@@ -14,6 +14,8 @@
 
 // ev@75ac1216-19eb-4182-a85c-820f1fc2c091:v1
 #include "utils/thread.hpp"
+#include <mutex>
+#include <optional>
 // ev@75ac1216-19eb-4182-a85c-820f1fc2c091:v1
 
 namespace module {
@@ -54,6 +56,15 @@ private:
     types::energy::LimitsRes last_enforced_limits;
     float last_target_voltage{-9999};
     float last_actual_voltage{-9999};
+    // Protects last_enforced_limits, last_target_voltage, last_actual_voltage and last_root_limits.
+    // Shared between handle_enforce_limits (energy_grid cmd thread) and the 1 s loop started in ready().
+    // Never taken together with energy_mutex.
+    std::mutex dc_limits_mutex;
+    // Last root side limits received from the EnergyManager (DC only), re-used by the 1 s loop to recalculate the
+    // HLC current limit when the EV target voltage or the actual voltage changes between two enforce_limits calls.
+    std::optional<types::energy::LimitsRes> last_root_limits;
+    // Caller must hold dc_limits_mutex.
+    void update_dc_hlc_limits(const types::energy::LimitsRes& root_limits);
     void clear_import_request_schedule();
     void clear_export_request_schedule();
     void clear_request_schedules();

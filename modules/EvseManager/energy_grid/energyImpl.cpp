@@ -193,6 +193,30 @@ void energyImpl::ready() {
                 // EVLOG_info << "Outgoing request " << energy_flow_request;
             }
 
+            // DC: recalculate the HLC current limit (W -> A) every second with the last limit of the EnergyManager.
+            // Without this the car keeps the max current until the next enforce_limits call, which may come much
+            // later than the target voltage of the car (PreCharge). Only acts if target or actual voltage changed.
+            // energy_mutex is released here on purpose: dc_limits_mutex is never held together with it.
+            if (mod->config.charge_mode == "DC") {
+                try {
+                    std::lock_guard<std::mutex> lock(this->dc_limits_mutex);
+                    if (s == Charger::EvseState::Charging || s == Charger::EvseState::PrepareCharging) {
+                        if (last_root_limits.has_value() && mod->get_ev_info().target_voltage.value_or(0.) > 10) {
+                            update_dc_hlc_limits(last_root_limits.value());
+                        }
+                    } else if (s != Charger::EvseState::WaitingForEnergy &&
+                               s != Charger::EvseState::WaitingForAuthentication &&
+                               s != Charger::EvseState::ChargingPausedEV) {
+                        // we do not request energy (session ended): never re-use this limit in a next session
+                        last_root_limits.reset();
+                    }
+                } catch (const std::exception& e) {
+                    EVLOG_error << "Could not update DC HLC limits: " << e.what();
+                } catch (...) {
+                    EVLOG_error << "Could not update DC HLC limits";
+                }
+            }
+
             sleep(1);
         }
     }).detach();
@@ -261,111 +285,118 @@ void energyImpl::handle_enforce_limits(types::energy::EnforcedLimits& value) {
             // DC mode apply limit at the leave side, we get root side limits here from EnergyManager on ACDC!
             // FIXME: multiply by conversion_efficiency here!
             if (value.limits_root_side.has_value() && value.limits_root_side.value().total_power_W.has_value()) {
-                float watt_leave_side = value.limits_root_side.value().total_power_W.value();
-                float ampere_root_side = value.limits_root_side.value().ac_max_current_A.value();
-
-                auto ev_info = mod->get_ev_info();
-                float target_voltage = ev_info.target_voltage.value_or(0.);
-                float actual_voltage = ev_info.present_voltage.value_or(0.);
-
-                // did the values change since the last call?
-                if (last_enforced_limits.total_power_W != watt_leave_side ||
-                    last_enforced_limits.ac_max_current_A != ampere_root_side ||
-                    target_voltage != last_target_voltage || voltage_changed(actual_voltage, last_actual_voltage)) {
-
-                    last_enforced_limits = value.limits_root_side.value();
-                    last_target_voltage = target_voltage;
-                    last_actual_voltage = actual_voltage;
-
-                    // tell car our new limits
-                    types::iso15118_charger::DC_EVSEMaximumLimits evseMaxLimits;
-
-                    if (target_voltage > 10) {
-                        // we use target_voltage here to calculate current limit.
-                        // If target_voltage is a lot higher then the actual voltage the
-                        // current limit is too low, i.e. charging will not reach the actual watt value.
-                        // FIXME: we could use some magic here that involves actual measured voltage as well.
-                        if (actual_voltage > 10) {
-                            evseMaxLimits.EVSEMaximumCurrentLimit =
-                                value.limits_root_side.value().total_power_W.value() / actual_voltage;
-                        } else {
-                            evseMaxLimits.EVSEMaximumCurrentLimit =
-                                value.limits_root_side.value().total_power_W.value() / target_voltage;
-                        }
-                    } else {
-                        evseMaxLimits.EVSEMaximumCurrentLimit = mod->powersupply_capabilities.max_export_current_A;
-                    }
-
-                    if (evseMaxLimits.EVSEMaximumCurrentLimit > mod->powersupply_capabilities.max_export_current_A)
-                        evseMaxLimits.EVSEMaximumCurrentLimit = mod->powersupply_capabilities.max_export_current_A;
-
-                    if (mod->powersupply_capabilities.max_import_current_A.has_value() &&
-                        evseMaxLimits.EVSEMaximumCurrentLimit <
-                            -mod->powersupply_capabilities.max_import_current_A.value())
-                        evseMaxLimits.EVSEMaximumCurrentLimit =
-                            -mod->powersupply_capabilities.max_import_current_A.value();
-
-                    // now evseMaxLimits.EVSEMaximumCurrentLimit is between
-                    // -max_import_current_A ... +max_export_current_A
-
-                    evseMaxLimits.EVSEMaximumPowerLimit = value.limits_root_side.value().total_power_W.value();
-                    if (evseMaxLimits.EVSEMaximumPowerLimit > mod->powersupply_capabilities.max_export_power_W)
-                        evseMaxLimits.EVSEMaximumPowerLimit = mod->powersupply_capabilities.max_export_power_W;
-
-                    if (mod->powersupply_capabilities.max_import_power_W.has_value() &&
-                        evseMaxLimits.EVSEMaximumPowerLimit < -mod->powersupply_capabilities.max_import_power_W.value())
-                        evseMaxLimits.EVSEMaximumPowerLimit = -mod->powersupply_capabilities.max_import_power_W.value();
-
-                    // now evseMaxLimits.EVSEMaximumPowerLimit is between
-                    // -max_import_power_W ... +max_export_power_W
-
-                    evseMaxLimits.EVSEMaximumVoltageLimit = mod->powersupply_capabilities.max_export_voltage_V;
-
-                    // FIXME: we tell the ISO stack positive numbers for DIN spec and ISO-2 here in case of exporting to
-                    // grid. This needs to be fixed in the transition to -20 for BPT.
-                    if (evseMaxLimits.EVSEMaximumPowerLimit < 0 || evseMaxLimits.EVSEMaximumCurrentLimit < 0) {
-                        // we are exporting power back to the grid
-                        if (mod->config.hack_allow_bpt_with_iso2) {
-                            if (evseMaxLimits.EVSEMaximumPowerLimit < 0) {
-                                evseMaxLimits.EVSEMaximumPowerLimit = -evseMaxLimits.EVSEMaximumPowerLimit;
-                                mod->is_actually_exporting_to_grid = true;
-                            } else {
-                                mod->is_actually_exporting_to_grid = false;
-                            }
-
-                            if (evseMaxLimits.EVSEMaximumCurrentLimit < 0) {
-                                evseMaxLimits.EVSEMaximumCurrentLimit = -evseMaxLimits.EVSEMaximumCurrentLimit;
-                                mod->is_actually_exporting_to_grid = true;
-                            } else {
-                                mod->is_actually_exporting_to_grid = false;
-                            }
-                        } else {
-                            EVLOG_error << "Bidirectional export back to grid requested, but not supported. Enable "
-                                           "ISO-20 or set hack_allow_bpt_with_iso2 config option.";
-                            evseMaxLimits.EVSEMaximumPowerLimit = 0.;
-                            evseMaxLimits.EVSEMaximumCurrentLimit = 0.;
-                        }
-                    } else {
-                        mod->is_actually_exporting_to_grid = false;
-                    }
-
-                    session_log.evse(
-                        true,
-                        fmt::format("Change HLC Limits: {}W/{}A, target_voltage {}, actual_voltage {}, hack_bpt {}",
-                                    evseMaxLimits.EVSEMaximumPowerLimit, evseMaxLimits.EVSEMaximumCurrentLimit,
-                                    target_voltage, actual_voltage, mod->is_actually_exporting_to_grid));
-                    mod->r_hlc[0]->call_set_DC_EVSEMaximumLimits(evseMaxLimits);
-                    mod->charger->inform_new_evse_max_hlc_limits(evseMaxLimits);
-
-                    // This is just neccessary to switch between charging and discharging
-                    mod->apply_new_target_voltage_current();
-
-                    // Note: If the limits are lower then before, we could tell the DC power supply to
-                    // ramp down already here instead of waiting for the car to request less power.
-                    // Some cars may not like it, so we wait for the car to request less for now.
+                std::lock_guard<std::mutex> lock(this->dc_limits_mutex);
+                // remember the limit, so the 1 s loop in ready() can recalculate the HLC current limit as soon as
+                // the EV target voltage or the actual voltage changes (EnergyManager cycle may be much slower)
+                if (value.limits_root_side.value().ac_max_current_A.has_value()) {
+                    last_root_limits = value.limits_root_side.value();
                 }
+                update_dc_hlc_limits(value.limits_root_side.value());
             }
         }
+    }
+}
+
+// Tell the car our new DC limits (HLC) based on the root side limits of the EnergyManager.
+// Called from handle_enforce_limits and from the 1 s loop in ready(). Caller must hold dc_limits_mutex.
+void energyImpl::update_dc_hlc_limits(const types::energy::LimitsRes& root_limits) {
+    float watt_leave_side = root_limits.total_power_W.value();
+    float ampere_root_side = root_limits.ac_max_current_A.value();
+
+    auto ev_info = mod->get_ev_info();
+    float target_voltage = ev_info.target_voltage.value_or(0.);
+    float actual_voltage = ev_info.present_voltage.value_or(0.);
+
+    // did the values change since the last call?
+    if (last_enforced_limits.total_power_W != watt_leave_side ||
+        last_enforced_limits.ac_max_current_A != ampere_root_side ||
+        target_voltage != last_target_voltage || voltage_changed(actual_voltage, last_actual_voltage)) {
+
+        last_enforced_limits = root_limits;
+        last_target_voltage = target_voltage;
+        last_actual_voltage = actual_voltage;
+
+        // tell car our new limits
+        types::iso15118_charger::DC_EVSEMaximumLimits evseMaxLimits;
+
+        if (target_voltage > 10) {
+            // we use target_voltage here to calculate current limit.
+            // If target_voltage is a lot higher then the actual voltage the
+            // current limit is too low, i.e. charging will not reach the actual watt value.
+            // FIXME: we could use some magic here that involves actual measured voltage as well.
+            if (actual_voltage > 10) {
+                evseMaxLimits.EVSEMaximumCurrentLimit = root_limits.total_power_W.value() / actual_voltage;
+            } else {
+                evseMaxLimits.EVSEMaximumCurrentLimit = root_limits.total_power_W.value() / target_voltage;
+            }
+        } else {
+            evseMaxLimits.EVSEMaximumCurrentLimit = mod->powersupply_capabilities.max_export_current_A;
+        }
+
+        if (evseMaxLimits.EVSEMaximumCurrentLimit > mod->powersupply_capabilities.max_export_current_A)
+            evseMaxLimits.EVSEMaximumCurrentLimit = mod->powersupply_capabilities.max_export_current_A;
+
+        if (mod->powersupply_capabilities.max_import_current_A.has_value() &&
+            evseMaxLimits.EVSEMaximumCurrentLimit < -mod->powersupply_capabilities.max_import_current_A.value())
+            evseMaxLimits.EVSEMaximumCurrentLimit = -mod->powersupply_capabilities.max_import_current_A.value();
+
+        // now evseMaxLimits.EVSEMaximumCurrentLimit is between
+        // -max_import_current_A ... +max_export_current_A
+
+        evseMaxLimits.EVSEMaximumPowerLimit = root_limits.total_power_W.value();
+        if (evseMaxLimits.EVSEMaximumPowerLimit > mod->powersupply_capabilities.max_export_power_W)
+            evseMaxLimits.EVSEMaximumPowerLimit = mod->powersupply_capabilities.max_export_power_W;
+
+        if (mod->powersupply_capabilities.max_import_power_W.has_value() &&
+            evseMaxLimits.EVSEMaximumPowerLimit < -mod->powersupply_capabilities.max_import_power_W.value())
+            evseMaxLimits.EVSEMaximumPowerLimit = -mod->powersupply_capabilities.max_import_power_W.value();
+
+        // now evseMaxLimits.EVSEMaximumPowerLimit is between
+        // -max_import_power_W ... +max_export_power_W
+
+        evseMaxLimits.EVSEMaximumVoltageLimit = mod->powersupply_capabilities.max_export_voltage_V;
+
+        // FIXME: we tell the ISO stack positive numbers for DIN spec and ISO-2 here in case of exporting to
+        // grid. This needs to be fixed in the transition to -20 for BPT.
+        if (evseMaxLimits.EVSEMaximumPowerLimit < 0 || evseMaxLimits.EVSEMaximumCurrentLimit < 0) {
+            // we are exporting power back to the grid
+            if (mod->config.hack_allow_bpt_with_iso2) {
+                if (evseMaxLimits.EVSEMaximumPowerLimit < 0) {
+                    evseMaxLimits.EVSEMaximumPowerLimit = -evseMaxLimits.EVSEMaximumPowerLimit;
+                    mod->is_actually_exporting_to_grid = true;
+                } else {
+                    mod->is_actually_exporting_to_grid = false;
+                }
+
+                if (evseMaxLimits.EVSEMaximumCurrentLimit < 0) {
+                    evseMaxLimits.EVSEMaximumCurrentLimit = -evseMaxLimits.EVSEMaximumCurrentLimit;
+                    mod->is_actually_exporting_to_grid = true;
+                } else {
+                    mod->is_actually_exporting_to_grid = false;
+                }
+            } else {
+                EVLOG_error << "Bidirectional export back to grid requested, but not supported. Enable "
+                               "ISO-20 or set hack_allow_bpt_with_iso2 config option.";
+                evseMaxLimits.EVSEMaximumPowerLimit = 0.;
+                evseMaxLimits.EVSEMaximumCurrentLimit = 0.;
+            }
+        } else {
+            mod->is_actually_exporting_to_grid = false;
+        }
+
+        session_log.evse(true,
+                         fmt::format("Change HLC Limits: {}W/{}A, target_voltage {}, actual_voltage {}, hack_bpt {}",
+                                     evseMaxLimits.EVSEMaximumPowerLimit, evseMaxLimits.EVSEMaximumCurrentLimit,
+                                     target_voltage, actual_voltage, mod->is_actually_exporting_to_grid));
+        mod->r_hlc[0]->call_set_DC_EVSEMaximumLimits(evseMaxLimits);
+        mod->charger->inform_new_evse_max_hlc_limits(evseMaxLimits);
+
+        // This is just neccessary to switch between charging and discharging
+        mod->apply_new_target_voltage_current();
+
+        // Note: If the limits are lower then before, we could tell the DC power supply to
+        // ramp down already here instead of waiting for the car to request less power.
+        // Some cars may not like it, so we wait for the car to request less for now.
     }
 }
 
