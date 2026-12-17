@@ -398,20 +398,30 @@ void EvseManager::ready() {
 
         // implement Auth handlers
         r_hlc[0]->subscribe_Require_Auth_EIM([this]() {
-            //  Do we have auth already (i.e. delayed HLC after charging already running)?
-            if ((config.dbg_hlc_auth_after_tstep && charger->Authorized_EIM_ready_for_HLC()) ||
-                (!config.dbg_hlc_auth_after_tstep && charger->Authorized_EIM())) {
-                {
-                    std::scoped_lock lock(hlc_mutex);
-                    hlc_waiting_for_auth_eim = false;
-                    hlc_waiting_for_auth_pnc = false;
-                }
-                r_hlc[0]->call_set_Auth_Okay_EIM(true);
-            } else {
-                p_token_provider->publish_provided_token(autocharge_token);
+            // Set the waiting flag before the check below. The other way around, an authorization that arrives in between
+            // finds no one waiting in charger_was_authorized() and is never passed on to HLC: the EV then stays in
+            // (Contract)Authentication until its timeout (20231200001, 2026-12-17: 2.5 min, the start failed).
+            {
                 std::scoped_lock lock(hlc_mutex);
                 hlc_waiting_for_auth_eim = true;
                 hlc_waiting_for_auth_pnc = false;
+            }
+            //  Do we have auth already (i.e. delayed HLC after charging already running)?
+            if ((config.dbg_hlc_auth_after_tstep && charger->Authorized_EIM_ready_for_HLC()) ||
+                (!config.dbg_hlc_auth_after_tstep && charger->Authorized_EIM())) {
+                bool already_passed_on = false;
+                {
+                    std::scoped_lock lock(hlc_mutex);
+                    // false: charger_was_authorized() passed the authorization on in the meantime
+                    already_passed_on = !hlc_waiting_for_auth_eim;
+                    hlc_waiting_for_auth_eim = false;
+                    hlc_waiting_for_auth_pnc = false;
+                }
+                if (!already_passed_on) {
+                    r_hlc[0]->call_set_Auth_Okay_EIM(true);
+                }
+            } else {
+                p_token_provider->publish_provided_token(autocharge_token);
             }
         });
 
